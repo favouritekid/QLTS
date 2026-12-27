@@ -7,8 +7,10 @@ nơi gọi ``commit``. Ném lỗi ở bất kỳ bước nào ⇒ nơi gọi ho�
 
 Khoá ``lead`` đứng ngay trước câu ghi, không sớm hơn: phần đọc chỉ hỏi trạng thái tại T0 nên ai lưu em
 lúc ấy cũng không đổi kết luận, và người đang lưu em chỉ phải chờ phần ghi. Thứ đổi được kết luận là
-PHỤC HỒI một dòng cũ (cuộc tư vấn, dòng giao có giờ trước T0). Rơi vào giữa lượt nạp thì hậu điều kiện đọc
-lại bằng chứng và hoàn tác; rơi vào sau lượt nạp thì lần chạy lại lệnh so sổ với bằng chứng và nêu tên em.
+PHỤC HỒI một dòng cũ (cuộc tư vấn, dòng giao có giờ trước T0) hoặc sửa tay dữ liệu cũ của em. Rơi vào giữa
+lượt nạp thì :func:`_verify` hỏi lại TRỌN :func:`_examine` dưới khoá và hoàn tác. Khoá ``lead`` không chặn được
+người chèn vào ``entity_audit_log`` (bảng ấy không có khoá ngoại), nên script đọc lại một lần nữa sau khi
+``commit``. Rơi vào sau đó thì lần chạy lại lệnh so sổ với bằng chứng và nêu tên em.
 
 Chạy thử (``apply=False``) đọc và kết luận y hệt nhưng không ghi, không khoá ``lead``.
 """
@@ -105,6 +107,58 @@ def _label_row(row: Any, source: str) -> dict[str, Any]:
     }
 
 
+@dataclass(frozen=True)
+class _Basis:
+    """Phần không đổi suốt lượt nạp: những gì migration chốt ở T0 và danh sách người chạy đưa vào."""
+
+    t0: datetime
+    ctv_edit: Optional[datetime]
+    suspect: list[int]
+    lot: list[int]
+    t0_lead_ids: list[int]
+    appsheet_lead_ids: frozenset[int]
+
+
+@dataclass(frozen=True)
+class _Findings:
+    #: Có chữ nào ở đây là không được ghi.
+    blockers: list[str]
+    missing_snapshot: list[int]
+    appsheet_mismatch: list[tuple[str, int]]
+    plain_import_leads: list[int]
+    #: Từng đoạn giao kèm lý do tin / không tin.
+    segments: list[Any]
+    #: Mọi dòng mà sổ phải có.
+    rows: list[dict[str, Any]]
+
+
+async def _examine(db: AsyncSession, basis: _Basis) -> _Findings:
+    """MỌI kết luận rút từ dữ liệu đang có trong CSDL. Phép kiểm mới phải nằm ở đây: :func:`_verify` gọi lại đúng hàm này dưới khoá, nên
+    thứ gì chỉ hỏi ở ngoài là thứ người khác sửa được giữa lúc hỏi và lúc ghi."""
+    blockers: list[str] = []
+    missing = await repo.list_leads_missing_t0_snapshot(db, t0=basis.t0, t0_lead_ids=basis.t0_lead_ids)
+    if missing:
+        blockers.append(
+            "Có em có mặt ở T0 mà không còn dòng chụp T0 (đã bị xoá cứng rồi nạp lại): nạp lại TRỌN các dòng "
+            "của em ấy trong lead_officer_history từ bản sao lưu, không chỉ dòng chụp T0, rồi chạy lại."
+        )
+    checked = await repo.check_appsheet_list(db, t0=basis.t0, lead_ids=basis.appsheet_lead_ids, lot=basis.lot)
+    mismatch = [(m["ly_do"], m["lead_id"]) for m in checked if m["muc"] == "dung"]
+    if mismatch:
+        blockers.append("Danh sách mã em AppSheet không khớp từng em với dữ liệu tại T0.")
+    segments, rows = await _read_rows(
+        db, t0=basis.t0, ctv_edit=basis.ctv_edit, suspect=basis.suspect, appsheet_lead_ids=basis.appsheet_lead_ids
+    )
+    return _Findings(
+        blockers=blockers,
+        missing_snapshot=missing,
+        appsheet_mismatch=mismatch,
+        plain_import_leads=sorted(m["lead_id"] for m in checked if m["muc"] == "bao"),
+        segments=segments,
+        rows=rows,
+    )
+
+
 async def _read_rows(
     db: AsyncSession,
     *,
@@ -170,42 +224,36 @@ async def load_history(
     control = await lock_history_control(db)  # câu đầu tiên của giao dịch
     if control.t0 is None:
         raise BusinessRuleViolation("kpi_history_control chưa có T0: chưa chạy migration của bộ ghi.")
-    t0 = control.t0
-    ctv_edit = control.referrer_edit_until
-    suspect = list(control.referrer_suspect_lead_ids or [])
-    lot = list(control.appsheet_lot_lead_ids)
+    basis = _Basis(
+        t0=control.t0,
+        ctv_edit=control.referrer_edit_until,
+        suspect=list(control.referrer_suspect_lead_ids or []),
+        lot=list(control.appsheet_lot_lead_ids),
+        t0_lead_ids=list(control.t0_lead_ids),
+        appsheet_lead_ids=appsheet_lead_ids,
+    )
 
     report = BackfillReport(
-        t0=t0,
-        referrer_edit_until=ctv_edit,
+        t0=basis.t0,
+        referrer_edit_until=basis.ctv_edit,
         referrer_edit_limit=referrer_edit_limit,
         already_loaded_at=control.history_loaded_at,
-        suspect_total=len(suspect),
-        appsheet_lot_total=len(lot),
+        suspect_total=len(basis.suspect),
+        appsheet_lot_total=len(basis.lot),
     )
-    if ctv_edit is not None and ctv_edit > referrer_edit_limit:
+    if basis.ctv_edit is not None and basis.ctv_edit > referrer_edit_limit:
         report.blockers.append(
             "referrer_edit_until muộn hơn ngưỡng cho phép: báo quản trị trước khi nạp."
         )
 
-    t0_lead_ids = list(control.t0_lead_ids)
-    report.missing_snapshot = await repo.list_leads_missing_t0_snapshot(db, t0=t0, t0_lead_ids=t0_lead_ids)
-    if report.missing_snapshot:
-        report.blockers.append(
-            "Có em có mặt ở T0 mà không còn dòng chụp T0 (đã bị xoá cứng rồi nạp lại): nạp lại TRỌN các dòng "
-            "của em ấy trong lead_officer_history từ bản sao lưu, không chỉ dòng chụp T0, rồi chạy lại."
-        )
-
-    mismatch = await repo.check_appsheet_list(db, t0=t0, lead_ids=appsheet_lead_ids, lot=lot)
-    report.appsheet_mismatch = [(m["ly_do"], m["lead_id"]) for m in mismatch if m["muc"] == "dung"]
-    report.plain_import_leads = sorted(m["lead_id"] for m in mismatch if m["muc"] == "bao")
-    if report.appsheet_mismatch:
-        report.blockers.append("Danh sách mã em AppSheet không khớp từng em với dữ liệu tại T0.")
-
-    report.mark_counts = await repo.fetch_mark_counts(db, t0=t0, suspect=suspect)
-    evidence = dict(t0=t0, ctv_edit=ctv_edit, suspect=suspect, appsheet_lead_ids=appsheet_lead_ids)
-    rows, new_rows = await _read_rows(db, **evidence)
-    _summarise(report, rows)
+    report.mark_counts = await repo.fetch_mark_counts(db, t0=basis.t0, suspect=basis.suspect)
+    found = await _examine(db, basis)
+    new_rows = found.rows
+    report.blockers += found.blockers
+    report.missing_snapshot = found.missing_snapshot
+    report.appsheet_mismatch = found.appsheet_mismatch
+    report.plain_import_leads = found.plain_import_leads
+    _summarise(report, found.segments)
     report.appsheet_leads = sum(1 for r in new_rows if r["source"] == repo.SOURCE_APPSHEET_IMPORT)
     report.unknown_leads = [r["lead_id"] for r in new_rows if r["source"] == repo.SOURCE_BACKFILL_UNKNOWN]
 
@@ -233,29 +281,20 @@ async def load_history(
     await repo.insert_rows(db, new_rows)
     control.history_loaded_at = func.now()
     await db.flush()
-    await _verify(db, t0_lead_ids=t0_lead_ids, **evidence)
+    await _verify(db, basis)
     report.rows_written = len(new_rows)
     report.applied = True
     return report
 
 
-async def _verify(
-    db: AsyncSession,
-    *,
-    t0: datetime,
-    t0_lead_ids: list[int],
-    appsheet_lead_ids: frozenset[int],
-    **evidence: Any,
-) -> None:
-    """Đọc lại cả sổ lẫn bằng chứng, cùng giao dịch, khi đang giữ ``lead``. Sai một điều là ném để hoàn tác trọn."""
-    problems = await repo.postconditions(db, t0=t0, lead_ids=appsheet_lead_ids)
+async def _verify(db: AsyncSession, basis: _Basis) -> None:
+    """Đọc lại sổ và hỏi lại trọn :func:`_examine`, cùng giao dịch, khi đang giữ ``lead``. Sai một điều là ném để hoàn tác trọn."""
+    problems = await repo.postconditions(db, t0=basis.t0, lead_ids=basis.appsheet_lead_ids)
     wrong: dict[str, Any] = {name: count for name, count in problems.items() if count}
-    # Em bị xoá rồi nạp lại đúng lúc lượt này đang đọc.
-    missing = await repo.list_leads_missing_t0_snapshot(db, t0=t0, t0_lead_ids=t0_lead_ids)
-    if missing:
-        wrong["em_mat_dong_chup_t0"] = missing
-    _, expected = await _read_rows(db, t0=t0, appsheet_lead_ids=appsheet_lead_ids, **evidence)
-    differ = _leads_that_differ(expected, await repo.fetch_loaded_rows(db))
+    again = await _examine(db, basis)
+    if again.blockers:
+        wrong["bi_chan_khi_hoi_lai"] = (again.blockers, again.missing_snapshot, again.appsheet_mismatch)
+    differ = _leads_that_differ(again.rows, await repo.fetch_loaded_rows(db))
     if differ:
         wrong["em_khac_bang_chung_doc_lai"] = differ
     if wrong:

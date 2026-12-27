@@ -367,6 +367,25 @@ async def test_dang_phuc_hoi_bang_con_thi_nang_cap_cho_ma_chua_giu_em(csdl_truoc
     assert [(d[0], d[5]) for d in await _so(k)] == [(em, "snapshot")]
 
 
+@pytest.mark.parametrize("bang", BA_BANG)
+async def test_so_dang_bi_giu_thi_nang_cap_chay_lai_cho_ma_chua_giu_em(csdl_truoc_so, k, bang):
+    """Đã cài mà chưa kịp ghi phiên bản. Hạ cấp giữ trọn hàng điều khiển rồi mới xin ``lead``; lượt phục hồi giữ trọn bảng sổ rồi chạm em.
+    Nâng cấp chạy lại mà giữ ``lead`` trước rồi mới đọc sổ thì chờ chéo với cả hai."""
+    em = await _em(k, await _don_vi(k))
+    await _nang(csdl_truoc_so)
+    truoc = await _so(k)
+    await k.execute("UPDATE alembic_version SET version_num = $1", TRUOC)
+    async with k.transaction():
+        await k.execute(f"LOCK TABLE {bang} IN ACCESS EXCLUSIVE MODE")
+        nang = asyncio.create_task(_alembic(csdl_truoc_so, "upgrade", SAU))
+        await _cho_toi_khi_bi_chan(k, nang)
+        await k.execute("SET LOCAL lock_timeout = '2s'")
+        await k.execute("LOCK TABLE lead IN ACCESS EXCLUSIVE MODE")
+    rc, out = await nang
+    assert rc == 0, out[-3000:]
+    assert await _so(k) == truoc and [d[0] for d in truoc] == [em]
+
+
 async def test_co_nguoi_dang_luu_em_thi_cho_10_giay_roi_dung_khong_doi_gi(csdl_truoc_so, k):
     em = await _em(k, await _don_vi(k))
     async with k.transaction():

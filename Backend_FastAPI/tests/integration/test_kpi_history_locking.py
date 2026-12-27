@@ -15,7 +15,9 @@ from app.models.kpi_history_ddl import SQL_ENABLE_ALWAYS, SQL_TRIGGER
 from app.repositories import kpi_history_repository as repo
 from app.repositories.lead_repository import LeadRepository
 from app.services import kpi_history_service as service
+from app.utils.exceptions import BusinessRuleViolation
 from tests.integration.test_kpi_history_reconcile import (  # noqa: F401 - fixture dùng theo tên
+    TAT,
     doi_soat,
     khoang,
     kiem_dem,
@@ -33,10 +35,10 @@ DA_DONG, DAT, DOI = "da_dong", "dat", service.REASON_WRITER_CHANGED
 
 
 class Cua:
-    """Giữ khoá tư vấn; lượt hỏi sổ ĐẦU TIÊN phải dừng ở đó, trước hoặc sau khi đọc. Các lượt sau đi thẳng."""
+    """Giữ khoá tư vấn; lượt hỏi sổ ĐẦU TIÊN (hoặc lượt thứ ``luot``) phải dừng ở đó, trước hoặc sau khi đọc. Các lượt khác đi thẳng."""
 
-    def __init__(self, monkeypatch, giu, diem):
-        self.giu, self.con = giu, [diem]
+    def __init__(self, monkeypatch, giu, diem, luot=1):
+        self.giu, self.con = giu, [diem, *[None] * (luot - 1)]
         hoi_that = service._find_problem
 
         async def _hoi(phien, control):
@@ -199,6 +201,22 @@ async def test_doi_soat_da_giu_em_thi_khong_khoa_them_bang_nao(db, so, monkeypat
     assert cuoi - luc_giu_em[0] == set()
 
 
+async def test_bo_ghi_bi_tat_giua_hai_luot_hoi_thi_khong_dong(db, so, giu, monkeypatch):
+    """Lượt hỏi đầu chưa khoá ai nên câu trả lời của nó có thể cũ: đối soát phải hỏi lại khi đã giữ ``lead`` rồi mới được đóng."""
+    await mat_dong(db, so.em[0], so.b)
+    cua = Cua(monkeypatch, giu, "sau_khi_doc")
+    await cua.dong()
+    ds = asyncio.create_task(doi_soat())
+    assert await cua.dang_cho(ds, o_cua=1, o_khoa=0)
+    async with AsyncSessionLocal() as s:
+        await asyncio.wait_for(s.execute(text(TAT)), 5)
+        await s.commit()
+    await cua.mo()
+    with pytest.raises(BusinessRuleViolation, match="luôn bật"):
+        await asyncio.wait_for(ds, 30)
+    assert await khoang(db) == []
+
+
 async def test_chay_thu_khong_cho_va_khong_chan_nguoi_dang_luu_em(db, so, giu, monkeypatch):
     await mat_dong(db, so.em[0], so.b)
     async with AsyncSessionLocal() as can_bo:
@@ -260,9 +278,10 @@ async def test_hang_dieu_khien_bi_giu_qua_lau_thi_hong_chu_khong_bo_qua(db, so, 
 
 
 async def test_doi_soat_chan_moi_luot_luu_em_toi_khi_xong(db, so, giu, monkeypatch):
-    """Lượt lưu em chen giữa lúc chụp và lúc đóng khoảng sẽ nằm sau dòng chụp mà mang giờ trước nó."""
+    """Lượt lưu em chen giữa lúc chụp và lúc đóng khoảng sẽ nằm sau dòng chụp mà mang giờ trước nó. Đối soát hỏi hai lần: lần đầu chưa khoá
+    ai, lần hai đã giữ mọi em."""
     await mat_dong(db, so.em[0], so.b)
-    cua = Cua(monkeypatch, giu, "sau_khi_doc")
+    cua = Cua(monkeypatch, giu, "sau_khi_doc", luot=2)
     await cua.dong()
     ds = asyncio.create_task(doi_soat())
     assert await cua.dang_cho(ds, o_cua=1, o_khoa=0)

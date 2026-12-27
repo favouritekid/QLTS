@@ -2,7 +2,8 @@
 """Đọc / ghi sổ người phụ trách (``lead_officer_history``), hàng điều khiển và các khoảng ngừng ghi.
 
 Thứ tự khoá chung cho MỌI đường ghi vào ba bảng này: (1) :func:`lock_history_control`, đứng trước mọi câu đọc; (2) :func:`lock_leads` nếu
-cần, nó khoá mọi bảng còn phải đụng tới TRƯỚC ``lead``; (3) mới hỏi sổ có lỗi không. Đi ngược thứ tự thì hai lượt chạy chồng nhau khoá chéo, hoặc cùng đọc bản cũ rồi cùng ghi.
+sắp chụp lại, nó khoá mọi bảng còn phải đụng tới TRƯỚC ``lead``; (3) hỏi sổ có lỗi không rồi mới ghi theo câu trả lời ấy. Câu trả lời có
+trước (2) chỉ dùng để biết có việc hay không. Đi ngược thứ tự thì hai lượt chạy chồng nhau khoá chéo, hoặc cùng đọc bản cũ rồi cùng ghi.
 """
 from datetime import datetime
 from typing import List, NamedTuple, Optional, Sequence
@@ -58,6 +59,9 @@ async def lock_leads(db: AsyncSession, *, still_to_read: Sequence[str] = ()) -> 
     ``lead`` khoá SAU CÙNG: lượt đang giữ trọn một bảng con để phục hồi rồi sẽ chờ ``lead`` (khoá ngoại của từng dòng nạp lại), nên ta không
     được vừa giữ ``lead`` vừa chờ bảng con ấy. Hai bảng của sổ khoá ở đúng mức mà câu chèn cần, mức trigger vẫn dùng nên không chặn ai lưu
     em. ``still_to_read``: bảng khác mà giao dịch này CHƯA đọc nhưng sẽ đọc khi đang giữ ``lead``.
+
+    Thứ tự này không che được chiều ngược: ai đã chạm một em (hoặc giữ ``lead``) rồi MỚI đòi ``ACCESS EXCLUSIVE`` trên một bảng con. Chỉ lệnh
+    sửa lược đồ hay ``TRUNCATE`` gõ tay làm thế; PostgreSQL huỷ một bên và bên ấy hoàn tác trọn.
     """
     await db.execute(text("LOCK TABLE lead_officer_history, kpi_history_gap IN ROW EXCLUSIVE MODE"))
     if still_to_read:
@@ -68,6 +72,19 @@ async def lock_leads(db: AsyncSession, *, still_to_read: Sequence[str] = ()) -> 
 async def clock_now(db: AsyncSession) -> datetime:
     """Giờ thật lúc gọi, theo đồng hồ của CSDL: cùng đồng hồ với ``effective_at`` mà trigger ghi."""
     return (await db.execute(select(func.clock_timestamp()))).scalar_one()
+
+
+async def next_snapshot_time(db: AsyncSession) -> datetime:
+    """Giờ cho lượt chụp lại: đồng hồ CSDL, nhưng luôn SAU mọi dòng đã có. Nơi gọi đang giữ :func:`lock_leads`.
+
+    Chuỗi xếp theo giờ. Đồng hồ máy chủ vừa bị chỉnh lùi mà lấy thẳng nó thì dòng chụp nằm trước lần giao nó phải khép lại, và đêm sau lại
+    đỏ.
+    """
+    return (
+        await db.execute(
+            text("SELECT greatest(clock_timestamp(), (SELECT max(effective_at) + interval '1 microsecond' FROM lead_officer_history))")
+        )
+    ).scalar_one()
 
 
 async def read_trigger_mark(db: AsyncSession) -> Optional[str]:

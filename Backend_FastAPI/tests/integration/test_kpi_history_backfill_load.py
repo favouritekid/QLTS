@@ -504,7 +504,7 @@ def _xen_vao_sau_luot_doc_dau(monkeypatch, viec) -> None:
 async def test_em_bi_xoa_roi_nap_lai_dung_luc_dang_nap_thi_hoan_tac(setup_test_database, tmp_path, monkeypatch):
     await dung_canh(appsheet=True)
     _xen_vao_sau_luot_doc_dau(monkeypatch, lambda: _xoa_cung_roi_nap_lai(EM_NHAP_THUONG))
-    with pytest.raises(BusinessRuleViolation, match="em_mat_dong_chup_t0"):
+    with pytest.raises(BusinessRuleViolation, match="hoàn tác.*không còn dòng chụp T0"):
         await _chay_script(tmp_path, monkeypatch, ghi=True)
     assert await _dong_nap() == ([], None)
 
@@ -542,6 +542,41 @@ async def test_dong_cu_duoc_phuc_hoi_sau_khi_nap_thi_chay_lai_neu_ten_em(setup_t
     assert await _dong_nap() == truoc
 
 
+async def test_em_appsheet_bi_sua_tay_dung_luc_dang_nap_thi_hoan_tac(setup_test_database, tmp_path, monkeypatch):
+    """Danh sách AppSheet đã được so xong rồi em mới thôi là em nhập: nhãn dựng từ danh sách vẫn y hệt, chỉ phép so ấy thấy được."""
+    await dung_canh(appsheet=True)
+
+    async def sua_tay():
+        async with AsyncSessionLocal() as s:
+            await _chay(s, "update lead set created_via='manual' where id=1001")
+            await s.commit()
+
+    _xen_vao_sau_luot_doc_dau(monkeypatch, sua_tay)
+    with pytest.raises(BusinessRuleViolation, match="hoàn tác.*Danh sách mã em AppSheet không khớp.*1001"):
+        await _chay_script(tmp_path, monkeypatch, ghi=True)
+    assert await _dong_nap() == ([], None)
+
+
+async def test_dong_cu_duoc_phuc_hoi_sau_luot_doc_cuoi_thi_lenh_nap_bao_ngay(setup_test_database, tmp_path, monkeypatch, capsys):
+    """Nhật ký giao hàng loạt không có khoá ngoại tới ``lead``: khoá ``lead`` không giữ được người phục hồi nó tới hết lượt nạp."""
+    await dung_canh(appsheet=True)
+    kiem_that = service._verify
+
+    async def kiem_xong_co_nguoi_xen(db, *tham_so):
+        await kiem_that(db, *tham_so)
+        async with AsyncSessionLocal() as s:
+            s.add(models.EntityAuditLog(entity_type="Lead", entity_id=1, action="assigned", created_at=_gio("07-10"),
+                                        changes={"assigned_officer_id": {"old": B, "new": A}}))
+            await asyncio.wait_for(s.commit(), 5)
+
+    monkeypatch.setattr(service, "_verify", kiem_xong_co_nguoi_xen)
+    with pytest.raises(BusinessRuleViolation, match="ĐÃ GHI, nhưng đọc lại ngay sau đó thì khác"):
+        await _chay_script(tmp_path, monkeypatch, ghi=True)
+    assert "Em có dòng đã nạp khác bằng chứng đọc lại: 1 [1]" in capsys.readouterr().out
+    dong, da_nap = await _dong_nap()
+    assert dong and da_nap is not None
+
+
 async def test_luot_nap_da_giu_em_thi_khong_khoa_them_bang_nao(setup_test_database, tmp_path, monkeypatch):
     """Vừa giữ ``lead`` vừa chờ một bảng con là chờ chéo với lượt đang phục hồi bảng con ấy."""
     await dung_canh(appsheet=True)
@@ -551,8 +586,8 @@ async def test_luot_nap_da_giu_em_thi_khong_khoa_them_bang_nao(setup_test_databa
         await khoa_that(db, **tham_so)
         thay.append(await bang_dang_khoa(db))
 
-    async def kiem_roi_ghi_lai(db, **tham_so):
-        await kiem_that(db, **tham_so)
+    async def kiem_roi_ghi_lai(db, *tham_so):
+        await kiem_that(db, *tham_so)
         thay.append(await bang_dang_khoa(db))
 
     monkeypatch.setattr(service, "lock_leads", khoa_roi_ghi_lai)

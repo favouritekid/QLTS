@@ -10,8 +10,8 @@ khi Alembic kịp ghi phiên bản thì lần chạy lại so từng đối tư�
 thì bỏ qua (mốc T0 và các dòng chụp giữ nguyên); thiếu hoặc khác thì dừng, nêu tên cái lệch. Trong câu ấy:
 
 0. ghim đường tìm về lược đồ đang giữ ``lead``, đòi lược đồ ấy là ``public`` (hàm ghi sổ nêu đích danh ``public``), đủ các bảng nền ở
-   đúng đó và ``lead.unit_id`` cấm trống; ``lock_timeout`` 10 giây; khoá các bảng chỉ đọc rồi mới khoá ``lead`` (chặn mọi lượt ghi
-   em và giữ em), xem :data:`UPGRADE_LOCKS`;
+   đúng đó và ``lead.unit_id`` cấm trống; ``lock_timeout`` 10 giây; khoá ba bảng của sổ nếu đã có, rồi các bảng chỉ đọc, rồi mới
+   khoá ``lead`` (chặn mọi lượt ghi em và giữ em), xem :data:`LOCK_LEDGER_FIRST` và :data:`UPGRADE_LOCKS`;
 1. ba bảng, chỉ mục, hàm, trigger ``ENABLE ALWAYS``: chép NGUYÊN từ ``app/models/kpi_history.py`` và ``kpi_history_ddl.py``
    (``tests/unit/test_kpi_history_ddl_lockin.py`` so chữ, ``tests/integration/test_kpi_history_migration.py`` so lược đồ thật); so lại đủ
    định nghĩa;
@@ -515,8 +515,24 @@ def _before(locks: Sequence[tuple]) -> str:
     lock_statements = tuple(
         "EXECUTE format('LOCK TABLE %%I.%%I IN %s MODE', current_schema(), '%s')" % (mode, table) for table, mode in locks
     )
-    lock_timeout = "PERFORM set_config('lock_timeout', '%s', true)" % LOCK_TIMEOUT
-    return _join(PIN_SETTINGS, base_check, (lock_timeout,), lock_statements, base_check, (INSTALLED_STATE,))
+    return _join(PIN_SETTINGS, base_check, (_SET_LOCK_TIMEOUT,), lock_statements, base_check, (INSTALLED_STATE,))
+
+
+def _lock_if_present(table: str, mode: str) -> str:
+    return f"""IF {_regclass(table)} IS NOT NULL THEN
+        EXECUTE format('LOCK TABLE %I.%I IN {mode} MODE', current_schema(), '{table}');
+    END IF"""
+
+
+_SET_LOCK_TIMEOUT = f"PERFORM set_config('lock_timeout', '{LOCK_TIMEOUT}', true)"
+#: Lượt nâng cấp chạy lại khi sổ đã cài sẽ đọc sổ trong lúc giữ ``lead``. Khoá sổ trước, hàng điều khiển đứng đầu: cùng thứ tự với hạ cấp,
+#: với đối soát và với lượt đang giữ trọn bảng sổ để phục hồi.
+LOCK_LEDGER_FIRST = _join(
+    (_SET_LOCK_TIMEOUT,),
+    tuple(_lock_if_present(table, "ACCESS SHARE") for table in (CONTROL_TABLE, "lead_officer_history", "kpi_history_gap")),
+)
+#: Kiểm mỗi đêm khoá hàng điều khiển rồi mới đọc ``lead``: hạ cấp cũng phải theo thứ tự ấy, không thì khoá chéo.
+LOCK_CONTROL_FIRST = _join((_SET_LOCK_TIMEOUT, _lock_if_present(CONTROL_TABLE, "ACCESS EXCLUSIVE")))
 
 
 def _upgrade_sql() -> str:
@@ -527,6 +543,8 @@ DECLARE
     {_DECLARE}
     v_t0 timestamptz;
 BEGIN
+    {_join(PIN_SETTINGS)};
+    {LOCK_LEDGER_FIRST};
     {_before(UPGRADE_LOCKS)};
     IF n_present = 0 THEN
     {install};
@@ -600,13 +618,6 @@ DROP_STATEMENTS = (
     "DROP TABLE kpi_history_control",
     "DROP TABLE lead_officer_history",
 )
-
-#: Kiểm mỗi đêm khoá hàng điều khiển rồi mới đọc ``lead``: hạ cấp cũng phải theo thứ tự ấy, không thì khoá chéo.
-LOCK_CONTROL_FIRST = f"""PERFORM set_config('lock_timeout', '{LOCK_TIMEOUT}', true);
-    IF {_regclass(CONTROL_TABLE)} IS NOT NULL THEN
-        EXECUTE format('LOCK TABLE %I.%I IN ACCESS EXCLUSIVE MODE', current_schema(), '{CONTROL_TABLE}');
-    END IF"""
-
 
 def _downgrade_sql(*, drop_data: bool) -> str:
     """``drop_data`` vào thẳng câu lệnh: hỏi lại cấu hình của phiên CSDL thì giá trị đặt sẵn ở vai trò hay ở CSDL cũng cho xoá được."""

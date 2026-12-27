@@ -347,6 +347,35 @@ async def test_khong_co_gi_de_doi_soat_thi_khong_ghi_gi(db, so):
     assert (await dem_so(db), await dieu_khien(db)) == truoc and await khoang(db) == []
 
 
+@pytest.mark.parametrize("ghi", [False, True])
+@pytest.mark.parametrize("bang", ["payment", "lead"])
+async def test_khong_co_gi_de_doi_soat_thi_ghi_that_cung_khong_cho_ai(db, so, monkeypatch, bang, ghi):
+    """Bảng học phí đang bị giữ trọn, hoặc có người đang ghi em: chạy thử không vướng thì ghi thật cũng không được vướng."""
+    monkeypatch.setattr(repo, "LOCK_TIMEOUT", "300ms")
+    async with AsyncSessionLocal() as dang_giu:
+        if bang == "payment":
+            await dang_giu.execute(text("LOCK TABLE payment IN ACCESS EXCLUSIVE MODE"))
+        else:
+            await dang_giu.execute(text("UPDATE lead SET assigned_officer_id = :b WHERE id = :em"), {"b": so.b, "em": so.em[0]})
+        assert not (await doi_soat(ghi=ghi)).closed
+        await dang_giu.rollback()
+
+
+@pytest.mark.parametrize("ghi", [False, True])
+async def test_dong_ho_vua_lui_thi_doi_soat_van_dong_duoc(db, so, ghi):
+    """Lần giao A sang B mang giờ của đồng hồ chạy nhanh; đồng hồ được chỉnh về rồi mới đối soát."""
+    await giao(db, so.em[0], so.b)
+    await sql(db, "UPDATE lead_officer_history SET effective_at = effective_at + interval '1 hour' WHERE prev_officer_id IS NOT NULL")
+    lan_giao = await db.scalar(select(H.effective_at).where(H.prev_officer_id.is_not(None)))
+    await db.commit()
+    await mat_dong(db, so.em[1], so.b)
+    ket = await doi_soat(ghi=ghi)
+    assert ket.closed and ket.to_at > lan_giao
+    assert (ket.assignments[-1].lead_id, ket.assignments[-1].effective_at) == (so.em[0], lan_giao), "lần giao ấy phải nằm trong khoảng"
+    if ghi:
+        assert await kiem_dem() == "dat"
+
+
 async def test_su_co_lan_hai_khoang_cu_con_nguyen(db, so):
     await mat_dong(db, so.em[0], so.b)
     lan_1 = await doi_soat()

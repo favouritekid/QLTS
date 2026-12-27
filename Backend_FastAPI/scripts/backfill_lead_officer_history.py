@@ -12,7 +12,8 @@ của ứng dụng (``DATABASE_URL``).
 Tệp danh sách: các mã em AppSheet, cách nhau bằng khoảng trắng hoặc xuống dòng; phải đúng từng byte
 bản đã duyệt (:data:`APPROVED_APPSHEET_SHA256`). Đổi danh sách là đổi hằng ấy, qua một lượt duyệt mã.
 Ghi thật thì khoá ``lead`` trong lúc ghi, nên người đang lưu em phải chờ; ai đang giữ em quá 10 giây
-thì lệnh dừng, chạy lại sau.
+thì lệnh dừng, chạy lại sau. Ghi xong, lệnh tự đọc lại một lần nữa bằng giao dịch mới: ra khác thì nêu tên em và
+thoát khác 0, dòng đã ghi vẫn còn đó.
 Mã thoát 0 chỉ khi lượt chạy không bị gì chặn; có chỗ phải dừng thì ném lỗi.
 
 Đã nạp rồi thì chạy lại không ghi gì, chỉ so sổ với bằng chứng đang có. Chạy lại như thế sau mỗi lần phục hồi
@@ -154,6 +155,17 @@ async def main(argv: Optional[list[str]] = None) -> BackfillReport:
         if report.applied:
             await db.commit()
             print(f"ĐÃ GHI {report.rows_written} dòng.")
+            # Ai phục hồi dòng cũ sau lượt đọc cuối mà trước câu commit ở trên thì giao dịch ấy không thấy được.
+            recheck = await load_history(
+                db, appsheet_lead_ids=ids, referrer_edit_limit=limit, apply=False
+            )
+            await db.rollback()
+            if recheck.blockers:
+                print(format_report(recheck))
+                raise BusinessRuleViolation(
+                    "ĐÃ GHI, nhưng đọc lại ngay sau đó thì khác: " + " | ".join(recheck.blockers)
+                )
+            print("Đọc lại sau khi ghi: khớp bằng chứng.")
         else:
             await db.rollback()
             if not args.apply:

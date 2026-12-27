@@ -1,7 +1,7 @@
 # app/services/kpi_history_service.py
 """Canh sổ người phụ trách: phép kiểm mỗi đêm và phép đối soát.
 
-Hai đường dùng CHUNG một phép hỏi (:func:`_open_gap_if_broken`) và cùng một thứ tự khoá (``kpi_history_repository``). Khác nhau ở quyền:
+Hai đường dùng CHUNG một phép hỏi (:func:`_find_problem`) và cùng một thứ tự khoá (``kpi_history_repository``). Khác nhau ở quyền:
 
 * kiểm đêm chỉ được MỞ khoảng ngừng ghi, không bao giờ tự nhận bộ ghi mới là đúng;
 * đối soát là cách DUY NHẤT đóng khoảng, vì chỉ nó khoá ``lead``, kiểm lại định nghĩa bộ ghi và chụp lại mọi em trước khi đóng.
@@ -43,6 +43,16 @@ class LedgerProblem:
 
 
 @dataclass(frozen=True)
+class ReconcileTask:
+    """Việc phải đối soát: có khoảng đang mở, hoặc có lỗi chưa ai mở khoảng, hoặc cả hai."""
+
+    trigger_mark: Optional[str]
+    gap: Optional[KpiHistoryGap]
+    from_at: datetime
+    reason: str
+
+
+@dataclass(frozen=True)
 class NightlyCheckResult:
     ok: bool
     reason: Optional[str] = None
@@ -79,24 +89,15 @@ def _gap_start(control: KpiHistoryControl) -> datetime:
     return control.last_ok_at - GAP_LOOKBACK
 
 
-async def _open_gap_if_broken(db: AsyncSession, control: KpiHistoryControl) -> Optional[LedgerProblem]:
-    """Hỏi sổ; có lỗi mà chưa có khoảng nào mở thì mở ngay. Nơi gọi đang giữ khoá hàng điều khiển."""
-    problem = await _find_problem(db, control)
-    if problem is not None and await repo.get_open_gap(db) is None:
-        await repo.insert_open_gap(
-            db,
-            from_at=_gap_start(control),
-            detected_at=await repo.clock_now(db),
-            reason=problem.reason,
-        )
-    return problem
-
-
 async def run_nightly_check(db: AsyncSession) -> NightlyCheckResult:
     """Đạt thì dời ``last_ok_at``; không đạt thì giữ khoảng ngừng ghi mở và ``last_ok_at`` đứng yên, nên đêm sau vẫn đỏ."""
     control = await repo.lock_history_control(db)
-    problem = await _open_gap_if_broken(db, control)
+    problem = await _find_problem(db, control)
     if problem is not None:
+        if await repo.get_open_gap(db) is None:
+            await repo.insert_open_gap(
+                db, from_at=_gap_start(control), detected_at=await repo.clock_now(db), reason=problem.reason
+            )
         return NightlyCheckResult(ok=False, reason=problem.reason, lead_count=problem.lead_count)
     if await repo.get_open_gap(db) is not None:
         return NightlyCheckResult(ok=False, reason=REASON_GAP_STILL_OPEN)
@@ -105,13 +106,30 @@ async def run_nightly_check(db: AsyncSession) -> NightlyCheckResult:
     return NightlyCheckResult(ok=True)
 
 
+async def _find_reconcile_task(db: AsyncSession, control: KpiHistoryControl) -> Optional[ReconcileTask]:
+    """``None`` khi sổ không lỗi và không có khoảng nào mở. Chỉ đọc. Bộ ghi chưa về đúng nguyên bản thì ném lỗi."""
+    # Đọc dấu TRƯỚC khi kiểm và lưu đúng dấu ấy: hàm bị thay sau lượt kiểm thì kiểm đêm thấy dấu khác, không nhận nó làm chuẩn.
+    mark = await repo.read_trigger_mark(db)
+    faults = await repo.find_writer_faults(db)
+    if faults:
+        raise BusinessRuleViolation("Bộ ghi sổ người phụ trách chưa đúng nguyên bản: " + "; ".join(faults) + ".")
+    problem = await _find_problem(db, control)
+    gap = await repo.get_open_gap(db)
+    if gap is not None:
+        return ReconcileTask(mark, gap, gap.from_at, gap.reason)
+    if problem is not None:
+        return ReconcileTask(mark, None, _gap_start(control), problem.reason)
+    return None
+
+
 async def reconcile(db: AsyncSession, *, closed_by: str, apply: bool) -> ReconcileResult:
     """Đóng khoảng ngừng ghi. Từ ``to_at`` trở đi sổ đáng tin nhờ lượt chụp lại; khoảng đã đóng vẫn nằm đó để câu tính đọc.
 
     Sổ không có lỗi và không có khoảng mở thì không ghi gì. Bộ ghi chưa về đúng nguyên bản thì ném lỗi, không đóng.
 
-    ``apply=False`` hỏi y hệt và trả về đúng những gì SẼ ghi, nhưng không chạy câu ghi nào và không khoá ``lead``. Ghi rồi hoàn tác không
-    thay được: dãy số của hai bảng vẫn tiến, và người đang lưu em phải chờ.
+    Hai chế độ đi CHUNG lượt hỏi đầu, nên chạy thử nói không có gì để làm thì ghi thật cũng dừng ở đó, chưa khoá bảng nào. Có việc thì
+    ``apply=True`` mới khoá và hỏi lại dưới khoá; ``apply=False`` trả về đúng những gì SẼ ghi, không chạy câu ghi nào và không khoá ``lead``.
+    Ghi rồi hoàn tác không thay được: dãy số của hai bảng vẫn tiến, và người đang lưu em phải chờ.
     """
     closed_by = closed_by.strip()
     if not closed_by:
@@ -119,29 +137,23 @@ async def reconcile(db: AsyncSession, *, closed_by: str, apply: bool) -> Reconci
     if len(closed_by) > CLOSED_BY_MAX_LENGTH:
         raise BusinessRuleViolation(f"Tên người đối soát dài {len(closed_by)} ký tự, sổ chỉ chứa được {CLOSED_BY_MAX_LENGTH}.")
     control = await repo.lock_history_control(db)
-    if apply:
+    task = await _find_reconcile_task(db, control)
+    if task is not None and apply:
         await repo.lock_leads(db, still_to_read=repo.PAYMENT_TABLES)
-    # Đọc dấu TRƯỚC khi kiểm và lưu đúng dấu ấy: hàm bị thay sau lượt kiểm thì kiểm đêm thấy dấu khác, không nhận nó làm chuẩn.
-    mark = await repo.read_trigger_mark(db)
-    faults = await repo.find_writer_faults(db)
-    if faults:
-        raise BusinessRuleViolation("Bộ ghi sổ người phụ trách chưa đúng nguyên bản: " + "; ".join(faults) + ".")
-
-    problem = await (_open_gap_if_broken if apply else _find_problem)(db, control)
-    gap = await repo.get_open_gap(db)
-    if gap is not None:
-        from_at, reason = gap.from_at, gap.reason
-    elif problem is not None:
-        from_at, reason = _gap_start(control), problem.reason
-    else:
+        task = await _find_reconcile_task(db, control)
+    if task is None:
         return ReconcileResult(closed=False)
 
-    now = await repo.clock_now(db)
+    gap, from_at, reason = task.gap, task.from_at, task.reason
+    to_at = await repo.next_snapshot_time(db)
     if apply:
-        snapshot_rows = await repo.insert_snapshot_of_every_lead(db, now)
-        gap.to_at = now
+        now = await repo.clock_now(db)
+        if gap is None:
+            gap = await repo.insert_open_gap(db, from_at=from_at, detected_at=now, reason=reason)
+        snapshot_rows = await repo.insert_snapshot_of_every_lead(db, to_at)
+        gap.to_at = to_at
         gap.closed_by = closed_by
-        control.trigger_mark = mark
+        control.trigger_mark = task.trigger_mark
         control.last_ok_at = now
         await db.flush()
         log.info("lead_officer_history.reconciled", gap_id=gap.id, reason=reason, snapshot_rows=snapshot_rows)
@@ -152,8 +164,8 @@ async def reconcile(db: AsyncSession, *, closed_by: str, apply: bool) -> Reconci
         gap_id=gap.id if gap is not None else None,
         reason=reason,
         from_at=from_at,
-        to_at=now,
+        to_at=to_at,
         snapshot_rows=snapshot_rows,
-        paid_lead_ids=await repo.list_leads_paid_between(db, from_at, now),
-        assignments=await repo.list_assignments_between(db, from_at, now),
+        paid_lead_ids=await repo.list_leads_paid_between(db, from_at, to_at),
+        assignments=await repo.list_assignments_between(db, from_at, to_at),
     )
