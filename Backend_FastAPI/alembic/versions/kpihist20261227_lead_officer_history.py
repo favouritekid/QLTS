@@ -9,19 +9,21 @@ một câu mới là một giao dịch): hỏng ở bất kỳ bước nào thì
 khi Alembic kịp ghi phiên bản thì lần chạy lại so từng đối tượng với :data:`EXPECTED_OBJECTS`: chưa có gì thì cài; đủ và đúng định nghĩa
 thì bỏ qua (mốc T0 và các dòng chụp giữ nguyên); thiếu hoặc khác thì dừng, nêu tên cái lệch. Trong câu ấy:
 
-0. ghim đường tìm về lược đồ đang giữ ``lead``, đòi đủ các bảng nền ở đúng lược đồ ấy và ``lead.unit_id`` cấm trống; ``lock_timeout``
-   10 giây; khoá ``lead`` (chặn mọi lượt ghi em) rồi các bảng chỉ đọc (:data:`UPGRADE_LOCKS`);
+0. ghim đường tìm về lược đồ đang giữ ``lead``, đòi lược đồ ấy là ``public`` (hàm ghi sổ nêu đích danh ``public``), đủ các bảng nền ở
+   đúng đó và ``lead.unit_id`` cấm trống; ``lock_timeout`` 10 giây; khoá ``lead`` (chặn mọi lượt ghi em và giữ em) rồi các bảng chỉ đọc
+   (:data:`UPGRADE_LOCKS`);
 1. ba bảng, chỉ mục, hàm, trigger ``ENABLE ALWAYS``: chép NGUYÊN từ ``app/models/kpi_history.py`` và ``kpi_history_ddl.py``
    (``tests/unit/test_kpi_history_ddl_lockin.py`` so chữ, ``tests/integration/test_kpi_history_migration.py`` so lược đồ thật); so lại đủ
    định nghĩa;
 2. T0 = giờ lúc ấy; chụp MỘT dòng cho MỖI em (kể cả em đang trống người, em đã xoá mềm);
 3. ghi hàng điều khiển: T0, dấu hiệu bộ ghi, mốc sửa cộng tác viên (:data:`REFERRER_EDIT_UNTIL_SQL`), danh sách em chưa loại trừ được là
-   từng có cộng tác viên (:data:`REFERRER_SUSPECT_LEADS_SQL`). Hai cái sau tính MỘT lần ở đây vì sửa cộng tác viên hay gắn em sau T0 sẽ
-   làm kết quả nạp lịch sử đổi theo;
+   từng có cộng tác viên (:data:`REFERRER_SUSPECT_LEADS_SQL`), mã em lớn nhất, em mang dấu lô AppSheet (:data:`APPSHEET_LOT_SQL`). Bốn cái
+   sau tính MỘT lần ở đây vì việc làm sau T0 (sửa cộng tác viên, gắn em, xoá rồi nạp lại em, thêm ghi chú máy cùng mẫu) sẽ làm kết quả nạp
+   lịch sử đổi theo;
 4. đếm lại: mỗi em đúng một dòng chụp, đúng một hàng điều khiển.
 
 ``downgrade``: đòi sổ không có dòng nào do trigger ghi (mất dòng ấy là mất hẳn), trừ khi đặt ``KPI_HISTORY_DOWNGRADE_DROP_DATA_ENABLED=1``
-(cờ CHO PHÉP, mặc định tắt, đúng chữ ``1``). Lùi ảnh ứng dụng thì GIỮ lược đồ, ``RUN_MIGRATIONS_ON_STARTUP=false``: trigger nằm ở CSDL
+(cờ CHO PHÉP, mặc định tắt, đúng chữ ``1``; đọc ở đúng lượt chạy, không qua cấu hình của phiên CSDL). Lùi ảnh ứng dụng thì GIỮ lược đồ, ``RUN_MIGRATIONS_ON_STARTUP=false``: trigger nằm ở CSDL
 nên trong lúc lùi vẫn ghi.
 
 Trigger làm hỏng việc lưu em thì ``ALTER TABLE lead DISABLE TRIGGER trg_lead_officer_history``; bật lại bằng ``ENABLE ALWAYS`` rồi chạy
@@ -53,13 +55,15 @@ SQLSTATE_DATA_MISMATCH = "QLC43"
 SQLSTATE_DOWNGRADE_DATA_PRESENT = "QLC44"
 DOWNGRADE_FLAG = "KPI_HISTORY_DOWNGRADE_DROP_DATA_ENABLED"
 
-#: Bảng CÓ SẴN mà migration gọi bằng tên trần, đúng thứ tự khoá. ``lead``: đúng mức mà ``CREATE TRIGGER`` và khoá ngoại cần, chặn mọi lượt
-#: ghi em. Ba bảng sau chỉ đọc lúc T0: mức nhẹ nhất, chỉ để không ai dời bảng đi giữa chừng.
+#: Bảng CÓ SẴN mà migration gọi bằng tên trần, đúng thứ tự khoá. ``lead``: mức ``EXCLUSIVE``, nặng hơn mức ``CREATE TRIGGER`` cần một nấc,
+#: vì câu chụp đòi ``FOR KEY SHARE`` trên từng em: lượt lưu đã giữ em bằng ``FOR UPDATE`` mà chưa ghi thì mức nhẹ hơn không chờ nó, rồi hai
+#: bên chờ nhau. Các bảng sau chỉ đọc lúc T0: mức nhẹ nhất, chỉ để không ai dời bảng đi giữa chừng.
 UPGRADE_LOCKS = (
-    ("lead", "SHARE ROW EXCLUSIVE"),
+    ("lead", "EXCLUSIVE"),
     ("collaborator", "ACCESS SHARE"),
     ("lead_claim", "ACCESS SHARE"),
     ("entity_audit_log", "ACCESS SHARE"),
+    ("consultation", "ACCESS SHARE"),
 )
 #: Gỡ trigger và khoá ngoại đòi khoá đọc của ``lead``: lấy ngay từ đầu để khỏi nâng khoá giữa chừng.
 DOWNGRADE_LOCKS = (("lead", "ACCESS EXCLUSIVE"),)
@@ -96,7 +100,9 @@ CREATE_TABLES = (
 	last_ok_at TIMESTAMP WITH TIME ZONE NOT NULL,
 	trigger_mark TEXT NOT NULL,
 	referrer_edit_until TIMESTAMP WITH TIME ZONE,
-	referrer_suspect_lead_ids INTEGER[] NOT NULL
+	referrer_suspect_lead_ids INTEGER[] NOT NULL,
+	t0_max_lead_id INTEGER NOT NULL,
+	appsheet_lot_lead_ids INTEGER[] NOT NULL
 )""",
     """CREATE TABLE kpi_history_gap (
 	id SERIAL NOT NULL,
@@ -199,15 +205,23 @@ REFERRER_SUSPECT_LEADS_SQL = """SELECT l.id AS lead_id
                )
         )"""
 
+#: Em mang dấu lô của đợt nhập AppSheet: dòng tư vấn do MÁY ghi theo đúng mẫu của công cụ nhập. Chữ khớp hằng của ứng dụng
+#: (``tests/unit/test_kpi_history_ddl_lockin.py``).
+APPSHEET_LOT_SQL = """SELECT DISTINCT c.lead_id
+      FROM consultation c
+     WHERE c.method = 'system' AND c.notes LIKE 'Đã trúng tuyển theo QĐ số %KHÔNG duyệt lại%'"""
+
 SNAPSHOT_SQL = """INSERT INTO lead_officer_history (lead_id, officer_id, unit_id, effective_at, txid, source)
     SELECT l.id, l.assigned_officer_id, l.unit_id, v_t0, txid_current(), 'snapshot' FROM lead l ORDER BY l.id"""
 
 INSERT_CONTROL_SQL = f"""INSERT INTO kpi_history_control
-        (t0, last_ok_at, trigger_mark, referrer_edit_until, referrer_suspect_lead_ids)
+        (t0, last_ok_at, trigger_mark, referrer_edit_until, referrer_suspect_lead_ids, t0_max_lead_id, appsheet_lot_lead_ids)
     SELECT v_t0, v_t0,
         ({TRIGGER_MARK_SQL}),
         ({REFERRER_EDIT_UNTIL_SQL}),
-        coalesce((SELECT array_agg(s.lead_id ORDER BY s.lead_id) FROM ({REFERRER_SUSPECT_LEADS_SQL}) s), ARRAY[]::integer[])"""
+        coalesce((SELECT array_agg(s.lead_id ORDER BY s.lead_id) FROM ({REFERRER_SUSPECT_LEADS_SQL}) s), ARRAY[]::integer[]),
+        (SELECT coalesce(max(l.id), 0) FROM lead l),
+        coalesce((SELECT array_agg(s.lead_id ORDER BY s.lead_id) FROM ({APPSHEET_LOT_SQL}) s), ARRAY[]::integer[])"""
 
 T0_DATA = (
     "v_t0 := clock_timestamp()",
@@ -259,6 +273,8 @@ EXPECTED_OBJECTS = (
     ("column", "kpi_history_control.trigger_mark", "text NOT NULL"),
     ("column", "kpi_history_control.referrer_edit_until", "timestamp with time zone"),
     ("column", "kpi_history_control.referrer_suspect_lead_ids", "integer[] NOT NULL"),
+    ("column", "kpi_history_control.t0_max_lead_id", "integer NOT NULL"),
+    ("column", "kpi_history_control.appsheet_lot_lead_ids", "integer[] NOT NULL"),
     ("column", "kpi_history_gap.id", "integer NOT NULL DEFAULT nextval('kpi_history_gap_id_seq'::regclass)"),
     ("column", "kpi_history_gap.from_at", "timestamp with time zone NOT NULL"),
     ("column", "kpi_history_gap.to_at", "timestamp with time zone"),
@@ -397,8 +413,10 @@ _DECLARE = """v_search_path text := current_setting('search_path');
 
 
 def _base_check(tables: Sequence[str]) -> tuple:
-    """Bảng nền là bảng THẬT ở lược đồ đã ghim và tên trần trỏ đúng vào nó; ``pg_catalog`` không có thứ trùng tên bảng mới; ``lead.unit_id``
-    cấm trống (sổ chép ô ấy vào cột cấm trống: ô trống được thì lưu em sẽ hỏng)."""
+    """Bảng nền là bảng THẬT ở lược đồ đã ghim và tên trần trỏ đúng vào nó; lược đồ ấy là ``public``, vì hàm ghi sổ chèn thẳng vào
+    ``public.lead_officer_history``: ``lead`` ở chỗ khác thì lần lưu em đầu tiên hỏng, hoặc ghi nhầm sang sổ của lược đồ ``public``;
+    ``pg_catalog`` không có thứ trùng tên bảng mới; ``lead.unit_id`` cấm trống (sổ chép ô ấy vào cột cấm trống: ô trống được thì lưu em
+    sẽ hỏng)."""
     return (
         """SELECT string_agg(x.name, ', ' ORDER BY x.name) INTO v_diff
       FROM (
@@ -408,6 +426,8 @@ def _base_check(tables: Sequence[str]) -> tuple:
              WHERE n.nspname = current_schema() AND r.relname = b.name AND r.relkind IN ('r', 'p') AND r.relpersistence <> 't'
                AND r.oid = to_regclass(quote_ident(b.name))
          )
+        UNION ALL
+        SELECT 'lead nam o luoc do ' || current_schema() || ', khong phai public' WHERE current_schema() <> 'public'
         UNION ALL
         SELECT 'pg_catalog.' || r.relname FROM pg_catalog.pg_class r
          WHERE r.relnamespace = 'pg_catalog'::regnamespace AND r.relname IN (%s)
@@ -455,7 +475,7 @@ class UpgradeLockTimeout(RuntimeError):
 
 
 class KpiHistoryBaseMissing(RuntimeError):
-    """Bảng nền vắng, bị bảng trùng tên che, hoặc ``lead.unit_id`` cho phép trống. Không đổi gì."""
+    """Bảng nền vắng, bị bảng trùng tên che, không nằm ở ``public``, hoặc ``lead.unit_id`` cho phép trống. Không đổi gì."""
 
 
 class KpiHistoryHalfInstalled(RuntimeError):
@@ -587,7 +607,8 @@ LOCK_CONTROL_FIRST = f"""PERFORM set_config('lock_timeout', '{LOCK_TIMEOUT}', tr
     END IF"""
 
 
-def _downgrade_sql() -> str:
+def _downgrade_sql(*, drop_data: bool) -> str:
+    """``drop_data`` vào thẳng câu lệnh: hỏi lại cấu hình của phiên CSDL thì giá trị đặt sẵn ở vai trò hay ở CSDL cũng cho xoá được."""
     return f"""
 DO $kpi_history_down$
 DECLARE
@@ -600,7 +621,7 @@ BEGIN
     IF v_diff IS NULL THEN
         LOCK TABLE lead_officer_history IN ACCESS EXCLUSIVE MODE;
         SELECT count(*) INTO n_written FROM lead_officer_history WHERE source = 'trigger';
-        IF n_written > 0 AND current_setting('kpi_history.allow_drop_data', true) IS DISTINCT FROM '1' THEN
+        IF n_written > 0 AND NOT {"true" if drop_data else "false"} THEN
             RAISE EXCEPTION 'kpihist20261227 downgrade: con % dong do trigger ghi - dung, khong go gi', n_written
                 USING ERRCODE = '{SQLSTATE_DOWNGRADE_DATA_PRESENT}';
         END IF;
@@ -624,16 +645,12 @@ $kpi_history_down$
 
 def downgrade() -> None:
     bind = op.get_bind()
-    if os.environ.get(DOWNGRADE_FLAG) == "1":
-        bind.exec_driver_sql("SELECT set_config('kpi_history.allow_drop_data', '1', false)")
     known = None
     try:
-        bind.exec_driver_sql(_downgrade_sql())
+        bind.exec_driver_sql(_downgrade_sql(drop_data=os.environ.get(DOWNGRADE_FLAG) == "1"))
     except DBAPIError as e:
         known = _known_error(e, "Hạ cấp")
         if known is None:
             raise
-    finally:
-        bind.exec_driver_sql("SELECT set_config('kpi_history.allow_drop_data', '', false)")
     if known is not None:
         raise known

@@ -57,7 +57,8 @@ async def lam_moc_t0(db, dat_lan_cuoi=timedelta(days=2)):
     bay_gio = await repo.clock_now(db)
     await repo.insert_snapshot_of_every_lead(db, bay_gio)
     db.add(CONTROL(
-        t0=bay_gio, last_ok_at=bay_gio - dat_lan_cuoi, trigger_mark=await repo.read_trigger_mark(db), referrer_suspect_lead_ids=[]
+        t0=bay_gio, last_ok_at=bay_gio - dat_lan_cuoi, trigger_mark=await repo.read_trigger_mark(db), referrer_suspect_lead_ids=[],
+        t0_max_lead_id=await db.scalar(select(func.max(models.Lead.id))), appsheet_lot_lead_ids=[],
     ))
     await db.commit()
 
@@ -145,6 +146,16 @@ async def dieu_khien(db):
     return dong
 
 
+async def day_so(db):
+    """Vị trí hai dãy số cấp mã: tiến là đã chạy câu chèn, hoàn tác cũng không lùi lại."""
+    dong = [
+        tuple((await db.execute(text(f"SELECT last_value, is_called FROM {day}"))).one())
+        for day in ("lead_officer_history_id_seq", "kpi_history_gap_id_seq")
+    ]
+    await db.commit()
+    return dong
+
+
 async def dem_so(db):
     so = await db.scalar(select(func.count()).select_from(H))
     await db.commit()
@@ -223,6 +234,20 @@ async def test_em_tao_sau_moc_ma_mat_dong_dau_tien_thi_do(db, so):
     await giao(db, moi, so.b)
     await sql(db, "DELETE FROM lead_officer_history WHERE lead_id = :em AND prev_unit_id IS NULL", em=moi)
     assert await kiem_dem() == service.REASON_CHAIN_BROKEN
+
+
+async def test_em_co_tu_truoc_moc_bi_xoa_cung_roi_nap_lai_thi_do_toi_khi_doi_soat(db, so):
+    """Xoá em là xoá luôn dòng chụp (khoá ngoại CASCADE); nạp lại thì em chỉ còn một dòng trông như vừa được tạo."""
+    em = so.em[2]
+    await sql(
+        db, f"CREATE TEMP TABLE cuu ON COMMIT DROP AS SELECT * FROM lead WHERE id = {em}", f"DELETE FROM lead WHERE id = {em}",
+        "INSERT INTO lead SELECT * FROM cuu",
+    )
+    assert await repo.count_leads_not_matching_last_row(db) == 0, "tiền đề: dòng cuối vẫn khớp"
+    await db.commit()
+    assert await kiem_dem() == service.REASON_CHAIN_BROKEN
+    assert (await doi_soat()).closed
+    assert await kiem_dem() == "dat"
 
 
 async def test_em_tao_sau_moc_binh_thuong_thi_dat(db, so):
@@ -340,7 +365,7 @@ async def test_ham_bi_thay_giua_luc_kiem_va_luc_chup_thi_dem_sau_phai_do(db, so,
 
     monkeypatch.setattr(repo, "insert_snapshot_of_every_lead", thay_ham_roi_chup)
     async with AsyncSessionLocal() as s:
-        ket = await service.reconcile(s, closed_by="Người đối soát")
+        ket = await service.reconcile(s, closed_by="Người đối soát", apply=True)
         await s.commit()
     assert ket.closed
     assert await repo.find_writer_faults(db) == ["hàm ghi sổ khác định nghĩa"], "tiền đề: hàm đã bị thay"
@@ -416,13 +441,25 @@ async def test_in_dung_em_nop_hoc_phi_va_lan_giao_nam_trong_khoang(db, so, capsy
 # ── chốt của script ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 
-async def test_chay_thu_lam_du_roi_hoan_tac(db, so, capsys):
+@pytest.mark.parametrize("dem_thay_truoc", [False, True])
+async def test_chay_thu_noi_dung_nhung_gi_se_ghi_ma_khong_chay_cau_ghi_nao(db, so, capsys, dem_thay_truoc):
+    """Ghi rồi hoàn tác không phải là không ghi: dãy số vẫn tiến, dù chưa ai cho phép ghi."""
     await mat_dong(db, so.em[0], so.b)
-    truoc = (await dem_so(db), await dieu_khien(db))
-    ket = await doi_soat(ghi=False)
-    assert ket.closed and ket.snapshot_rows == 3
-    assert (await dem_so(db), await dieu_khien(db)) == truoc and await khoang(db) == []
-    assert "CHẠY THỬ, đã hoàn tác" in capsys.readouterr().out
+    if dem_thay_truoc:
+        await kiem_dem()
+    await giao(db, so.em[1], so.b)
+    truoc = (await dem_so(db), await dieu_khien(db), await khoang(db), await day_so(db))
+    thu = await doi_soat(ghi=False)
+    assert (await dem_so(db), await dieu_khien(db), await khoang(db), await day_so(db)) == truoc
+    ra = capsys.readouterr().out
+    assert "CHẠY THỬ, không ghi gì" in ra and "Sẽ chụp lại 3 em" in ra and "Đã chụp" not in ra
+
+    that = await doi_soat()
+    assert (thu.closed, thu.reason, thu.from_at, thu.snapshot_rows, thu.paid_lead_ids, thu.assignments) == (
+        True, that.reason, that.from_at, that.snapshot_rows, that.paid_lead_ids, that.assignments
+    )
+    assert [x.lead_id for x in thu.assignments][-1:] == [so.em[1]]
+    assert "ĐÃ GHI" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("doi_so, co, ma", [
@@ -436,7 +473,7 @@ async def test_chay_thu_lam_du_roi_hoan_tac(db, so, capsys):
 async def test_ma_thoat_cua_lenh_that(db, so, doi_so, co, ma):
     """Chạy đúng lệnh trong tiến trình con. Thiếu một tầng cho phép, sai tên CSDL, hay lỗi nghiệp vụ đều thoát khác 0 và không ghi."""
     await mat_dong(db, so.em[0], so.b)
-    truoc = (await dem_so(db), await dieu_khien(db))
+    truoc = (await dem_so(db), await dieu_khien(db), await day_so(db))
     env = {k: v for k, v in os.environ.items() if k != script.APPLY_FLAG}
     if co is not None:
         env[script.APPLY_FLAG] = co
@@ -446,7 +483,7 @@ async def test_ma_thoat_cua_lenh_that(db, so, doi_so, co, ma):
     )
     ra, _ = await asyncio.wait_for(p.communicate(), 120)
     assert p.returncode == ma, ra.decode()[-2000:]
-    assert (await dem_so(db), await dieu_khien(db)) == truoc and await khoang(db) == []
+    assert (await dem_so(db), await dieu_khien(db), await day_so(db)) == truoc and await khoang(db) == []
 
 
 async def test_mat_hang_dieu_khien_thi_ca_hai_duong_deu_dung(db, so):

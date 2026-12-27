@@ -3,14 +3,16 @@
 Mặc định CHẠY THỬ: khoá, đọc, kết luận, in số, rồi hoàn tác. Không ghi gì.
 
     python scripts/backfill_lead_officer_history.py \\
-        --appsheet-ids <tệp ngoài kho> --appsheet-sha256 <sha256 của tệp> \\
-        --referrer-edit-limit 2026-03-24T23:59:59+07:00
+        --appsheet-ids <tệp ngoài kho> --referrer-edit-limit 2026-03-24T23:59:59+07:00
 
 Ghi thật cần ĐỦ BA: cờ ``--apply``, biến ``KPI_BACKFILL_ENABLED=1`` và biến
 ``KPI_BACKFILL_TARGET_DB`` bằng đúng tên CSDL đang nối. Địa chỉ CSDL lấy từ cấu hình
 của ứng dụng (``DATABASE_URL``).
 
-Tệp danh sách: các mã em AppSheet, cách nhau bằng khoảng trắng hoặc xuống dòng.
+Tệp danh sách: các mã em AppSheet, cách nhau bằng khoảng trắng hoặc xuống dòng; phải đúng từng byte
+bản đã duyệt (:data:`APPROVED_APPSHEET_SHA256`). Đổi danh sách là đổi hằng ấy, qua một lượt duyệt mã.
+Ghi thật thì khoá ``lead`` trong lúc ghi, nên người đang lưu em phải chờ; ai đang giữ em quá 10 giây
+thì lệnh dừng, chạy lại sau.
 Mã thoát 0 chỉ khi lượt chạy không bị gì chặn; có chỗ phải dừng thì ném lỗi.
 """
 from __future__ import annotations
@@ -35,13 +37,15 @@ from app.utils.exceptions import BusinessRuleViolation  # noqa: E402
 
 ENABLE_VAR = "KPI_BACKFILL_ENABLED"
 TARGET_VAR = "KPI_BACKFILL_TARGET_DB"
+#: sha256 của tệp danh sách đã duyệt cùng kế hoạch. Ghim ở đây chứ không nhận từ dòng lệnh: người chạy tự
+#: đưa cả tệp lẫn mã băm thì phép so không chặn được gì.
+APPROVED_APPSHEET_SHA256 = "bce3f1c69985b6efd9c6f04c0dca605851ddcb39f94c60b453dd033225b05352"
 
 
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Nạp lịch sử người phụ trách trước T0.")
     parser.add_argument("--apply", action="store_true", help="ghi thật (mặc định chạy thử)")
     parser.add_argument("--appsheet-ids", required=True, help="tệp mã em AppSheet, ngoài kho mã")
-    parser.add_argument("--appsheet-sha256", required=True, help="sha256 của đúng tệp ấy")
     parser.add_argument(
         "--referrer-edit-limit",
         required=True,
@@ -50,11 +54,11 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def read_appsheet_ids(path: str, sha256: str) -> frozenset[int]:
+def read_appsheet_ids(path: str) -> frozenset[int]:
     data = Path(path).read_bytes()
     digest = hashlib.sha256(data).hexdigest()
-    if digest != sha256.strip().lower():
-        raise BusinessRuleViolation(f"sha256 của tệp danh sách không khớp (tệp đang là {digest}).")
+    if digest != APPROVED_APPSHEET_SHA256:
+        raise BusinessRuleViolation(f"Tệp danh sách không phải bản đã duyệt (sha256 của tệp là {digest}).")
     words = data.decode("utf-8-sig").split()
     ids = [int(word) for word in words]
     if not ids:
@@ -111,6 +115,8 @@ def format_report(report: BackfillReport) -> str:
     for name, leads in report.distrusted.items():
         lines.append(f"  - {repo.DISTRUST_REASONS[name]}: {len(leads)} em")
     lines += [
+        f"Em có mã từ trước T0 mà không còn dòng chụp T0: {len(report.missing_snapshot)} {report.missing_snapshot}",
+        f"Em mang dấu lô AppSheet (chốt ở T0): {report.appsheet_lot_total}",
         f"Em nhãn AppSheet: {report.appsheet_leads}",
         f"Em chưa có dòng giao, ghi {repo.SOURCE_BACKFILL_UNKNOWN}: {len(report.unknown_leads)} "
         f"{report.unknown_leads}",
@@ -127,7 +133,7 @@ def format_report(report: BackfillReport) -> str:
 
 async def main(argv: Optional[list[str]] = None) -> BackfillReport:
     args = parse_args(argv)
-    ids = read_appsheet_ids(args.appsheet_ids, args.appsheet_sha256)
+    ids = read_appsheet_ids(args.appsheet_ids)
     limit = parse_limit(args.referrer_edit_limit)
     if args.apply:
         await require_write_permission()

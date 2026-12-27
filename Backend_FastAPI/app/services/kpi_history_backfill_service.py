@@ -2,10 +2,13 @@
 """Nạp lịch sử người phụ trách TRƯỚC T0 vào ``lead_officer_history``, một lần.
 
 Một giao dịch của nơi gọi: khoá hàng ``kpi_history_control`` bằng câu đầu tiên, đọc, kết luận
-từng đoạn, ghi, kiểm hậu điều kiện, đặt ``history_loaded_at``. Service chỉ ``flush``; nơi gọi
-``commit``. Ném lỗi ở bất kỳ bước nào ⇒ nơi gọi hoàn tác ⇒ không còn dòng nào.
+từng đoạn, khoá ``lead``, ghi, kiểm hậu điều kiện, đặt ``history_loaded_at``. Service chỉ ``flush``;
+nơi gọi ``commit``. Ném lỗi ở bất kỳ bước nào ⇒ nơi gọi hoàn tác ⇒ không còn dòng nào.
 
-Chạy thử (``apply=False``) đọc và kết luận y hệt nhưng không ghi.
+Khoá ``lead`` đứng ngay trước câu ghi, không sớm hơn: phần đọc chỉ hỏi trạng thái tại T0 nên ai lưu em
+lúc ấy cũng không đổi kết luận, và người đang lưu em chỉ phải chờ phần ghi.
+
+Chạy thử (``apply=False``) đọc và kết luận y hệt nhưng không ghi, không khoá ``lead``.
 """
 from __future__ import annotations
 
@@ -17,7 +20,7 @@ from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.repositories import kpi_history_backfill_repository as repo
-from app.repositories.kpi_history_repository import lock_history_control
+from app.repositories.kpi_history_repository import lock_history_control, lock_leads
 from app.utils.exceptions import BusinessRuleViolation
 
 SAMPLE_SIZE = 20
@@ -47,6 +50,9 @@ class BackfillReport:
     #: tên lý do -> các em có ít nhất một đoạn không tin được vì lý do ấy.
     distrusted: dict[str, list[int]] = field(default_factory=dict)
     distrusted_leads: int = 0
+    #: Em có mã từ trước T0 mà không còn dòng chụp T0.
+    missing_snapshot: list[int] = field(default_factory=list)
+    appsheet_lot_total: int = 0
     appsheet_mismatch: list[tuple[str, int]] = field(default_factory=list)
     appsheet_leads: int = 0
     unknown_leads: list[int] = field(default_factory=list)
@@ -131,6 +137,7 @@ async def load_history(
     t0 = control.t0
     ctv_edit = control.referrer_edit_until
     suspect = list(control.referrer_suspect_lead_ids or [])
+    lot = list(control.appsheet_lot_lead_ids)
 
     report = BackfillReport(
         t0=t0,
@@ -138,13 +145,23 @@ async def load_history(
         referrer_edit_limit=referrer_edit_limit,
         already_loaded_at=control.history_loaded_at,
         suspect_total=len(suspect),
+        appsheet_lot_total=len(lot),
     )
     if ctv_edit is not None and ctv_edit > referrer_edit_limit:
         report.blockers.append(
             "referrer_edit_until muộn hơn ngưỡng cho phép: báo quản trị trước khi nạp."
         )
 
-    mismatch = await repo.check_appsheet_list(db, t0=t0, lead_ids=appsheet_lead_ids)
+    report.missing_snapshot = await repo.list_leads_missing_t0_snapshot(
+        db, t0=t0, max_lead_id=control.t0_max_lead_id
+    )
+    if report.missing_snapshot:
+        report.blockers.append(
+            "Có em mang mã từ trước T0 mà không còn dòng chụp T0 (đã bị xoá cứng rồi nạp lại): nạp lại "
+            "dòng chụp T0 của các em ấy trong lead_officer_history từ bản sao lưu rồi chạy lại."
+        )
+
+    mismatch = await repo.check_appsheet_list(db, t0=t0, lead_ids=appsheet_lead_ids, lot=lot)
     report.appsheet_mismatch = [(m["ly_do"], m["lead_id"]) for m in mismatch if m["muc"] == "dung"]
     report.plain_import_leads = sorted(m["lead_id"] for m in mismatch if m["muc"] == "bao")
     if report.appsheet_mismatch:
@@ -178,10 +195,15 @@ async def load_history(
         return report
 
     new_rows = [_chain_row(r) for r in rows] + labels
+    # Mỗi dòng chèn giữ một em tới hết giao dịch (khoá ngoại): không khoá cả bảng trước thì một lô đang
+    # giữ nhiều em và lượt nạp này chờ lẫn nhau.
+    await lock_leads(db)
     await repo.insert_rows(db, new_rows)
     control.history_loaded_at = func.now()
     await db.flush()
-    await _verify(db, t0=t0, rows=new_rows, appsheet_lead_ids=appsheet_lead_ids)
+    await _verify(
+        db, t0=t0, rows=new_rows, appsheet_lead_ids=appsheet_lead_ids, max_lead_id=control.t0_max_lead_id
+    )
     report.rows_written = len(new_rows)
     report.applied = True
     return report
@@ -193,6 +215,7 @@ async def _verify(
     t0: datetime,
     rows: list[dict[str, Any]],
     appsheet_lead_ids: frozenset[int],
+    max_lead_id: int,
 ) -> None:
     """Đọc lại từ bảng, cùng giao dịch. Sai một điều là ném để hoàn tác trọn."""
     expected: dict[str, int] = {}
@@ -201,6 +224,10 @@ async def _verify(
     found = await repo.count_loaded_rows(db)
     problems = await repo.postconditions(db, t0=t0, lead_ids=appsheet_lead_ids)
     wrong = {name: count for name, count in problems.items() if count}
+    # Hỏi lại dưới khoá ``lead``: em bị xoá rồi nạp lại đúng lúc lượt này đang đọc.
+    missing = await repo.list_leads_missing_t0_snapshot(db, t0=t0, max_lead_id=max_lead_id)
+    if missing:
+        wrong["em_mat_dong_chup_t0"] = missing
     if found != expected:
         wrong["so_dong_theo_nguon"] = f"cần {expected}, đọc được {found}"
     if wrong:

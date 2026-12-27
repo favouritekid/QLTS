@@ -13,6 +13,7 @@ from sqlalchemy.exc import DBAPIError
 from app.database import AsyncSessionLocal
 from app.models.kpi_history_ddl import SQL_ENABLE_ALWAYS, SQL_TRIGGER
 from app.repositories import kpi_history_repository as repo
+from app.repositories.lead_repository import LeadRepository
 from app.services import kpi_history_service as service
 from tests.integration.test_kpi_history_reconcile import (  # noqa: F401 - fixture dùng theo tên
     doi_soat,
@@ -139,6 +140,32 @@ async def test_can_bo_dang_luu_do_mot_em_khong_ai_khoa_cheo_ai(db, so, giu, monk
     assert await _hau_kiem(db) == (1, 0, DAT)
 
 
+async def test_can_bo_giu_em_truoc_roi_moi_ghi_thi_doi_soat_cho_chu_khong_khoa_cheo(db, so, giu, monkeypatch):
+    """Đường lưu em thật: khoá em bằng ``FOR UPDATE``, xét quyền, rồi mới ghi. Đối soát tới đúng khoảng giữa ấy thì phải đứng chờ NGAY ở
+    khoá bảng; lọt qua rồi mới vướng ở từng em lúc chụp thì cán bộ chờ nó và nó chờ cán bộ."""
+    await mat_dong(db, so.em[0], so.b)
+    cua = Cua(monkeypatch, giu, None)
+    async with AsyncSessionLocal() as can_bo:
+        em = await LeadRepository(can_bo).get_by_id_for_update(so.em[1])
+        ds = asyncio.create_task(doi_soat())
+        assert await cua.dang_cho(ds, o_cua=0, o_khoa=1)
+        em.assigned_officer_id = so.b
+        await can_bo.commit()
+    assert await _xong(ds) == DA_DONG
+    assert await _hau_kiem(db) == (1, 0, DAT)
+    assert await db.scalar(text("SELECT assigned_officer_id FROM lead WHERE id = :em"), {"em": so.em[1]}) == so.b
+    await db.commit()
+
+
+async def test_chay_thu_khong_cho_va_khong_chan_nguoi_dang_luu_em(db, so, giu, monkeypatch):
+    await mat_dong(db, so.em[0], so.b)
+    async with AsyncSessionLocal() as can_bo:
+        await can_bo.execute(text("UPDATE lead SET assigned_officer_id = :b WHERE id = :em"), {"b": so.b, "em": so.em[1]})
+        ket = await asyncio.wait_for(doi_soat(ghi=False), 8)
+        assert ket.closed and ket.snapshot_rows == 3
+        await can_bo.commit()
+
+
 async def _thay_bo_ghi(khoa_truoc: bool):
     """Một migration sau này thay bộ ghi rồi tự đối soát trong cùng giao dịch."""
     async with AsyncSessionLocal() as s:
@@ -147,7 +174,7 @@ async def _thay_bo_ghi(khoa_truoc: bool):
         await s.execute(text("DROP TRIGGER trg_lead_officer_history ON lead"))
         await s.execute(text(SQL_TRIGGER))
         await s.execute(text(SQL_ENABLE_ALWAYS))
-        ket = await service.reconcile(s, closed_by="migration")
+        ket = await service.reconcile(s, closed_by="migration", apply=True)
         await s.commit()
         return ket
 

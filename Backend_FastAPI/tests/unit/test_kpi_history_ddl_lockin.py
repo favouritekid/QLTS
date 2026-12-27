@@ -11,8 +11,10 @@ import pytest
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateIndex, CreateTable
 
+from app.core.constants import SYSTEM_CONSULTATION_METHOD
 from app.models import kpi_history as m
 from app.models import kpi_history_ddl as ddl
+from app.models.council_document import APPSHEET_MARK_PREFIX
 
 pytestmark = pytest.mark.unit
 
@@ -102,8 +104,13 @@ def test_sqlstate_chi_dung_o_migration_nay(ma):
 
 def test_ha_cap_khoa_hang_dieu_khien_truoc_lead():
     """Kiểm mỗi đêm khoá hàng điều khiển rồi mới đọc ``lead``; hạ cấp đi ngược thì hai bên khoá chéo."""
-    sql = _mig()._downgrade_sql()
+    sql = _mig()._downgrade_sql(drop_data=False)
     assert 0 < sql.index("'kpi_history_control')") < sql.index("'lead')")
+
+
+def test_dau_lo_appsheet_cua_migration_khop_hang_cua_ung_dung():
+    chu = re.search(r"c\.method = '([^']*)' AND c\.notes LIKE '([^']*)'", _mig().APPSHEET_LOT_SQL)
+    assert chu.groups() == (SYSTEM_CONSULTATION_METHOD, APPSHEET_MARK_PREFIX + "%KHÔNG duyệt lại%")
 
 
 def test_khong_khoa_ngoai_toi_nguoi_dung_va_don_vi():

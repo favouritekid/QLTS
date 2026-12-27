@@ -7,8 +7,10 @@ Mọi thứ đọc ở đây là trạng thái TẠI T0, nên nạp sớm hay mu
 * ``assignment_log``, ``lead_status_history``, ``consultation``, ``entity_audit_log`` cắt ``< :t0``,
   mỗi nguồn MỘT chỗ trong câu;
 * vai người gọi đọc ở ``user_unit_assignment`` đúng lúc gọi, KHÔNG đọc ``"user".role``;
-* dấu cộng tác viên và mốc sửa cộng tác viên nhận từ ``kpi_history_control`` (``:suspect``,
-  ``:ctv_edit``), KHÔNG tính lại.
+* dấu cộng tác viên, mốc sửa cộng tác viên, dấu lô AppSheet nhận từ ``kpi_history_control``
+  (``:suspect``, ``:ctv_edit``, ``:lot``), KHÔNG tính lại;
+* em có ở T0 mà nay không còn dòng chụp T0 (xoá cứng rồi nạp lại) thì không biết được nữa:
+  :data:`MISSING_SNAPSHOT_SQL` nêu tên, lượt nạp dừng.
 
 Lớp này chỉ đọc / ghi; khoá, quyết định và hậu điều kiện thuộc service.
 """
@@ -21,7 +23,6 @@ from sqlalchemy import func, insert, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import SYSTEM_CONSULTATION_METHOD
-from app.models.council_document import APPSHEET_MARK_PREFIX
 from app.models.kpi_history import (
     SOURCE_APPSHEET_IMPORT,
     SOURCE_BACKFILL,
@@ -38,6 +39,15 @@ SNAPSHOT_SQL = """
 select lead_id, officer_id ng, unit_id dv
   from lead_officer_history
  where source = 'snapshot' and effective_at = cast(:t0 as timestamptz)
+"""
+
+#: Em có mã từ trước T0 mà không còn dòng chụp T0. Hỏi ``lead`` chứ không hỏi tập dòng chụp: em vắng ở
+#: đó thì mọi câu dựa vào dòng chụp đều bỏ qua em mà không báo gì.
+MISSING_SNAPSHOT_SQL = """
+select l.id from lead l
+ where l.id <= :max_lead_id
+   and not exists(select 1 from lead_officer_history h where h.lead_id=l.id and h.source='snapshot' and h.effective_at=cast(:t0 as timestamptz))
+ order by l.id
 """
 
 #: Lý do một đoạn giao trước T0 KHÔNG được tin: tên lý do -> câu in cho người chạy.
@@ -112,9 +122,7 @@ select n.id, n.lead_id, n.luc, n.kt, n.ng, n.dv, n.chup, n.dv_chup, n.ctv, n.co_
 APPSHEET_CHECK_SQL = (
     """
 with ds as (select unnest(cast(:ids as integer[])) lead_id),
- lo as (select distinct lead_id from consultation where method='"""
-    + SYSTEM_CONSULTATION_METHOD
-    + """' and notes like :mark),
+ lo as (select unnest(cast(:lot as integer[])) lead_id),
  co_giao as (select lead_id from assignment_log where timestamp<:t0 union select entity_id from entity_audit_log where entity_type='Lead' and action='assigned' and created_at<:t0),
  chup as ("""
     + SNAPSHOT_SQL
@@ -126,7 +134,6 @@ union all select 'dung', 'có dấu lô, là em nhập, mà ngoài danh sách', 
 union all select 'bao', 'em nhập thường chưa có dòng giao, không gắn nhãn', lead_id from nhap where lead_id not in (select lead_id from lo) and lead_id not in (select lead_id from ds)
 """
 )
-APPSHEET_MARK_LIKE = APPSHEET_MARK_PREFIX + "%KHÔNG duyệt lại%"
 
 #: Số em theo từng dấu cộng tác viên, CHỈ để in: xét trên các em đã chốt ở T0, không đổi kết quả nạp.
 MARK_COUNTS_SQL = """
@@ -193,10 +200,16 @@ async def fetch_history(
     return list(result.mappings().all())
 
 
-async def check_appsheet_list(db: AsyncSession, *, t0: datetime, lead_ids: Iterable[int]) -> list[Any]:
+async def list_leads_missing_t0_snapshot(db: AsyncSession, *, t0: datetime, max_lead_id: int) -> list[int]:
+    result = await db.execute(text(MISSING_SNAPSHOT_SQL), {"t0": t0, "max_lead_id": max_lead_id})
+    return list(result.scalars())
+
+
+async def check_appsheet_list(
+    db: AsyncSession, *, t0: datetime, lead_ids: Iterable[int], lot: Sequence[int]
+) -> list[Any]:
     result = await db.execute(
-        text(APPSHEET_CHECK_SQL),
-        {"t0": t0, "ids": sorted(lead_ids), "mark": APPSHEET_MARK_LIKE},
+        text(APPSHEET_CHECK_SQL), {"t0": t0, "ids": sorted(lead_ids), "lot": list(lot)}
     )
     return list(result.mappings().all())
 

@@ -187,6 +187,7 @@ async def test_moc_t0_chup_moi_em_ke_ca_em_trong_nguoi_va_em_da_xoa(csdl_truoc_s
     dk = await k.fetchrow("SELECT * FROM kpi_history_control")
     assert dk["t0"] == dk["last_ok_at"] == await k.fetchval("SELECT max(effective_at) FROM lead_officer_history")
     assert dk["history_loaded_at"] is None and dk["referrer_edit_until"] is None and dk["referrer_suspect_lead_ids"] == []
+    assert dk["t0_max_lead_id"] == da_xoa and dk["appsheet_lot_lead_ids"] == []
     assert dk["trigger_mark"] == await k.fetchval(_mig().TRIGGER_MARK_SQL)
     assert dk["trigger_mark"].startswith("A|")
 
@@ -224,6 +225,16 @@ async def test_ha_cap_khi_so_da_co_dong_do_trigger_ghi(csdl_truoc_so, k, co, duo
     else:
         assert rc != 0 and "KpiHistoryDataPresent" in out, out[-3000:]
         assert await _phien_ban(k) == SAU and len(await _so(k)) == 1
+
+
+async def test_ha_cap_khong_nghe_gia_tri_dat_san_o_csdl(csdl_truoc_so, k):
+    """Quyết định xoá chỉ lấy từ cờ của đúng lượt chạy: cấu hình đặt sẵn ở CSDL hay vai trò không được mở cửa thay."""
+    await _nang(csdl_truoc_so)
+    await _em(k, await _don_vi(k))
+    await k.execute(f"ALTER DATABASE \"{csdl_truoc_so}\" SET kpi_history.allow_drop_data = '1'")
+    rc, out = await _alembic(csdl_truoc_so, "downgrade", TRUOC)
+    assert rc != 0 and "KpiHistoryDataPresent" in out, out[-3000:]
+    assert await _phien_ban(k) == SAU and len(await _so(k)) == 1
 
 
 async def test_hong_o_buoc_cuoi_khong_con_gi_do_dang_roi_chay_lai_duoc(csdl_truoc_so, k):
@@ -300,6 +311,40 @@ async def test_don_vi_cua_em_cho_phep_trong_thi_dung_truoc_khi_doi_gi(csdl_truoc
     rc, out = await _alembic(csdl_truoc_so, "upgrade", SAU)
     assert rc != 0 and "KpiHistoryBaseMissing" in out and "lead.unit_id" in out, out[-3000:]
     assert await _con_gi(k) == (0, 0, 0)
+
+
+async def test_lead_o_luoc_do_khac_public_thi_dung_truoc_khi_doi_gi(csdl_truoc_so, k):
+    """Hàm ghi sổ chèn vào ``public.lead_officer_history``; cài sổ theo ``lead`` ở lược đồ khác thì lần lưu em đầu tiên hỏng."""
+    await k.execute("CREATE SCHEMA khac")
+    for bang, _ in _mig().UPGRADE_LOCKS:
+        await k.execute(f"ALTER TABLE public.{bang} SET SCHEMA khac")
+    await k.execute(f'ALTER DATABASE "{csdl_truoc_so}" SET search_path = khac, public')
+    rc, out = await _alembic(csdl_truoc_so, "upgrade", SAU)
+    assert rc != 0 and "KpiHistoryBaseMissing" in out and "khong phai public" in out, out[-3000:]
+    assert await k.fetchval("SELECT count(*) FROM pg_class WHERE relname = ANY($1)", BA_BANG) == 0
+    assert await k.fetchval("SELECT count(*) FROM pg_proc WHERE proname = 'lead_officer_history_write'") == 0
+
+
+async def test_can_bo_giu_em_truoc_roi_moi_ghi_thi_nang_cap_cho_chu_khong_khoa_cheo(csdl_truoc_so, k):
+    """Câu chụp đòi ``FOR KEY SHARE`` trên từng em: khoá bảng mà không chờ người đang giữ em bằng ``FOR UPDATE`` thì hai bên chờ nhau."""
+    a = await _nguoi(k, "a")
+    em = await _em(k, await _don_vi(k))
+    async with k.transaction():
+        await k.execute("SELECT id FROM lead WHERE id = $1 FOR UPDATE", em)
+        nang = asyncio.create_task(_alembic(csdl_truoc_so, "upgrade", SAU))
+        for _ in range(600):
+            if await k.fetchval(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')"
+            ):
+                break
+            assert not nang.done(), (await nang)[1][-3000:]
+            await asyncio.sleep(0.1)
+        else:
+            raise AssertionError("lượt nâng cấp không tới điểm chờ")
+        await k.execute("UPDATE lead SET assigned_officer_id = $1 WHERE id = $2", a, em)
+    rc, out = await nang
+    assert rc == 0, out[-3000:]
+    assert [(d[0], d[1], d[5]) for d in await _so(k)] == [(em, a, "snapshot")]
 
 
 async def test_co_nguoi_dang_luu_em_thi_cho_10_giay_roi_dung_khong_doi_gi(csdl_truoc_so, k):
@@ -446,11 +491,57 @@ async def test_em_chua_loai_tru_duoc_la_tung_co_cong_tac_vien(k):
         assert await _sai_canh_dau(k, cau.replace(a, b)), f"bản phá lọt: {ten}"
 
 
+DAU_LO = "Đã trúng tuyển theo QĐ số 9 ngày x. KHÔNG duyệt lại"
+#: (cảnh, cách ghi, lời ghi, có phải em của lô không).
+CANH_LO = [
+    ("dòng máy đúng mẫu", "system", DAU_LO, True),
+    ("người gõ tay câu giống mẫu", "phone", DAU_LO, False),
+    ("dòng máy thiếu câu cuối", "system", "Đã trúng tuyển theo QĐ số 9 ngày x.", False),
+    ("dòng máy khác mà có câu cuối", "system", "Mở lại em. KHÔNG duyệt lại", False),
+    ("dòng máy trống lời ghi", "system", None, False),
+]
+PHA_LO = [
+    ("không đòi dòng máy", "c.method = 'system' AND ", ""),
+    ("không đòi câu cuối", "%KHÔNG duyệt lại%", "%"),
+    ("không đòi câu đầu", "Đã trúng tuyển theo QĐ số %", "%"),
+]
+
+
+async def _tu_van(k, em, nguoi, cach, loi_ghi):
+    await k.execute(
+        "INSERT INTO consultation (lead_id, officer_id, method, notes, reminder_sent, consultation_date, created_at) "
+        "VALUES ($1, $2, $3, $4, false, now(), now())",
+        em, nguoi, cach, loi_ghi,
+    )
+
+
+async def test_dau_lo_appsheet_chi_nhan_dong_may_dung_mau(k):
+    dv, nguoi = await _don_vi(k), await _nguoi(k, "may")
+    ten_em = {}
+    for ten, cach, loi_ghi, _ in CANH_LO:
+        em = await _em(k, dv)
+        ten_em[em] = ten
+        await _tu_van(k, em, nguoi, cach, loi_ghi)
+
+    async def nhan(cau):
+        return {ten_em[r["lead_id"]] for r in await k.fetch(cau)}
+
+    cau, dung = _mig().APPSHEET_LOT_SQL, {ten for ten, _, _, mong in CANH_LO if mong}
+    assert await nhan(cau) == dung
+    for ten, a, b in PHA_LO:
+        assert cau.count(a) == 1, ("CHƯA PHÁ", ten)
+        assert await nhan(cau.replace(a, b)) != dung, f"bản phá lọt: {ten}"
+
+
 async def test_moc_va_danh_sach_duoc_chot_vao_hang_dieu_khien(csdl_truoc_so, k):
     dv = await _don_vi(k)
     em_thuong, em_gioi_thieu = await _em(k, dv), await _em(k, dv, nguon="referral")
     await k.execute(_ctv(1, "0", "3 days"))
+    nguoi = await _nguoi(k, "may")
+    for _ in range(2):  # hai dòng máy của cùng một em chỉ là một em
+        await _tu_van(k, em_thuong, nguoi, "system", DAU_LO)
     await _nang(csdl_truoc_so)
-    dk = await k.fetchrow("SELECT referrer_edit_until, referrer_suspect_lead_ids FROM kpi_history_control")
+    dk = await k.fetchrow("SELECT * FROM kpi_history_control")
+    assert dk["appsheet_lot_lead_ids"] == [em_thuong] and dk["t0_max_lead_id"] == em_gioi_thieu
     assert dk["referrer_suspect_lead_ids"] == [em_gioi_thieu] and em_thuong != em_gioi_thieu
     assert dk["referrer_edit_until"] == await k.fetchval("SELECT updated_at FROM collaborator")

@@ -160,7 +160,9 @@ CANH_NHAN = [
       "assignment_status,lead_score,validity_status,version,consultation_count,cached_urgency_score,is_hot_lead,"
       "is_overdue,location_proximity,occupation_relevance,academic_performance,now(),now() from lead where id=1",
       _DONG_MAY.format(em=7, cach="system")], [1, 2, 3], {(BAO, 4)}),
-    ("người gõ tay câu giống dấu lô", [_DONG_MAY.format(em=4, cach="phone")], [1, 2, 3], {(BAO, 4)}),
+    ("em 4 nhận dòng máy cùng mẫu sau T0, danh sách không có em ấy", [_DONG_MAY.format(em=4, cach="system")], [1, 2, 3], {(BAO, 4)}),
+    ("em 4 nhận dòng máy cùng mẫu sau T0, danh sách kèm em ấy", [_DONG_MAY.format(em=4, cach="system")], [1, 2, 3, 4], {(B_, 4)}),
+    ("lời ghi của một em trong lô bị sửa sau T0", ["update consultation set notes='đã sửa' where lead_id=3"], [1, 2, 3], {(BAO, 4)}),
     ("nạp MUỘN: cả lô đã được giao sau T0", SAU_T0, [1, 2, 3], {(BAO, 4)}),
 ]
 PHA_NHAN = {
@@ -178,7 +180,9 @@ PHA_NHAN = {
     "bỏ sổ giao": [("select lead_id from assignment_log where", "select lead_id from assignment_log where false and")],
     "bỏ dòng chụp": [(" and exists(select 1 from chup s where s.lead_id=l.id)", "")],
     "bỏ created_via": [("l.created_via='import' and ", "")],
-    "không đòi dòng máy": [("method='system' and ", "")],
+    "đọc dấu lô lúc NẠP thay vì lúc T0": [
+        ("select unnest(cast(:lot as integer[])) lead_id",
+         "select distinct lead_id from consultation where method='system' and notes like 'Đã trúng tuyển%'")],
 }
 
 
@@ -199,7 +203,8 @@ async def _dung_nhan():
 async def _nhan(t0, them, ds):
     async with AsyncSessionLocal() as s:
         await _chay(s, *them)
-        rows = await repo.check_appsheet_list(s, t0=t0, lead_ids=ds)
+        lot = await s.scalar(text("select appsheet_lot_lead_ids from kpi_history_control"))
+        rows = await repo.check_appsheet_list(s, t0=t0, lead_ids=ds, lot=lot)
         await s.rollback()
         return {(r["ly_do"], r["lead_id"]) for r in rows}
 

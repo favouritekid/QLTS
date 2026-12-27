@@ -6,12 +6,12 @@ trong khoảng, để quản trị rà tay. Chỉ in mã em, không in tên hay 
 
 Cách chạy, trong container backend, tại ``/app``::
 
-    python scripts/reconcile_lead_officer_history.py --closed-by "Tên người chạy"            # chạy thử, làm đủ rồi hoàn tác
+    python scripts/reconcile_lead_officer_history.py --closed-by "Tên người chạy"            # chạy thử, chỉ đọc
     KPI_HISTORY_RECONCILE_APPLY_ENABLED=1 python scripts/reconcile_lead_officer_history.py \\
         --closed-by "Tên người chạy" --apply --database <tên CSDL>                           # ghi thật
 
-Chạy thử cũng khoá bảng ``lead`` trong lúc chạy, nên người đang lưu em phải chờ vài giây. Hỏng ở bước nào thì cả giao dịch hoàn tác và
-lệnh thoát với mã khác 0.
+Chạy thử chỉ hỏi và in những gì sẽ ghi: không câu ghi nào, không khoá ``lead``. Ghi thật thì khoá ``lead``, nên người đang lưu em phải chờ
+vài giây; ai đang giữ em quá 10 giây thì lệnh dừng, chạy lại sau. Hỏng ở bước nào thì cả giao dịch hoàn tác và lệnh thoát với mã khác 0.
 """
 import argparse
 import asyncio
@@ -52,7 +52,7 @@ async def main(args: argparse.Namespace) -> kpi_history_service.ReconcileResult:
         # Câu hỏi tên CSDL không được nằm chung giao dịch: khoá hàng điều khiển phải là câu đọc đầu tiên.
         await db.rollback()
 
-        result = await kpi_history_service.reconcile(db, closed_by=args.closed_by)
+        result = await kpi_history_service.reconcile(db, closed_by=args.closed_by, apply=args.apply)
         if args.apply:
             await db.commit()
         else:
@@ -62,7 +62,7 @@ async def main(args: argparse.Namespace) -> kpi_history_service.ReconcileResult:
 
 
 def print_result(result: kpi_history_service.ReconcileResult, *, applied: bool, database: str) -> None:
-    mode = "ĐÃ GHI" if applied else "CHẠY THỬ, đã hoàn tác"
+    mode = "ĐÃ GHI" if applied else "CHẠY THỬ, không ghi gì"
     print(f"CSDL {database}. {mode}.")
     if not result.closed:
         print("Không có khoảng ngừng ghi nào mở và sổ khớp: không có gì để đối soát.")
@@ -71,7 +71,7 @@ def print_result(result: kpi_history_service.ReconcileResult, *, applied: bool, 
         f"Khoảng ngừng ghi: {format_vn_datetime(result.from_at)} (+07:00) tới {format_vn_datetime(result.to_at)} (+07:00), "
         f"lý do {result.reason}."
     )
-    print(f"Đã chụp lại {result.snapshot_rows} em.")
+    print(f"{'Đã' if applied else 'Sẽ'} chụp lại {result.snapshot_rows} em.")
     print(f"Em nộp học phí kỳ 1 trong khoảng ({len(result.paid_lead_ids)}): {', '.join(map(str, result.paid_lead_ids)) or 'không có'}")
     print(f"Lần giao có ghi trong khoảng ({len(result.assignments)}); lần giao bộ ghi bỏ sót không có ở đây:")
     for item in result.assignments:

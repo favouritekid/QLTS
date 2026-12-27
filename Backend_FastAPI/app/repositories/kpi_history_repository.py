@@ -47,8 +47,13 @@ async def lock_history_control(db: AsyncSession) -> KpiHistoryControl:
 
 
 async def lock_leads(db: AsyncSession) -> None:
-    """Chặn mọi lượt ghi em tới hết giao dịch; vẫn đọc được. Gọi SAU :func:`lock_history_control`."""
-    await db.execute(text("LOCK TABLE lead IN SHARE ROW EXCLUSIVE MODE"))
+    """Chặn mọi lượt ghi em và mọi lượt GIỮ em (``SELECT … FOR UPDATE / SHARE``) tới hết giao dịch; vẫn đọc được.
+
+    Gọi SAU :func:`lock_history_control`, TRƯỚC câu đầu tiên chèn vào sổ. Mức ``EXCLUSIVE`` chứ không nhẹ hơn: chèn vào sổ là khoá
+    ngoại đòi ``FOR KEY SHARE`` trên từng em, nên một lượt lưu đã giữ em bằng ``FOR UPDATE`` rồi mới xin ghi sẽ chờ ta trong lúc ta chờ
+    nó. ``SHARE ROW EXCLUSIVE`` không đụng ``FOR UPDATE`` nên để lọt đúng vòng chờ ấy.
+    """
+    await db.execute(text("LOCK TABLE lead IN EXCLUSIVE MODE"))
 
 
 async def clock_now(db: AsyncSession) -> datetime:
@@ -80,7 +85,8 @@ _LEAD_MISMATCH_SQL = text(
 )
 
 # ``prev_*`` của mỗi dòng trigger phải bằng dòng ngay trước nó, tính từ dòng chụp gần nhất của em: chỗ đứt cũ hơn đã có khoảng ngừng ghi
-# giữ lại. Dòng trigger đứng đầu chuỗi mà mang đơn vị cũ là dòng cập nhật đã mất dòng đứng trước.
+# giữ lại. Dòng trigger đứng đầu chuỗi mà mang đơn vị cũ là dòng cập nhật đã mất dòng đứng trước. Em có mã từ trước T0 mà chuỗi mở đầu
+# bằng dòng trigger là em đã bị xoá cứng rồi nạp lại: xoá em là xoá luôn dòng chụp, và em trông như vừa được tạo.
 _BROKEN_CHAIN_SQL = text(
     """
     WITH last_snapshot AS (
@@ -98,7 +104,8 @@ _BROKEN_CHAIN_SQL = text(
     SELECT count(DISTINCT lead_id)
       FROM chain
      WHERE source = 'trigger'
-       AND CASE WHEN before_id IS NULL THEN prev_unit_id IS NOT NULL
+       AND CASE WHEN before_id IS NULL
+                THEN prev_unit_id IS NOT NULL OR lead_id <= (SELECT c.t0_max_lead_id FROM kpi_history_control c)
                 ELSE prev_officer_id IS DISTINCT FROM before_officer_id OR prev_unit_id IS DISTINCT FROM before_unit_id END
     """
 )
@@ -160,6 +167,11 @@ async def insert_open_gap(db: AsyncSession, *, from_at: datetime, detected_at: d
     db.add(gap)
     await db.flush()
     return gap
+
+
+async def count_leads(db: AsyncSession) -> int:
+    """Số dòng mà :func:`insert_snapshot_of_every_lead` sẽ ghi."""
+    return (await db.execute(text("SELECT count(*) FROM lead"))).scalar_one()
 
 
 async def insert_snapshot_of_every_lead(db: AsyncSession, at: datetime) -> int:

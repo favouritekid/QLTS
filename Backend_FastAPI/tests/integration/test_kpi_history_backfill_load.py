@@ -3,6 +3,7 @@
 A=1, B=2, C=3, quản lý=4, quản trị=9; 5 = lúc gọi là cán bộ nay là quản trị, 6 = lúc gọi là quản
 trị nay là cán bộ, 7 = quản trị không có dòng phân công. Tên, số liệu đều bịa.
 """
+import asyncio
 import hashlib
 import importlib.util
 from collections import namedtuple
@@ -341,9 +342,9 @@ def _tham_so(tmp_path, monkeypatch, ds, *, ghi: bool, nguong: str = NGUONG):
     tep = tmp_path / "ds.txt"
     tep.write_bytes("\n".join(map(str, ds)).encode())
     monkeypatch.setenv(script.ENABLE_VAR, "1")
+    monkeypatch.setattr(script, "APPROVED_APPSHEET_SHA256", hashlib.sha256(tep.read_bytes()).hexdigest())
     return [
         "--appsheet-ids", str(tep),
-        "--appsheet-sha256", hashlib.sha256(tep.read_bytes()).hexdigest(),
         "--referrer-edit-limit", nguong,
     ] + (["--apply"] if ghi else [])
 
@@ -434,6 +435,78 @@ async def test_du_so_nhung_sai_mot_em_thi_dung(setup_test_database, tmp_path, mo
     with pytest.raises(BusinessRuleViolation, match="không khớp từng em"):
         await _chay_script(tmp_path, monkeypatch, ds, ghi=True)
     assert await _dong_nap() == ([], None)
+
+
+async def test_dong_may_cung_mau_ghi_sau_t0_khong_lam_em_thanh_em_cua_lo(setup_test_database, tmp_path, monkeypatch):
+    """Em nhập thường nhận một dòng máy cùng mẫu sau T0: thêm em ấy vào danh sách thì vẫn dừng, không thêm thì vẫn nạp y như cũ."""
+    await dung_canh(appsheet=True)
+    async with AsyncSessionLocal() as s:
+        s.add(models.Consultation(lead_id=EM_NHAP_THUONG, officer_id=9, method="system", notes=DAU_LO))
+        await s.commit()
+    with pytest.raises(BusinessRuleViolation, match="không khớp từng em"):
+        await _chay_script(tmp_path, monkeypatch, EM_APPSHEET + [EM_NHAP_THUONG], ghi=True)
+    assert await _dong_nap() == ([], None)
+    ket = await _chay_script(tmp_path, monkeypatch, ghi=True)
+    assert (ket.appsheet_leads, ket.appsheet_lot_total) == (len(EM_APPSHEET), len(EM_APPSHEET))
+    assert ket.unknown_leads == [EM_NHAP_THUONG]
+
+
+async def _xoa_cung_roi_nap_lai(em: int) -> None:
+    async with AsyncSessionLocal() as s:
+        await _chay(s, f"create temp table cuu on commit drop as select * from lead where id={em}",
+                    f"delete from lead where id={em}", "insert into lead select * from cuu")
+        await s.commit()
+
+
+async def test_em_bi_xoa_cung_roi_nap_lai_sau_t0_thi_dung_toi_khi_co_lai_dong_chup(
+    setup_test_database, tmp_path, monkeypatch, capsys
+):
+    """Em mã LỚN NHẤT: mốc mã phải là số chốt ở T0, không suy từ các dòng chụp còn lại."""
+    t0 = await dung_canh(appsheet=True)
+    await _xoa_cung_roi_nap_lai(EM_NHAP_THUONG)
+    with pytest.raises(BusinessRuleViolation, match="không còn dòng chụp T0"):
+        await _chay_script(tmp_path, monkeypatch, ghi=True)
+    assert await _dong_nap() == ([], None)
+    assert f"không còn dòng chụp T0: 1 [{EM_NHAP_THUONG}]" in capsys.readouterr().out
+
+    async with AsyncSessionLocal() as s:
+        s.add(models.LeadOfficerHistory(lead_id=EM_NHAP_THUONG, unit_id=DON_VI, effective_at=t0, source="snapshot"))
+        await s.commit()
+    assert (await _chay_script(tmp_path, monkeypatch, ghi=True)).unknown_leads == [EM_NHAP_THUONG]
+
+
+async def test_em_bi_xoa_roi_nap_lai_dung_luc_dang_nap_thi_hoan_tac(setup_test_database, tmp_path, monkeypatch):
+    await dung_canh(appsheet=True)
+    doc_that = repo.fetch_unassigned_leads
+
+    async def doc_roi_co_nguoi_xoa(db, **tham_so):
+        ket = await doc_that(db, **tham_so)
+        await _xoa_cung_roi_nap_lai(EM_NHAP_THUONG)
+        return ket
+
+    monkeypatch.setattr(repo, "fetch_unassigned_leads", doc_roi_co_nguoi_xoa)
+    with pytest.raises(BusinessRuleViolation, match="em_mat_dong_chup_t0"):
+        await _chay_script(tmp_path, monkeypatch, ghi=True)
+    assert await _dong_nap() == ([], None)
+
+
+async def test_lo_dang_giu_nhieu_em_thi_luot_nap_cho_chu_khong_khoa_cheo(setup_test_database, tmp_path, monkeypatch):
+    """Mỗi dòng nạp giữ một em tới hết giao dịch. Lô đang giữ em 5 rồi xin em 1 mà lượt nạp đã giữ em 1 và đang chờ em 5 là vòng chờ."""
+    await dung_canh(appsheet=True)
+    async with AsyncSessionLocal() as lo, AsyncSessionLocal() as soi:
+        await _chay(lo, "select id from lead where id=5 for update")
+        nap = asyncio.create_task(_chay_script(tmp_path, monkeypatch, ghi=True))
+        for _ in range(400):
+            if await soi.scalar(text("select exists(select 1 from pg_locks where not granted)")):
+                break
+            assert not nap.done(), "lượt nạp chạy xong mà không chờ ai"
+            await asyncio.sleep(0.02)
+        else:
+            raise AssertionError("lượt nạp không tới điểm chờ")
+        await _chay(lo, "select id from lead where id=1 for update")
+        await lo.commit()
+        ket = await asyncio.wait_for(nap, 30)
+    assert ket.applied and ket.rows_written == len((await _dong_nap())[0])
 
 
 async def test_moc_muon_hon_nguong_thi_dung(setup_test_database, tmp_path, monkeypatch):

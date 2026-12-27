@@ -50,6 +50,7 @@ class NightlyCheckResult:
 
 @dataclass(frozen=True)
 class ReconcileResult:
+    #: Có khoảng để đóng. Chạy thử thì là "sẽ đóng".
     closed: bool
     gap_id: Optional[int] = None
     reason: Optional[str] = None
@@ -73,13 +74,17 @@ async def _find_problem(db: AsyncSession, control: KpiHistoryControl) -> Optiona
     return None
 
 
+def _gap_start(control: KpiHistoryControl) -> datetime:
+    return control.last_ok_at - GAP_LOOKBACK
+
+
 async def _open_gap_if_broken(db: AsyncSession, control: KpiHistoryControl) -> Optional[LedgerProblem]:
     """Hỏi sổ; có lỗi mà chưa có khoảng nào mở thì mở ngay. Nơi gọi đang giữ khoá hàng điều khiển."""
     problem = await _find_problem(db, control)
     if problem is not None and await repo.get_open_gap(db) is None:
         await repo.insert_open_gap(
             db,
-            from_at=control.last_ok_at - GAP_LOOKBACK,
+            from_at=_gap_start(control),
             detected_at=await repo.clock_now(db),
             reason=problem.reason,
         )
@@ -99,42 +104,53 @@ async def run_nightly_check(db: AsyncSession) -> NightlyCheckResult:
     return NightlyCheckResult(ok=True)
 
 
-async def reconcile(db: AsyncSession, *, closed_by: str) -> ReconcileResult:
+async def reconcile(db: AsyncSession, *, closed_by: str, apply: bool) -> ReconcileResult:
     """Đóng khoảng ngừng ghi. Từ ``to_at`` trở đi sổ đáng tin nhờ lượt chụp lại; khoảng đã đóng vẫn nằm đó để câu tính đọc.
 
     Sổ không có lỗi và không có khoảng mở thì không ghi gì. Bộ ghi chưa về đúng nguyên bản thì ném lỗi, không đóng.
+
+    ``apply=False`` hỏi y hệt và trả về đúng những gì SẼ ghi, nhưng không chạy câu ghi nào và không khoá ``lead``. Ghi rồi hoàn tác không
+    thay được: dãy số của hai bảng vẫn tiến, và người đang lưu em phải chờ.
     """
     closed_by = closed_by.strip()
     if not closed_by:
         raise BusinessRuleViolation("Phải ghi tên người đối soát.")
     control = await repo.lock_history_control(db)
-    await repo.lock_leads(db)
+    if apply:
+        await repo.lock_leads(db)
     # Đọc dấu TRƯỚC khi kiểm và lưu đúng dấu ấy: hàm bị thay sau lượt kiểm thì kiểm đêm thấy dấu khác, không nhận nó làm chuẩn.
     mark = await repo.read_trigger_mark(db)
     faults = await repo.find_writer_faults(db)
     if faults:
         raise BusinessRuleViolation("Bộ ghi sổ người phụ trách chưa đúng nguyên bản: " + "; ".join(faults) + ".")
 
-    await _open_gap_if_broken(db, control)
+    problem = await (_open_gap_if_broken if apply else _find_problem)(db, control)
     gap = await repo.get_open_gap(db)
-    if gap is None:
+    if gap is not None:
+        from_at, reason = gap.from_at, gap.reason
+    elif problem is not None:
+        from_at, reason = _gap_start(control), problem.reason
+    else:
         return ReconcileResult(closed=False)
 
     now = await repo.clock_now(db)
-    snapshot_rows = await repo.insert_snapshot_of_every_lead(db, now)
-    gap.to_at = now
-    gap.closed_by = closed_by
-    control.trigger_mark = mark
-    control.last_ok_at = now
-    await db.flush()
-    log.info("lead_officer_history.reconciled", gap_id=gap.id, reason=gap.reason, snapshot_rows=snapshot_rows)
+    if apply:
+        snapshot_rows = await repo.insert_snapshot_of_every_lead(db, now)
+        gap.to_at = now
+        gap.closed_by = closed_by
+        control.trigger_mark = mark
+        control.last_ok_at = now
+        await db.flush()
+        log.info("lead_officer_history.reconciled", gap_id=gap.id, reason=reason, snapshot_rows=snapshot_rows)
+    else:
+        snapshot_rows = await repo.count_leads(db)
     return ReconcileResult(
         closed=True,
-        gap_id=gap.id,
-        reason=gap.reason,
-        from_at=gap.from_at,
+        gap_id=gap.id if gap is not None else None,
+        reason=reason,
+        from_at=from_at,
         to_at=now,
         snapshot_rows=snapshot_rows,
-        paid_lead_ids=await repo.list_leads_paid_between(db, gap.from_at, now),
-        assignments=await repo.list_assignments_between(db, gap.from_at, now),
+        paid_lead_ids=await repo.list_leads_paid_between(db, from_at, now),
+        assignments=await repo.list_assignments_between(db, from_at, now),
     )

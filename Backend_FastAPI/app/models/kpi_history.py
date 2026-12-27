@@ -94,9 +94,13 @@ class KpiHistoryControl(Base):
     history_loaded_at = Column(DateTime(timezone=True), nullable=True)
     last_ok_at = Column(DateTime(timezone=True), nullable=False)
     trigger_mark = Column(Text, nullable=False)
-    # Hai cột do migration chốt ở mốc bắt đầu; script nạp lịch sử chỉ đọc.
+    # Bốn cột do migration chốt ở mốc bắt đầu, không ai sửa về sau; script nạp lịch sử chỉ đọc.
     referrer_edit_until = Column(DateTime(timezone=True), nullable=True)
     referrer_suspect_lead_ids = Column(ARRAY(Integer), nullable=False)
+    # Mã em lớn nhất lúc ấy: em có mã tới đây mà không có dòng chụp ở mốc là em đã bị xoá cứng rồi nạp lại.
+    t0_max_lead_id = Column(Integer, nullable=False)
+    # Em mang dấu lô AppSheet lúc ấy.
+    appsheet_lot_lead_ids = Column(ARRAY(Integer), nullable=False)
 
     __table_args__ = (Index("uq_kpi_history_control_one_row", text("(true)"), unique=True),)
     # SQLAlchemy đòi một khoá để ánh xạ; bảng chỉ có một hàng nên cột nào cũng đủ.
