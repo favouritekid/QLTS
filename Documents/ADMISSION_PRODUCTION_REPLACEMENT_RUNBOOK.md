@@ -1349,7 +1349,7 @@ bash scripts/rollback-keep-data.sh to-old
 
 Dừng dở ở đâu cũng vậy (bước đỏ, Docker treo, rớt mạng, tắt máy): sửa nguyên nhân rồi chạy lại `to-old`, hoặc chạy `to-new`. Mỗi lệnh tự đưa năm dịch vụ, marker, thư mục `nginx/` và cờ migration về trọn một bản, không cần biết lượt trước dừng ở bước nào. Đừng deploy lúc dở dang: marker có thể đã bị vô hiệu nên `deploy.sh` dừng ở Step 3b, và `before-deploy` cũng từ chối.
 
-**Đang chạy mà muốn dừng:** bấm Ctrl-C, đợi dấu nhắc trở lại (tối đa 1 phút), rồi chạy lại. Rớt mạng thì khác: bước đang chạy vẫn đi hết trên máy chủ. Bước nào treo cũng tự dừng sau 15 phút.
+**Đang chạy mà muốn dừng:** bấm Ctrl-C, đợi dấu nhắc trở lại (tối đa 1 phút), rồi chạy lại. Bước nào treo cũng tự dừng sau 15 phút. Rớt mạng: nối lại rồi chạy lại đúng lệnh ấy; bước đang chạy có thể chưa dừng, khi đó script báo khoá đang bận.
 
 - Báo khoá đang bận ⇒ script in ra ai đang giữ. Một lượt deploy hay một lượt đổi bản khác đang chạy: chờ, đừng giết nó. Lượt trước đã chết mà bước cuối của nó còn chạy: chờ nó tự xong, tối đa 16 phút; không chờ được thì gõ đúng lệnh `kill` mà script in ra, đợi 60 giây, chạy lại.
 - Báo Docker lỗi hoặc không trả lời ⇒ `systemctl status docker`; Docker trả lời lại rồi mới chạy lại.

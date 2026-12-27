@@ -65,7 +65,7 @@ step() {
     [ "$rc" -eq 0 ] || [ $((SECONDS - started)) -lt "$STEP_LIMIT" ] || echo "Quá $STEP_LIMIT giây mà chưa xong, đã dừng: $*" >&2
     return "$rc"
 }
-# Rớt mạng thì khác Ctrl-C: script này chết, bước đang chạy vẫn đi hết.
+# Rớt mạng thì khác: script này chết còn bước đang chạy thì chưa, lượt sau gặp nó ở `lock_busy`.
 interrupt() {
     trap '' INT TERM
     if [ -n "$STEP_PID" ]; then
@@ -303,9 +303,9 @@ has_image() {
     return 1
 }
 
-# Marker để dựng lại bản MỚI: `rollback-up.sh` chỉ đổi tên marker cũ thành `.stale-…`, không xoá. Marker đang dùng đứng đầu, rồi
-# tới bản mới nhất theo giờ ghi BÊN TRONG: tên tệp không nói được giờ (đổi tên bằng tay thì là `.stale-tay`). Bản hỏng khuôn
-# hay mất ảnh thì bỏ qua, không để nó che bản tốt phía sau.
+# Marker để dựng lại bản MỚI: `rollback-up.sh` chỉ đổi tên marker cũ thành `.stale-…`, không xoá. Lấy bản mới nhất theo giờ ghi
+# BÊN TRONG: tên tệp không nói được giờ (đổi tên bằng tay thì là `.stale-tay`). Bản hỏng khuôn hay mất ảnh thì bỏ qua, không
+# để nó che bản tốt phía sau.
 newest_marker() {
     local marker service image at best="" best_at=""
     for marker in "$MARKER" "$MARKER".stale-*; do
@@ -316,7 +316,6 @@ newest_marker() {
             [ -n "$image" ] || { echo "Bỏ qua $marker: không ghi ảnh của $service" >&2; continue 2; }
             has_image "$image" || { echo "Bỏ qua $marker: ảnh của $service không còn trên máy" >&2; continue 2; }
         done
-        [ "$marker" != "$MARKER" ] || { best="$marker"; break; }
         at=$(field "# deployed-at" 2 "$marker")
         [[ "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || at=""
         [ -n "$best" ] && [[ ! "$at" > "$best_at" ]] || { best="$marker" best_at="$at"; }

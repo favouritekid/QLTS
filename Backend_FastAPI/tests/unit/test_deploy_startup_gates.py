@@ -2815,7 +2815,7 @@ _MARKER_DOI_CHIEU = {
     "hai-dong-mot-dich-vu": (_them_dong(f"backend\t{_ANH_GIA['backend']}\t{_cid_gia('backend')}"), False),
     "dich-vu-la": (_them_dong(f"postgres\t{_ANH_GIA['backend']}\t{_cid_gia('backend')}"), False),
     "dich-vu-khong-co-anh": (_doi(f"backend\t{_ANH_GIA['backend']}", "backend\t"), False),
-    "anh-thieu-tien-to": (_doi(_ANH_GIA["backend"], "b" * 64), False),
+    "anh-khong-phai-sha256": (_doi(_ANH_GIA["backend"], "sha512:" + "b" * 64), False),
     "anh-63-ky-tu": (_doi(_ANH_GIA["backend"], "sha256:" + "b" * 63), False),
     "anh-khong-phai-hex": (_doi(_ANH_GIA["backend"], "sha256:" + "z" * 64), False),
 }

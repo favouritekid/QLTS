@@ -34,6 +34,7 @@ Chúng chạy không cần Docker nên nằm được trong lát unit của CI.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import json
@@ -5820,12 +5821,12 @@ GOC="@GOC@"; MAY="$GOC/may"; MARKER="$GOC/ops/last-deploy.marker"
 # Dòng nhật ký kèm tên mọi biến mang giá trị `sot-lai`, tức biến lẽ ra không được tới tay script con.
 ghi() { echo "$1$(env | sed -n 's/^\([A-Z_]*\)=sot-lai$/ SÓT:\1/p' | tr -d '\n')" >> "$GOC/lenh.log"; }
 # hong <chỗ>: tệp cùng tên trong `hong/` ghi cách hỏng. `chet` = SIGKILL cả script, lệnh canh giờ lẫn lệnh con, như mất
-# điện: không trap nào chạy. `cha-chet` = chỉ script chết, lệnh con treo và sống tiếp.
+# điện: không trap nào chạy. `treo` = được bảo dừng thì dọn dẹp hơn một giây rồi mới thoát. `li` = không chịu dừng.
 hong() {
     case "$(cat "$GOC/hong/$1" 2>/dev/null)" in
         chet) kill -9 "$(cat "$MAY/pid")" "$PPID" "$$" ;;
-        cha-chet) kill -9 "$(cat "$MAY/pid")"; sleep 300; exit 1 ;;
-        treo) sleep 300; exit 1 ;;
+        treo) trap 'sleep 0.5; sleep 0.5; sleep 0.5; exit 1' TERM; sleep 300 & wait "$!"; exit 1 ;;
+        li) trap '' TERM; sleep 300; exit 1 ;;
         do) echo "giả: $1 đỏ" >&2; exit 1 ;;
         sua-nginx) printf 'sua giua chung' > nginx/nginx.conf ;;
         stage-nginx) printf 'sua giua chung' > nginx/nginx.conf; "@GIT@" add -- nginx/nginx.conf; printf moi > nginx/nginx.conf ;;
@@ -5945,6 +5946,7 @@ case "$*" in
     "$D ps -aq --status created "*)
         for s in "${@:12}"; do ! grep -qx "$s" "$MAY/do-dang" || echo "tam-$s"; done ;;
     "$D ps -aq postgres") hong docker; [ -e "$GOC/hong/sai-cum" ] || echo cid-postgres ;;
+    "$D ps -aq "*) grep -q '^khong-co' "$MAY/$cuoi" || echo "cid-$cuoi" ;;
     "$D rm -f "*)
         for s in "${@:10}"; do
             sed -i "/^$s\$/d" "$MAY/do-dang"
@@ -6072,12 +6074,20 @@ class _MayGia:
         self.goi = nhat_ky.read_text(encoding="utf-8").splitlines()
         return kq
 
-    def chay_nen(self, lenh: str) -> subprocess.Popen:
-        """Lượt sẽ bị giết hay bị treo. Đầu ra vào tệp: lệnh con còn sống giữ ống, đọc ống thì đợi mãi."""
-        with (self.goc / "nen.log").open("wb") as ra:
-            return subprocess.Popen(
-                [_BASH, (self.goc / "chay.sh").as_posix(), lenh], cwd=str(self.goc), stdin=subprocess.DEVNULL, stdout=ra,
-                stderr=subprocess.STDOUT, start_new_session=True, env={**os.environ, "QLTS_ROLLBACK_TAG": "pre-cu"})
+    def chay_trong_cua_so(self, lenh: str) -> tuple[subprocess.Popen, int]:
+        """Chạy như người trực gõ trong một cửa sổ lệnh thật (pty), để Ctrl-C và rớt mạng tới đúng tiến trình mà hệ điều hành
+        chọn. Trả tiến trình và đầu phía bàn phím: ghi `\\x03` là Ctrl-C, đóng nó là rớt mạng."""
+        import fcntl
+        import pty
+        import termios
+
+        ban_phim, cua_so = pty.openpty()
+        tien_trinh = subprocess.Popen(
+            [_BASH, (self.goc / "chay.sh").as_posix(), lenh], cwd=str(self.goc), stdin=cua_so, stdout=cua_so, stderr=cua_so,
+            start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
+            env={**os.environ, "QLTS_ROLLBACK_TAG": "pre-cu"})
+        os.close(cua_so)
+        return tien_trinh, ban_phim
 
     def khoa_ranh(self) -> bool:
         return subprocess.run(["flock", "-n", str(self.goc / "khoa"), "true"], timeout=10).returncode == 0
@@ -6146,7 +6156,8 @@ _can_bash_va_git = pytest.mark.skipif(
 def test_doi_ban_ve_tron_ban_cu_roi_ve_tron_ban_moi(tmp_path):
     may = _MayGia(tmp_path)
     for lenh, ban, ban_kia in (("to-old", "cu", "moi"), ("to-new", "moi", "cu")):
-        _phai_dat(may, lenh)
+        kq = _phai_dat(may, lenh)
+        assert "hỏng khuôn" not in kq.stderr, f"marker của bản khác không phải marker hỏng:\n{_ra(kq)}"
         # Kế hoạch lập khi CHƯA đổi đĩa; `nginx/` phải đúng bản trước khi thay ứng dụng: đổi muộn hơn mà đỏ thì trang web
         # đã mất. nginx được khởi động lại ngay sau khi ứng dụng đổi địa chỉ, không đợi tới bước nginx.
         assert may.goi == [
@@ -6224,10 +6235,12 @@ def test_doi_ban_dung_do_o_dau_cung_chay_lai_duoc_ve_tron_mot_ban(tmp_path, cho,
 
 
 @_can_bash_va_git
-@pytest.mark.parametrize("cho", ["preflight", "dang-lap", "truoc-up", "thay-frontend", "nginx-truoc", "truoc-up--no-deps"])
-def test_doi_ban_buoc_nao_treo_cung_tu_dung_roi_chay_lai_duoc(tmp_path, cho):
+@pytest.mark.parametrize("cho, cach", [
+    *((cho, "treo") for cho in ("preflight", "dang-lap", "truoc-up", "thay-frontend", "nginx-truoc", "truoc-up--no-deps")),
+    ("thay-frontend", "li")])
+def test_doi_ban_buoc_nao_treo_cung_tu_dung_roi_chay_lai_duoc(tmp_path, cho, cach):
     may = _MayGia(tmp_path, STEP_LIMIT=3, STEP_GRACE=2)
-    may.hong(cho, "treo")
+    may.hong(cho, cach)
     kq = may.chay("to-old")
     assert kq.returncode != 0 and "Quá 3 giây mà chưa xong" in kq.stderr and "ĐẠT" not in kq.stdout, _ra(kq)
     may.het_hong()
@@ -6267,39 +6280,63 @@ def _doi(dieu_kien, giay: float) -> None:
         time.sleep(0.1)
 
 
+def _doc_het(fd: int) -> str:
+    ra = b""
+    with contextlib.suppress(OSError):  # không còn tiến trình nào ở đầu kia thì Linux trả EIO
+        while khuc := os.read(fd, 65536):
+            ra += khuc
+    os.close(fd)
+    return ra.decode("utf-8", "replace")
+
+
+def _chay_toi_luc_treo(may: _MayGia) -> tuple[subprocess.Popen, int]:
+    """`to-old` treo ở chỗ vừa thay backend, còn giữ khoá."""
+    may.hong("thay-backend", "treo")
+    tien_trinh, ban_phim = may.chay_trong_cua_so("to-old")
+    _doi(lambda: may.trang_thai()["container"]["backend"] == "running cu-backend", 40)
+    return tien_trinh, ban_phim
+
+
 @_can_khoa_that
-@pytest.mark.parametrize("giet", [False, True], ids=["cho-no-tu-dung", "kill-dung-dong-huong-dan"])
-def test_doi_ban_script_chet_ma_lenh_con_con_treo_thi_van_chay_lai_duoc(tmp_path, giet):
-    """Chỉ script chết; lệnh con treo và giữ khoá qua fd 9. Không có hạn thì cả ba lệnh dừng mãi ở báo bận."""
-    may = _MayGia(tmp_path, khoa_that=True, STEP_LIMIT=50 if giet else 6, STEP_GRACE=2)
-    may.hong("thay-backend", "cha-chet")
-    assert may.chay_nen("to-old").wait(40) == -signal.SIGKILL
+@pytest.mark.parametrize("cach", ["cho-no-tu-dung", "kill-dung-dong-huong-dan", "rot-mang"])
+def test_doi_ban_script_chet_ma_buoc_cuoi_con_treo_thi_van_chay_lai_duoc(tmp_path, cach):
+    """Chỉ script chết; bước cuối của nó treo và giữ khoá qua fd 9. Không có hạn thì cả ba lệnh dừng mãi ở báo bận."""
+    may = _MayGia(tmp_path, khoa_that=True, STEP_LIMIT=50 if cach == "kill-dung-dong-huong-dan" else 8, STEP_GRACE=2)
+    luot_truoc, ban_phim = _chay_toi_luc_treo(may)
+    if cach == "rot-mang":
+        os.close(ban_phim)
+    else:
+        luot_truoc.kill()
+    assert luot_truoc.wait(10) == -(signal.SIGHUP if cach == "rot-mang" else signal.SIGKILL)
     kq = _phai_dung_khi_chua_doi_gi(may, "lượt đổi bản trước đã chết", "to-new")
     assert re.search(r"^ *\d+ +[\d:]+ timeout -k 2 \d+ bash scripts/rollback-up\.sh apply$", kq.stderr, re.M), _ra(kq)
     lenh = re.search(r"gõ: kill((?: \d+)+);", kq.stderr)
     assert lenh, _ra(kq)
-    if giet:
+    if cach == "kill-dung-dong-huong-dan":
         for pid in lenh[1].split():
             os.kill(int(pid), signal.SIGTERM)
     _doi(may.khoa_ranh, 15)
+    if cach != "rot-mang":
+        os.close(ban_phim)
     may.het_hong()
     may.dat_script()
     _phai_dat(may, "to-old")
 
 
 @_can_khoa_that
-@pytest.mark.parametrize("tin_hieu, ma", [(signal.SIGINT, 130), (signal.SIGTERM, 130)], ids=["ctrl-c", "kill-script"])
-def test_doi_ban_dang_chay_thi_luot_khac_phai_cho_con_ctrl_c_thi_dung_ngay(tmp_path, tin_hieu, ma):
-    may = _MayGia(tmp_path, khoa_that=True, STEP_LIMIT=50, STEP_GRACE=2)
-    may.hong("thay-backend", "treo")
-    dang_chay = may.chay_nen("to-old")
-    _doi(lambda: may.trang_thai()["container"]["backend"] == "running cu-backend", 40)
+@pytest.mark.parametrize("cach", ["ctrl-c", "kill-script"])
+def test_doi_ban_dang_chay_thi_luot_khac_phai_cho_con_ctrl_c_thi_dung_ngay(tmp_path, cach):
+    may = _MayGia(tmp_path, khoa_that=True, STEP_LIMIT=50, STEP_GRACE=5)
+    dang_chay, ban_phim = _chay_toi_luc_treo(may)
     kq = _phai_dung_khi_chua_doi_gi(may, "một lượt đổi bản khác đang chạy", "to-new")
     assert "kill" not in kq.stderr, f"xui giết một lượt đang chạy:\n{_ra(kq)}"
-    os.kill(dang_chay.pid, tin_hieu)
-    assert dang_chay.wait(15) == ma
-    assert "CHƯA XONG" in _doc(tmp_path / "nen.log"), _doc(tmp_path / "nen.log")
-    assert may.khoa_ranh(), "script đã thoát mà lệnh con của nó còn giữ khoá"
+    if cach == "ctrl-c":
+        os.write(ban_phim, b"\x03")
+    else:
+        dang_chay.terminate()
+    assert dang_chay.wait(15) == 130
+    assert may.khoa_ranh(), "script đã thoát mà bước cuối của nó còn giữ khoá"
+    assert "CHƯA XONG" in _doc_het(ban_phim)
     may.het_hong()
     _phai_dat(may, "to-old")
 
@@ -6413,6 +6450,7 @@ def _hong_mot_dong(noi_dung: str) -> str:
     pytest.param("stale-tay", None, None, id="doi-truoc-doi-ten-bang-tay"),
     # Đổi tên vào lúc nào không nói marker được ghi lúc nào.
     pytest.param("stale-20991231T235959Z-9", None, None, id="doi-truoc-mang-ten-moi-hon"),
+    pytest.param("stale-20000101T000000Z-9", None, None, id="doi-truoc-mang-ten-cu-hon"),
     pytest.param("stale-tay", "stale-20991231T235959Z-9", "2099-12-31T23:59:59Z", id="ban-hong-khuon-khong-che-ban-tot"),
     pytest.param("stale-tay", None, "khong-phai-gio", id="gio-ghi-hong-thi-coi-la-cu-nhat"),
 ])
@@ -6538,6 +6576,20 @@ def test_doi_ban_khong_lam_mat_phan_chua_commit_trong_nginx(tmp_path, sua, vi, l
     may = _MayGia(tmp_path)
     sua(may)
     _phai_dung_khi_chua_doi_gi(may, vi, lenh)
+
+
+@_can_bash_va_git
+@pytest.mark.skipif(os.name == "nt", reason="cần quyền tệp kiểu POSIX")
+def test_doi_ban_umask_cua_cua_so_lenh_khong_doi_quyen_tep_nginx(tmp_path):
+    """Cả thư mục được tạo lại, mà ảnh nginx dựng từ nó giữ nguyên quyền tệp."""
+    may = _MayGia(tmp_path)
+    cu = os.umask(0o077)
+    try:
+        _phai_dat(may, "to-old")
+    finally:
+        os.umask(cu)
+    quyen = {t.name: oct(t.stat().st_mode & 0o777) for t in (may.repo / "nginx", may.repo / "nginx" / "nginx.conf")}
+    assert quyen == {"nginx": "0o755", "nginx.conf": "0o644"}
 
 
 @_can_bash_va_git
