@@ -200,10 +200,15 @@ async def test_phien_search_path_rong_thi_cau_sua_em_van_ghi_duoc_so(db, em, off
     assert await _dong_moi(db, moc) == [(em.id, officer_user_2.id, dv, officer_user.id, dv, "trigger")]
 
 
-async def test_phien_search_path_rong_thi_copy_nap_lai_em_van_ghi_duoc_so(db, em, officer_user):
+async def test_phien_search_path_rong_thi_copy_nap_lai_em_van_ghi_duoc_so(db, officer_user):
     """Cứu em bị xoá nhầm bằng ``COPY public.lead``, như một tệp ``pg_dump --data-only``."""
+    moi = models.Lead(
+        full_name="Em cứu lại", phone="0909000002", source="website", unit_id=officer_user.unit_id, status="new",
+        assigned_officer_id=officer_user.id,
+    )
+    db.add(moi)
     moc = await _moc(db)
-    ma, dv = em.id, em.unit_id
+    ma, dv = moi.id, moi.unit_id
     await db.execute(text("SELECT set_config('search_path', '', true)"))  # mở giao dịch: hai lượt COPY nằm trong đó
     tho = (await (await db.connection()).get_raw_connection()).driver_connection
     tep = io.BytesIO()
