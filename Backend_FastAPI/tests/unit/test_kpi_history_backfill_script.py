@@ -1,5 +1,6 @@
 """Cửa vào của script nạp lịch sử: mặc định chạy thử, chốt môi trường hai tầng, tệp danh sách."""
 import hashlib
+from pathlib import Path
 
 import pytest
 
@@ -98,3 +99,18 @@ async def test_du_hai_bien_thi_cho_qua(csdl_ten_x, monkeypatch):
     monkeypatch.setenv(script.ENABLE_VAR, "1")
     monkeypatch.setenv(script.TARGET_VAR, "x")
     await script.require_write_permission()
+
+
+def test_trong_app_khong_noi_nao_goi_luot_nap():
+    """Lượt nạp đọc sổ nhật ký thao tác nên chỉ được chạy từ dòng lệnh; đường web gọi tới là mở thêm một lối đọc sổ ấy."""
+    goc = Path(__file__).resolve().parents[2] / "app"
+    cho_phep = {
+        "repositories/kpi_history_backfill_repository.py",
+        "services/kpi_history_backfill_service.py",
+    }
+    nhac_toi = {
+        tep.relative_to(goc).as_posix()
+        for tep in goc.rglob("*.py")
+        if "kpi_history_backfill" in tep.read_text(encoding="utf-8")
+    }
+    assert nhac_toi == cho_phep
