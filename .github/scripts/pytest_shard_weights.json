@@ -1296,7 +1296,7 @@
   "tests/unit/test_casbin_phase3_routes.py": 61,
   "tests/unit/test_cash_ledger_single_source.py": 5,
   "tests/unit/test_celery_heartbeat_monitor_script.py": 103,
-  "tests/unit/test_celery_task_registry.py": 2,
+  "tests/unit/test_celery_task_registry.py": 3,
   "tests/unit/test_celery_worker_bo_nho.py": 10,
   "tests/unit/test_channel_normalization.py": 26,
   "tests/unit/test_che_log_pii.py": 131,
