@@ -333,8 +333,10 @@ async def test_can_bo_giu_em_truoc_roi_moi_ghi_thi_nang_cap_cho_chu_khong_khoa_c
         await k.execute("SELECT id FROM lead WHERE id = $1 FOR UPDATE", em)
         nang = asyncio.create_task(_alembic(csdl_truoc_so, "upgrade", SAU))
         for _ in range(600):
+            # pg_locks chứ không phải pg_stat_activity: bảng sau chỉ được chụp một lần cho cả giao dịch đang mở này.
             if await k.fetchval(
-                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')"
+                "SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_database d ON d.oid = l.database "
+                "WHERE d.datname = current_database() AND NOT l.granted)"
             ):
                 break
             assert not nang.done(), (await nang)[1][-3000:]
