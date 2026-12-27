@@ -6,6 +6,7 @@ Sáu đường đầu là các đường KHÔNG ghi ``assignment_log``: không c
 """
 import asyncio
 import importlib.util
+import io
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -170,6 +171,33 @@ async def test_sql_thang_cung_co_dong(db, em, officer_user, officer_user_2):
     await db.commit()
     dv = em.unit_id
     assert await _dong_moi(db, moc) == [(em.id, officer_user_2.id, dv, officer_user.id, dv, "trigger")]
+
+
+async def test_phien_search_path_rong_thi_cau_sua_em_van_ghi_duoc_so(db, em, officer_user, officer_user_2):
+    """Tệp ``pg_dump`` mở đầu bằng ``search_path`` rỗng: bộ ghi phải tự nêu lược đồ của sổ."""
+    moc = await _moc(db)
+    await db.execute(text("SELECT set_config('search_path', '', true)"))
+    await db.execute(
+        text("UPDATE public.lead SET assigned_officer_id = :b WHERE id = :em"), {"b": officer_user_2.id, "em": em.id}
+    )
+    await db.commit()
+    dv = em.unit_id
+    assert await _dong_moi(db, moc) == [(em.id, officer_user_2.id, dv, officer_user.id, dv, "trigger")]
+
+
+async def test_phien_search_path_rong_thi_copy_nap_lai_em_van_ghi_duoc_so(db, em, officer_user):
+    """Cứu em bị xoá nhầm bằng ``COPY public.lead``, như một tệp ``pg_dump --data-only``."""
+    moc = await _moc(db)
+    ma, dv = em.id, em.unit_id
+    await db.execute(text("SELECT set_config('search_path', '', true)"))  # mở giao dịch: hai lượt COPY nằm trong đó
+    tho = (await (await db.connection()).get_raw_connection()).driver_connection
+    tep = io.BytesIO()
+    await tho.copy_from_query("SELECT * FROM public.lead WHERE id = $1", ma, output=tep)
+    await db.execute(text("DELETE FROM public.lead WHERE id = :em"), {"em": ma})
+    tep.seek(0)
+    await tho.copy_to_table("lead", source=tep, schema_name="public")
+    await db.commit()
+    assert await _dong_moi(db, moc) == [(ma, officer_user.id, dv, None, None, "trigger")]
 
 
 async def test_phien_tat_trigger_bang_vai_tro_ban_sao_van_co_dong(db, em, officer_user, officer_user_2):

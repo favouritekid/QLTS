@@ -25,7 +25,7 @@ BEGIN
        AND NEW.unit_id IS NOT DISTINCT FROM OLD.unit_id THEN
         RETURN NULL;
     END IF;
-    INSERT INTO lead_officer_history
+    INSERT INTO public.lead_officer_history
         (lead_id, officer_id, unit_id, prev_officer_id, prev_unit_id, effective_at, txid, source)
     VALUES (
         NEW.id, NEW.assigned_officer_id, NEW.unit_id,
