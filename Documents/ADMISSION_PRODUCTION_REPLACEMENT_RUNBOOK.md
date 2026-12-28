@@ -1368,6 +1368,7 @@ Dừng dở ở đâu cũng vậy (bước đỏ, Docker treo, rớt mạng, t�
 - Báo đang có lượt deploy hay lượt đổi bản khác ⇒ script in ra ai đang giữ khoá. Chờ nó xong rồi chạy lại, đừng giết nó.
 - Báo Docker lỗi hoặc không trả lời ⇒ `systemctl status docker`; Docker trả lời lại rồi mới chạy lại.
 - Dòng `[NGINX-NEN]` báo đỏ ⇒ máy thiếu ảnh nền nginx của bản đích mà không kéo về được. Chưa có gì bị đổi: nối lại được mạng ngoài rồi chạy lại.
+- Bước nginx đỏ sau khi bốn dịch vụ ứng dụng đã đổi ⇒ trang web vẫn chạy, bằng nginx của bản vừa rời. Báo `candidate KHÔNG mang cấu hình của cây nguồn hiện tại` thì chạy lại vẫn đỏ: ảnh nginx của bản đích từng được dựng từ một `nginx/` có sửa tay. Đừng dựng lại ảnh theo lệnh mà dòng ấy gợi ý, nó dựng từ `nginx/` của HEAD. Chạy lệnh kia để về trọn bản vừa rời, rồi báo owner.
 - Backend khởi động lại liên tục, nhật ký có `Can't locate revision` ⇒ bản cũ đang chạy bằng container không mang cờ tắt migration (ví dụ có người gõ tay `docker compose up`). Dữ liệu không mất; chạy lại `to-old`.
 - `to-new` báo không marker nào còn đủ năm ảnh ⇒ bản ở HEAD chưa lên trọn lần nào, hoặc ảnh của nó đã bị dọn: chỉ về được bản cũ. Bản cũ cũng không lên nổi ⇒ deploy bản đã sửa: `deploy.sh` nhận khi marker còn khớp cả năm container, dù trang web đang hỏng. Nó dừng ở Step 3b thì báo owner, đừng gõ tay `docker compose up`.
 - Đã làm mục 6b ⇒ sau cùng luôn kiểm `active_queues` (6b, "Sau khi tạo lại"), kể cả khi lệnh báo `CHƯA đổi gì`: celery-worker không bị tạo lại thì vẫn đang ngừng nhận việc, cho nó nghe lại theo "Cách lùi khi bỏ dở".
