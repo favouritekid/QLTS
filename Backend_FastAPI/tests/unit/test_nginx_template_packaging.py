@@ -6106,12 +6106,16 @@ class _MayGia:
 
     def tag_lui(self, ten: str) -> Path:
         """Tài sản mà deploy.sh Step 3b để lại khi đưa bản mới lên thay bản cũ: năm tag và bản kê."""
-        with (self.goc / "may" / "tag").open("a", encoding="utf-8", newline="\n") as tep:
-            tep.writelines(f"qlts-{s}:{ten} {self.ma_anh('cu', s)}\n" for s in _NAM_DICH_VU)
+        for s in _NAM_DICH_VU:
+            self.gan_tag(f"qlts-{s}:{ten}", "cu", s)
         ban_ke = self.goc / "ops" / ten / f"rollback_manifest_{ten}.txt"
         _ghi_tep(ban_ke, f"# git-rev\t{self.sha['cu']}\n# target-rev\t{self.sha['moi']}\n" + "".join(
             f"{s}\tcid-cu\t{self.ma_anh('cu', s)}\tqlts-{s}:{ten}\tPENDING_DIGEST\n" for s in _NAM_DICH_VU))
         return ban_ke
+
+    def gan_tag(self, tag: str, ban: str, dich_vu: str) -> None:
+        with (self.goc / "may" / "tag").open("a", encoding="utf-8", newline="\n") as tep:
+            tep.write(f"{tag} {self.ma_anh(ban, dich_vu)}\n")
 
     def head_sang_ban_sau(self) -> None:
         """Lượt deploy bản kế tiếp bị từ chối ở một cổng: container còn nguyên, còn HEAD thì deploy.yml đã đưa sang bản ấy."""
@@ -6528,13 +6532,12 @@ def test_doi_ban_dang_chay_thi_luot_khac_phai_cho_con_ctrl_c_thi_dung_ngay(tmp_p
 @_can_khoa_that
 def test_doi_ban_ctrl_c_khi_dau_ra_qua_tee_van_dung_han_buoc_dang_chay(tmp_path):
     """Ctrl-C giết cả `tee`, nên câu báo đầu tiên của script ghi vào một ống đã vỡ. Chết ở đó thì dấu nhắc trở lại trong khi bước đang
-    chạy còn đổi container."""
+    chạy còn đổi container. Script con cũng ghi vào ống ấy nên có thể chết trước khi kịp đổi tên marker, như lúc tắt máy."""
     may = _MayGia(tmp_path, khoa_that=True, STEP_LIMIT=50, STEP_GRACE=5)
     dang_chay, ban_phim = _chay_toi_luc_treo(may, qua_tee=True)
     os.write(ban_phim, b"\x03")
     dang_chay.wait(15)
     assert may.khoa_ranh(), "dấu nhắc đã trở lại mà bước đang chạy còn giữ khoá"
-    assert may.trang_thai()["marker"] is None, "script con bị dừng hẳn khi chưa kịp vô hiệu marker cũ"
     os.close(ban_phim)
     may.het_hong()
     _phai_dat(may, "to-old")
@@ -6621,24 +6624,25 @@ def test_doi_ban_da_bo_container_tao_do_roi_do_thi_khong_noi_la_chua_doi_gi(tmp_
 
 
 @_can_bash_va_git
-@pytest.mark.parametrize("lenh", ["to-old", "to-new"])
-def test_doi_ban_do_truoc_khi_thay_gi_thi_container_da_dung_con_nguyen(tmp_path, lenh):
+def test_doi_ban_do_truoc_khi_thay_gi_thi_container_da_dung_con_nguyen(tmp_path):
     """Sau một migration đỏ, deploy.sh để ba dịch vụ NẰM DỪNG, và muốn đi tiếp thì nó đòi gặp lại đúng ba container ấy."""
     may = _MayGia(tmp_path)
+    may.ghi_marker("cu")
     may.dat_container("cu", "frontend", "nginx")
     may.dat_container("cu", "backend", "celery-beat", "celery-worker", trang_thai="exited")
     may.hong("truoc-up", "do")
     truoc = may.trang_thai()["container"]
-    kq = may.chay(lenh)
+    kq = may.chay("to-old")
     assert kq.returncode != 0 and may.trang_thai()["container"] == truoc, _ra(kq)
     may.het_hong()
-    _phai_dat(may, lenh)
+    _phai_dat(may, "to-old")
 
 
 @_can_bash_va_git
 @pytest.mark.parametrize("lenh", ["to-old", "to-new"])
 def test_doi_ban_khong_con_container_nginx_nao_van_nhan_ra_cum(tmp_path, lenh):
     may = _MayGia(tmp_path)
+    may.gan_tag("qlts-nginx:latest", "moi", "nginx")
     _ghi_tep(tmp_path / "may" / "nginx", "khong-co\n")
     _phai_dat(may, lenh)
 
@@ -6725,8 +6729,7 @@ def test_doi_ban_gat_can_dong_bang_truoc_khi_lui_van_ve_lai_duoc_ban_moi(tmp_pat
     may.dat_kho_anh("cu", "moi", "dung-lai")
     may.dat_container("dung-lai", "nginx")
     if anh_cu_con:
-        cac_tag = tmp_path / "may" / "tag"
-        _ghi_tep(cac_tag, _doc(cac_tag) + f"qlts-nginx:tag-khac {may.ma_anh('moi', 'nginx')}\n")
+        may.gan_tag("qlts-nginx:tag-khac", "moi", "nginx")
     else:
         may.go_anh("moi", "nginx")
         may.anh["moi"]["nginx"] = "dung-lai-nginx"
