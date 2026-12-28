@@ -1640,23 +1640,6 @@ if [ "${SHA_MONG_DOI+co}" = "co" ]; then
     fi
 fi
 
-# Cây `nginx/` phải đúng HEAD, kể cả tệp ngoài git và tệp bị .gitignore che: ảnh nginx dựng thẳng từ cây này (`COPY` nhặt
-# hết), còn cổng nội dung G1 ở Step 8b so ảnh với CHÍNH cây này nên không thấy được cây sai bản. Ca thật:
-# `rollback-keep-data.sh to-old` cố ý để lại `nginx/` của bản cũ, và nó giữ khoá riêng từng lượt nên xen được vào giữa
-# `before-deploy` và lượt deploy. Kiểm ở đây, khi đã giữ khoá và chưa dựng gì; áp cho cả đường tay lẫn workflow.
-# Khoá deploy không khoá trình soạn thảo, nên ngay sau khi dựng còn hỏi lại một lần. Mốc giờ của lần ấy lấy TRƯỚC phép so này.
-_NGINX_MOC=$(date +%s.%N)
-if ! _NGINX_LECH=$(git status --porcelain --untracked-files=all --ignored -- nginx/); then
-    error "không so được nginx/ với HEAD — từ chối build khi chưa biết cây nginx/ thuộc bản nào"
-fi
-if [ -n "$_NGINX_LECH" ]; then
-    error "nginx/ trên đĩa KHÁC HEAD, ảnh nginx dựng từ nó sẽ sai bản:
-$_NGINX_LECH
-       Vừa lùi bản: chạy 'bash scripts/rollback-keep-data.sh before-deploy' (RUNBOOK §8.5) tới dòng HOÀN TẤT rồi deploy lại.
-       Không phải lùi bản: có người sửa tay, đưa phần ấy vào kho hoặc cất đi chỗ khác rồi trả nginx/ về HEAD.
-       Chưa chạm CSDL, chưa dựng ảnh nào."
-fi
-
 # Ảnh NỀN của nginx (FROM ghim digest) phải nằm trong image store TRƯỚC build:
 # cổng nội dung G1 của `nginx-apply.sh` (Step 8b) cần nó để đối chiếu chiều
 # ngược và cố ý KHÔNG kéo mạng giữa lúc áp. Run 40184923904 (25-10-2026): build
@@ -1686,17 +1669,6 @@ if [ -n "$_PH_H_DONG" ]; then
         || error "Step 4 build THẤT BẠI hoặc HẾT HẠN ĐỘNG (${_PH_H_DONG}s) — DỪNG trước 4c, chưa đụng container/CSDL."
 else
 docker compose -f docker-compose.yml --profile production --env-file .env.production build --parallel
-fi
-
-# Có ai chạm vào `nginx/` từ trước lần so ở trên tới giờ không? Có thì không biết Docker đã đọc bản nào, kể cả khi cây nay lại
-# đúng HEAD: sửa rồi trả lại thì ảnh vẫn mang phần đã sửa, và G1 không thấy. Hỏi ctime: sửa, thêm, xoá, đổi tên tệp nào cũng
-# đổi nó, ở chính tệp ấy hoặc ở thư mục chứa, và không đặt lùi được như mtime. Từ đây trở đi có ai sửa thì G1 bắt được.
-if ! _NGINX_CHAM=$(find nginx/ -newerct "@$_NGINX_MOC" -print -quit); then
-    error "không hỏi được nginx/ có bị chạm vào trong lúc dựng ảnh không — DỪNG trước 4c, chưa đụng container/CSDL."
-fi
-if [ -n "$_NGINX_CHAM" ]; then
-    error "$_NGINX_CHAM bị chạm vào trong lúc dựng ảnh, không biết ảnh nginx vừa dựng mang bản nào.
-       Đừng sửa gì trong nginx/ khi đang deploy. Deploy lại từ đầu; chưa đụng container, chưa chạm CSDL."
 fi
 
 # =============================================================================

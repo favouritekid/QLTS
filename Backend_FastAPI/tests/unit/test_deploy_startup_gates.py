@@ -398,10 +398,6 @@ _da_dung() {
         END { exit (st ? 0 : 1) }' "$QLTS_STUB_LOG"
 }
 _dem_lenh() { grep -c "^docker $1 .*$2" "$QLTS_STUB_LOG" || true; }
-# STUB_CHAM_NGINX: có người thêm một tệp vào `nginx/` rồi xoá đi. `luc-dang-dung` ở đây; `ngay-sau-lan-so` ở `git` giả.
-if [ "${STUB_CHAM_NGINX:-}" = luc-dang-dung ]; then
-    case "$_tat_ca" in *" build --parallel"*) : > nginx/templates/la; rm nginx/templates/la ;; esac
-fi
 if [ -n "${STUB_BAT_TAT_O_BUILD:-}" ]; then
     case "$_tat_ca" in
         *" build --parallel"*)
@@ -969,10 +965,6 @@ case "$1" in
     rev-parse) echo "1111111111111111111111111111111111111111" ;;
     pull)      echo "[git gia] pull" ;;
     log)       : ;;
-    # Step 4 hỏi cây `nginx/` có đúng HEAD không. Phép so với git THẬT: test_nginx_template_packaging.py.
-    status)    printf '%s' "${STUB_GIT_NGINX_LECH:-}"
-               [ "${STUB_CHAM_NGINX:-}" != ngay-sau-lan-so ] || { : > nginx/templates/la; rm nginx/templates/la; }
-               exit "${STUB_GIT_STATUS_RC:-0}" ;;
     *)         : ;;
 esac
 exit 0
@@ -2670,36 +2662,6 @@ def test_anh_nen_nginx_hong_thi_DUNG_truoc_build_va_dong_cua(tmp_path: Path) -> 
         assert moc not in nhat_ky, f"ảnh nền hỏng mà vẫn chạy tới Step {buoc}:\n{nhat_ky}"
 
 
-@_bo_qua_neu_khong_posix
-@pytest.mark.parametrize("kich_ban, vi", [
-    ({"STUB_GIT_NGINX_LECH": " M nginx/nginx.conf\n"}, "nginx/ trên đĩa KHÁC HEAD"),
-    ({"STUB_GIT_STATUS_RC": "128"}, "không so được nginx/ với HEAD"),
-], ids=["khac-head", "git-loi"])
-def test_nginx_khac_head_thi_dung_truoc_build_va_dong_cua(tmp_path: Path, kich_ban: dict, vi: str) -> None:
-    """Sau `rollback-keep-data.sh to-old`, `nginx/` trên đĩa là của bản cũ. Dựng ảnh từ đó thì mọi cổng sau đều xanh."""
-    goc = _dung_san_khau(tmp_path)
-    ket, nhat_ky = _chay_deploy(goc, **kich_ban)
-    ra = ket.stdout + ket.stderr
-
-    assert ket.returncode != 0 and vi in ra, ra[-3000:]
-    for moc in (_MOC_BUILD, "docker stop", _MOC_PGDUMP, _MOC_ALEMBIC):
-        assert moc not in nhat_ky, f"cây nginx/ sai bản mà vẫn chạy tới `{moc}`:\n{nhat_ky}"
-
-
-@_bo_qua_neu_khong_posix
-@pytest.mark.parametrize("luc_nao", ["ngay-sau-lan-so", "luc-dang-dung"])
-def test_nginx_bi_cham_vao_trong_luc_dung_anh_thi_dung_truoc_dong_cua(tmp_path: Path, luc_nao: str) -> None:
-    """Khoá deploy không khoá trình soạn thảo. Dựng xong thì cây lại đúng y HEAD, nên hỏi lại `git status` cũng không thấy gì."""
-    goc = _dung_san_khau(tmp_path)
-    ket, nhat_ky = _chay_deploy(goc, STUB_CHAM_NGINX=luc_nao)
-    ra = ket.stdout + ket.stderr
-
-    assert ket.returncode != 0 and "bị chạm vào trong lúc dựng ảnh" in ra, ra[-3000:]
-    assert _MOC_BUILD in nhat_ky, nhat_ky
-    for moc in ("preflight_config", "docker stop", _MOC_PGDUMP, _MOC_ALEMBIC):
-        assert moc not in nhat_ky, f"không biết ảnh mang bản nào mà vẫn chạy tới `{moc}`:\n{nhat_ky}"
-
-
 # =============================================================================
 # Step 3b — tài sản rollback: mọi nhánh hỏng đều phải DỪNG TRƯỚC build
 # =============================================================================
@@ -2846,8 +2808,8 @@ _MARKER_DOI_CHIEU = {
 @_bo_qua_neu_khong_posix
 @pytest.mark.parametrize("than_marker, dung_duoc", list(_MARKER_DOI_CHIEU.values()), ids=list(_MARKER_DOI_CHIEU))
 def test_marker_sha_cua_rollback_keep_data_cung_luat_voi_step_3b(tmp_path: Path, than_marker: str, dung_duoc: bool) -> None:
-    """`rollback-keep-data.sh` đọc marker bằng hàm RIÊNG của nó. Dễ hơn Step 3b thì `before-deploy` báo xong rồi deploy lại
-    dừng; chặt hơn thì nó từ chối một máy mà deploy vẫn chạy được."""
+    """`rollback-keep-data.sh` đọc marker bằng hàm RIÊNG của nó. Dễ hơn Step 3b thì nó báo HOÀN TẤT rồi lượt deploy bản đã sửa lại
+    dừng; chặt hơn thì nó dựng lại một máy đang ở trọn bản, trang web mất vô ích."""
     goc = _dung_san_khau(tmp_path, marker=than_marker)
     script = (_DEPLOY.parent / "rollback-keep-data.sh").read_text(encoding="utf-8")
     ham = re.search(r"^marker_sha\(\) \{\n.*?^\}\n", script, re.M | re.S)
