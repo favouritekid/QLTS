@@ -1368,7 +1368,7 @@ Dừng dở ở đâu cũng vậy (bước đỏ, Docker treo, rớt mạng, t�
   ```
 
 - Báo có tệp ngoài git ⇒ chuyển tệp ấy ra ngoài kho, chạy lại.
-- Lỡ sửa `nginx/` đúng lúc script đang chạy ⇒ phần sửa còn ở `/opt/qlts-ops/rollback/nginx-<giờ UTC>-<số>/nginx/`, nơi script cất thư mục trước khi đổi. `git add` trong lúc ấy thì git từ chối. Không cần nữa thì xoá.
+- Lỡ sửa `nginx/` đúng lúc script đang chạy ⇒ phần sửa còn ở `/opt/qlts-ops/rollback/nginx-<giờ UTC>-<số>/nginx/`, nơi script cất thư mục trước khi đổi. `git add` trong lúc ấy thì git từ chối. Không cần nữa thì xoá. Báo có người vừa ghi vào `nginx/` ⇒ phần ấy còn nguyên ở `nginx/`: cất bằng khối trên rồi chạy lại.
 - Báo không giữ được `.git/index.lock` ⇒ một lệnh git đang chạy, hoặc đã bị ngắt giữa chừng. Chắc chắn không còn lệnh git nào chạy thì xoá tệp ấy, chạy lại.
 - Backend khởi động lại liên tục, nhật ký có `Can't locate revision` ⇒ cờ migration chưa tới container. Dữ liệu không mất; chạy lại `to-old`.
 - `to-new` báo không marker nào còn đủ năm ảnh ⇒ bản ở HEAD chưa lên trọn lần nào, hoặc ảnh của nó đã bị dọn: chỉ về được bản cũ. Bản cũ cũng không lên nổi ⇒ chạy `before-deploy`: nó nhận khi cả năm dịch vụ đã ở bản cũ, dù trang web đang hỏng, và lượt deploy bản đã sửa là đường ra. Nó từ chối thì báo owner, đừng gõ tay `docker compose up`.

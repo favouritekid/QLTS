@@ -43,7 +43,7 @@ CHANGED=0
 INDEX_LOCK="" # `index.lock` của git mà lượt này đang giữ, xem `prepare`
 finish() {
     local rc=$?
-    [ -z "$INDEX_LOCK" ] || rm -f -- "$INDEX_LOCK"
+    [ -z "$INDEX_LOCK" ] || rm -rf -- "$INDEX_LOCK" "$INDEX.$INDEX_MARK"
     [ "$rc" -ne 0 ] || return 0
     if [ "$CHANGED" = 0 ]; then
         echo "Lượt này CHƯA đổi gì." >&2
@@ -157,7 +157,7 @@ exec 9>> "$LOCK"
 flock -n 9 || lock_busy
 
 # `index.lock` mang tên script này là của một lượt đã chết: khoá trên đang ở trong tay nên không lượt nào khác còn sống.
-INDEX=$(git rev-parse --git-path index)
+INDEX=$(git rev-parse --absolute-git-dir)/index
 INDEX_MARK=rollback-keep-data.sh
 ! grep -qsxF "$INDEX_MARK" "$INDEX.lock" || rm -f -- "$INDEX.lock"
 
@@ -273,9 +273,10 @@ at_target() {
 
 # prepare <bản> <giá trị cờ>: ba thứ phải đúng trước lần `up` kế tiếp, của script này hay của deploy.sh. Chưa đụng container
 # nào đang chạy.
-#   * `nginx/`: cổng nội dung của `nginx-apply.sh` so ảnh nginx với cây này. Dời cả thư mục đi rồi mới lấy bản đích ra: không
-#     mất gì kể cả khi có người vừa lưu tệp sau phép kiểm, và tệp chỉ có ở bản kia không sót lại (`git restore` chỉ xoá tệp nó
-#     đang biết). Kiểm lại NGAY trước khi dời, vì lập kế hoạch mất cả phút.
+#   * `nginx/`: cổng nội dung của `nginx-apply.sh` so ảnh nginx với cây này. Lấy bản đích ra một chỗ riêng, kiểm lại (lập kế
+#     hoạch mất cả phút), rồi tráo bằng hai lần đổi tên. Không ghi thẳng lên cây đang có: ai lưu tệp trước lần đổi tên thứ nhất
+#     thì phần ấy theo thư mục cũ sang chỗ cất, ai lưu vào giữa hai lần thì lần thứ hai bị từ chối. Tệp chỉ có ở bản kia cũng
+#     không sót lại (`git restore` chỉ xoá tệp nó đang biết).
 #   * Phần đã `git add` thì không dời đi được như thế, nên giữ khoá index của git từ trước lần kiểm ấy tới khi đặt xong index mới,
 #     đúng giao thức của git: `git add` của người khác bị từ chối, thay vì chen vào giữa rồi bị index mới đè mất.
 #   * Cờ migration: ảnh cũ không biết mốc lược đồ mới, để nó tự chạy migration thì nó dừng ngay, lặp mãi, cả trang web mất.
@@ -285,7 +286,7 @@ at_target() {
 #     deploy.sh cần đúng ba container ấy để đi tiếp.
 # `nginx/` trước: trả về HEAD mà dừng giữa chừng thì cờ false còn sót không làm hỏng lượt deploy sau, `nginx/` cũ thì có.
 prepare() {
-    local line kept stuck next="$INDEX.$INDEX_MARK"
+    local line kept stuck next="$INDEX.$INDEX_MARK"  # thư mục tạm: `index` và `nginx/` của bản đích
     line=$(grep "^$FLAG=" .env.production) || line=""
     case "$line" in
         "" | "$FLAG=true" | "$FLAG=false") ;;
@@ -294,16 +295,17 @@ prepare() {
     if ! nginx_at "$1"; then
         (set -C && echo "$INDEX_MARK" > "$INDEX.lock") 2>/dev/null || stop "không giữ được $INDEX.lock: một lệnh git đang chạy, hoặc đã bị ngắt giữa chừng. Chắc không còn lệnh git nào thì xoá tệp ấy rồi chạy lại"
         INDEX_LOCK="$INDEX.lock"
+        rm -rf -- "$next" && mkdir -- "$next" && cp -p -- "$INDEX" "$next/index" || stop "không tạo được $next"
+        (umask 022 && GIT_INDEX_FILE="$next/index" git --work-tree="$next" restore --source="$1" --staged --worktree -- nginx/) || stop "không lấy được nginx/ của $1, xem lỗi git ở trên"
         check_nginx_tree
         kept="$OPS/nginx-$(date -u +%Y%m%dT%H%M%SZ)-$$"
-        rm -f -- "$next" "$next.lock"
-        mkdir -- "$kept" && cp -p -- "$INDEX" "$next" || stop "không tạo được $kept hoặc $next"
+        mkdir -- "$kept" || stop "không tạo được $kept"
         echo "Cất nginx/ hiện có vào $kept"
         CHANGED=1
         [ ! -e nginx ] || mv -T -- nginx "$kept/nginx" || stop "không dời được nginx/ sang $kept"
-        (umask 022 && GIT_INDEX_FILE="$next" git restore --source="$1" --staged --worktree -- nginx/) || stop "không lấy được nginx/ của $1, xem lỗi git ở trên"
-        mv -T -- "$next" "$INDEX" || stop "không đặt được index mới của git"
-        rm -f -- "$INDEX_LOCK"
+        mv -T -- "$next/nginx" nginx || stop "không đặt được nginx/ mới: có người vừa ghi vào đúng chỗ ấy"
+        mv -T -- "$next/index" "$INDEX" || stop "không đặt được index mới của git"
+        rm -rf -- "$INDEX_LOCK" "$next"
         INDEX_LOCK=""
     fi
     CHANGED=1
