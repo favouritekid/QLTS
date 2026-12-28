@@ -381,11 +381,11 @@ switch_to() {
     # Đợi tới Step 3 mới biết thiếu ảnh nền của bản đích thì bốn dịch vụ ứng dụng đã bị thay.
     step bash scripts/nginx-anh-nen.sh chuan-bi || exit 1
     databases_ready
+    remove_created
 
     # Step 2: bốn dịch vụ ứng dụng. Từ đây tới hết Step 3 có lúc trang web chưa vào được.
     echo "$(date -u +%Y%m%dT%H%M%SZ) $OLD_TAG" > "$LAST_SWITCH.part" && sync -- "$LAST_SWITCH.part" && mv -T -- "$LAST_SWITCH.part" "$LAST_SWITCH" \
         || stop "không ghi được $LAST_SWITCH"
-    remove_created
     CHANGED=1
     step bash scripts/rollback-up.sh apply --no-deps || exit 1
     # nginx chỉ hỏi địa chỉ backend / frontend lúc nó khởi động, mà Step 3 chỉ dựng lại nginx khi ảnh khác. Không áp cấu hình

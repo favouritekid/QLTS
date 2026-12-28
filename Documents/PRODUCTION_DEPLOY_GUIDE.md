@@ -632,7 +632,7 @@ Thứ tự BẮT BUỘC (chạy đúng khối lệnh của RUNBOOK §8.1, không
    §6.1b) — chặn ghi suốt khe lùi.
 1. **Ảnh + kế hoạch — TRƯỚC khi chạm CSDL** (§8.1 Step 2 / 2b): đặt `QLTS_ROLLBACK_TAG`,
    `scripts/rollback-preflight.sh`, rồi `scripts/rollback-up.sh plan`.
-2. **CSDL — nếu cần lùi lược đồ** (§8.1 Step 3): ĐỐI SOÁT trước, rồi `pg_restore` — khi ảnh MỚI
+2. **CSDL — nếu cần lùi lược đồ** (§8.1 Step 3): ĐỐI SOÁT trước, rồi chạy nguyên khối lệnh ở đó — khi ảnh MỚI
    còn đang chạy ở trạng thái đóng băng, TRƯỚC `apply`. ⚠️ (13-10-2026, F28) Phát lại một bản sao XOÁ mọi ghi đã commit SAU lúc chụp
    nó — kể cả request đã nhận 2xx và phiên `psql`/cron ngoài ứng dụng. Đối soát TỪNG KHOÁ trước
    (bộ đếm T0/T1/T2, bảng có cột thời gian > mốc chụp, phiên đã nối), trích phần sẽ mất ra trước;

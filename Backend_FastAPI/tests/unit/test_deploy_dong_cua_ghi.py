@@ -252,7 +252,7 @@ def test_v3_migration_do_huong_dan_doi_soat_noi_moc_va_duong_tien(tmp_path: Path
     assert "mốc T0 20" in ra, "hướng dẫn không nói mốc T0 của bản sao (ghi SAU mốc ấy sẽ mất nếu phát lại)"
     assert "Ưu tiên ĐI TIẾP" in ra
     assert "ĐỐI SOÁT TRƯỚC" in ra and "TỪNG khoá" in ra
-    assert "dump --clean --if-exists KHÔNG xoá object" in ra
+    assert "phát lại bằng ĐÚNG khối lệnh ở RUNBOOK §8.1 Step 3" in ra
     assert "Database restored" not in ra, "còn lời khẳng định đã khôi phục"
 
 

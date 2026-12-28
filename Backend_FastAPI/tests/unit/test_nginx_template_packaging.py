@@ -6983,14 +6983,30 @@ def _lenh_de_dau_cua_8_1() -> str:
     return lenh[0]
 
 
+_DUMP, _SQL = "prod_20260101_pre_cutover.dump", "backups/pre_deploy_20260101_220000.sql"
+_SQL_DU = "ban sao\n-- PostgreSQL database dump complete\n--\n\\unrestrict x\n"
+
+
 @_can_bash_va_git
-@pytest.mark.parametrize("hong, csdl_nhan", [("", ["ban sao", "COMMIT;"]), ("pg_restore", ["ban sao"]), ("psql", ["ban sao", "COMMIT;"]), ("mat-ban-sao", [])],
-                         ids=["tron", "doc-ban-sao-dut", "csdl-bao-loi", "mat-ban-sao"])
-def test_doi_ban_buoc_khoi_phuc_csdl_cua_8_1_chi_commit_khi_doc_het_ban_sao(tmp_path, hong, csdl_nhan):
+@pytest.mark.parametrize("ban_sao, than, hong, csdl_nhan", [
+    pytest.param(_DUMP, "ban sao\n", "", "ban sao\nCOMMIT;\n", id="tron"),
+    pytest.param(_DUMP, "ban sao\n", "pg_restore", "ban sao\n", id="doc-ban-sao-dut"),
+    pytest.param(_DUMP, "ban sao\n", "psql", "ban sao\nCOMMIT;\n", id="csdl-bao-loi"),
+    pytest.param(_DUMP, None, "", "", id="mat-ban-sao"),
+    pytest.param(_SQL, _SQL_DU, "", _SQL_DU + "COMMIT;\n", id="sql-tron"),
+    pytest.param(_SQL, "ban sao\n", "", "", id="sql-cut"),
+    pytest.param(_SQL, None, "", "", id="sql-mat"),
+    pytest.param("backups/qlts_20260101_030000.sql.gz", _SQL_DU, "", "", id="loai-tep-la"),
+])
+def test_doi_ban_buoc_khoi_phuc_csdl_cua_8_1_chi_commit_khi_doc_het_ban_sao(tmp_path, ban_sao, than, hong, csdl_nhan):
     """Chạy nguyên khối Step 3 của sổ. Chỉ một phần bản sao vào được CSDL mà vẫn COMMIT, hay đỏ mà vẫn đi tiếp, là mất dữ liệu im lặng."""
-    khoi = _doc(_RUNBOOK).split("\n# Step 3: Restore DB", 1)[1].split("\n", 1)[1].split("\n\n", 1)[0]
-    if hong != "mat-ban-sao":
-        _ghi_tep(tmp_path / "prod_20260101_pre_cutover.dump", "ban sao\n")
+    khoi = _doc(_RUNBOOK).split("\n# Step 3: Restore DB", 1)[1].split("\n# khi migration đã chạy dở", 1)[1].split("\n", 1)[1].split("\n\n", 1)[0]
+    gan = "BAN_SAO=prod_${DATE}_pre_cutover.dump   # lượt deploy thường: BAN_SAO=backups/pre_deploy_<giờ của lượt ấy>.sql\n"
+    assert khoi.startswith(gan), "sổ không còn chỉ ra tệp bản sao của từng loại lượt"
+    if ban_sao != _DUMP:
+        khoi = khoi.replace(gan, f"BAN_SAO={ban_sao}\n")
+    if than is not None:
+        _ghi_tep(tmp_path / ban_sao, than)
     _ghi_tep(tmp_path / "bin" / "docker", """#!/usr/bin/env bash
 case "$*" in
     "compose -f docker-compose.yml exec -T postgres pg_restore -f - --no-owner --no-acl") cat; [ "$HONG" != pg_restore ] ;;
@@ -7003,10 +7019,10 @@ esac
                         encoding="utf-8", errors="replace", timeout=30, env={**os.environ, "DATE": "20260101", "HONG": hong})
     nhan = tmp_path / "nhan"  # những gì tới được CSDL
     assert nhan.exists(), _ra(kq)
-    mo, *con = _doc(nhan).splitlines()
-    assert mo.endswith("BEGIN; DROP SCHEMA public CASCADE; CREATE SCHEMA public;"), f"không dọn lược đồ trong một giao dịch: {mo}"
-    assert con == csdl_nhan, f"CSDL nhận: {con}"
-    assert (kq.returncode == 0) == (tmp_path / "di-tiep").exists() == (not hong), _ra(kq)
+    mo, _, con = _doc(nhan).partition("\n")
+    assert mo.endswith("SET lock_timeout = 60000; BEGIN; DROP SCHEMA public CASCADE; CREATE SCHEMA public;"), f"lệnh mở đầu: {mo}"
+    assert con == csdl_nhan, f"CSDL nhận: {con!r}"
+    assert (kq.returncode == 0) == (tmp_path / "di-tiep").exists() == (csdl_nhan.endswith("COMMIT;\n") and not hong), _ra(kq)
 
 
 def test_dien_tap_khoi_phuc_o_5_5_dung_nguyen_lenh_cua_8_1():
