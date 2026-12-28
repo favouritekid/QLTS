@@ -52,7 +52,7 @@ finish() {
     # Script con viết cho §8.1: lời chỉ đường của chúng dẫn tới những bước đổi `nginx/` và `.env.production` của kho.
     echo "CHƯA XONG: máy có thể đang ở giữa hai bản, đừng deploy, cũng đừng làm theo lệnh hay mục nào khác mà các dòng ở trên gợi ý." >&2
     if [ -f "$NEW_MANIFEST" ]; then
-        echo "Muốn ở bản cũ thì chạy to-old, muốn ở bản mới thì chạy to-new: cả hai đều chạy được từ đây." >&2
+        echo "Muốn ở bản cũ thì chạy to-old, muốn ở bản mới thì chạy to-new. CSDL đã khôi phục theo §8.1 thì chỉ còn to-old." >&2
     else
         echo "Từ đây chỉ chạy được to-old: chưa lần nào giữ được ảnh của bản mới." >&2
     fi
@@ -328,17 +328,22 @@ latest_tag() {
 # làm việc này. Rồi hỏi CSDL có đủ migration của bản đích không. Thiếu là nó đã được khôi phục từ một bản sao cũ hơn (RUNBOOK §8.1): đưa
 # bản đích lên lúc ấy là chạy mã mới trên lược đồ cũ, mà nhìn container và marker thì không thấy.
 databases_ready() {
-    local at parents
+    local at parents head
     step "${COMPOSE[@]}" up -d --no-recreate --no-build --wait postgres redis || exit 1
-    # Hỏi kèm có khoá ngoại nào không, vì `pg_restore` dựng chúng sau cùng: đứt giữa chừng thì mốc đã có mà nhiều bảng còn trống.
+    # Đòi khoá ngoại nhiều hơn số bảng, lúc bình thường là gần gấp đôi: `pg_restore` dựng chúng sau cùng, nên đứt giữa chừng thì mốc đã
+    # có mà nhiều bảng còn trống, khoá ngoại chỉ còn vài cái của những bảng không có trong bản sao.
     # shellcheck disable=SC2016 # hai biến là của container postgres
     at=$("${COMPOSE[@]}" exec -T postgres sh -c 'psql -X -A -t -U "${POSTGRES_USER:-qlts}" -d "${POSTGRES_DB:-qlts_production}" \
-        -c "SELECT version_num FROM alembic_version WHERE EXISTS (SELECT FROM pg_constraint WHERE confrelid <> 0)"') && [ -n "$at" ] \
-        || stop "không đọc được mốc lược đồ của CSDL, hoặc nó mới khôi phục dở dang. Làm lại lệnh khôi phục cho xong đã: RUNBOOK §8.1, Step 3"
+        -c "SELECT version_num FROM alembic_version WHERE (SELECT count(*) FROM pg_constraint WHERE confrelid <> 0) > (SELECT count(*) FROM pg_stat_user_tables)"') \
+        && [ -n "$at" ] \
+        || stop "không đọc được mốc lược đồ của CSDL, hoặc nó đang khôi phục dở dang. Chưa ai khôi phục nó thì đừng khôi phục: xem lỗi ở trên rồi chạy lại đúng lệnh này. Đang khôi phục dở thì làm cho xong bằng lệnh ở RUNBOOK §8.1, Step 3"
     parents=$(git grep -hEA3 '^down_revision *[:=]' "$TARGET" -- Backend_FastAPI/alembic/versions) || stop "không đọc được các migration của bản $TARGET từ git"
     # Mốc ấy là cha của một migration có trong bản đích, tức là migration đó chưa chạy. `-A3`: danh sách cha có khi trải nhiều dòng.
-    ! grep -qE "['\"](${at//$'\n'/|})['\"]" <<< "$parents" \
-        || stop "CSDL đang ở mốc ${at//$'\n'/, }, còn thiếu migration của bản $TARGET. Muốn ở bản cũ hơn thì chạy to-old bằng tag của lượt đã đưa bản ấy lên, pre-${TARGET:0:8}-from-…; muốn lên bản ấy thì phải deploy"
+    for head in $at; do
+        case "$parents" in
+            *[\"\']"$head"[\"\']*) stop "CSDL đang ở mốc $head, còn thiếu migration của bản $TARGET. Muốn ở bản cũ hơn thì chạy to-old bằng tag của lượt đã đưa bản ấy lên, pre-${TARGET:0:8}-from-…; muốn lên bản ấy thì phải deploy" ;;
+        esac
+    done
 }
 
 # Giữ bản MỚI trước khi rời nó, như deploy.sh Step 3b giữ bản cũ: gắn tag riêng cho cả năm ảnh rồi ghi bản kê cùng khuôn. Tới lúc

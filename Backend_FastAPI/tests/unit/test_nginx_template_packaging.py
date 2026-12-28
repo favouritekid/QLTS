@@ -5999,7 +5999,7 @@ exit "$rc"
 """,
     "git": 'case " $* " in *" archive "*) hong lay-nginx ;; *" show "*) hong lay-compose ;; *" grep "*) hong doc-migration ;; esac; exec "@GIT@" "$@"\n',
     # Chạy trong container postgres giả. `may/moc`: bảng alembic_version, mỗi mốc một dòng.
-    "psql": r"""[ "$*" = "-X -A -t -U nguoi-dung -d kho-du-lieu -c SELECT version_num FROM alembic_version WHERE EXISTS (SELECT FROM pg_constraint WHERE confrelid <> 0)" ] \
+    "psql": r"""[ "$*" = "-X -A -t -U nguoi-dung -d kho-du-lieu -c SELECT version_num FROM alembic_version WHERE (SELECT count(*) FROM pg_constraint WHERE confrelid <> 0) > (SELECT count(*) FROM pg_stat_user_tables)" ] \
     || { echo "psql giả không biết: $*" >&2; exit 2; }
 hong doc-moc
 cat "$MAY/moc"
@@ -6093,7 +6093,8 @@ def _ghi_tep(tep: Path, noi_dung: str) -> None:
 class _MayGia:
     """Máy chủ giả đang chạy trọn bản MỚI, còn đủ ảnh hai bản, kho ở bản mới. Bản mới đổi ảnh nền nginx, sửa `nginx/nginx.conf` và
     THÊM một tệp trong `nginx/`; ảnh nền của bản cũ thì đã bị dọn khỏi máy. `chung_nginx`: bản mới không đụng `nginx/`, nên hai bản
-    dùng chung một ảnh nginx. Mỗi bản thêm một migration, tên là `moc_<bản>`; `cha_moi`: cách tệp migration của bản mới viết cha nó."""
+    dùng chung một ảnh nginx. Mỗi bản thêm một migration, tên là `moc_<bản>`; `cha_moi`: cách tệp migration của bản mới viết cha nó.
+    Một mốc đời trước có tên chứa trọn tên mốc của bản mới, như `hdts20261103b` với `hdts20261103` của kho thật."""
 
     def __init__(self, goc: Path, khoa_that: bool = False, chung_nginx: bool = False, cha_moi: str = '"moc_cu"', **han: int):
         self.goc, self.repo, self.goi = goc, goc / "repo", []
@@ -6108,7 +6109,7 @@ class _MayGia:
             for ten, noi_dung in {".gitignore": "nginx-test.env\n", "docker-compose.rollback.yml": _doc(_ROLLBACK),
                                   "docker-compose.yml": ban, **{f"nginx/{t}": nd for t, nd in cay[ban].items()}}.items():
                 _ghi_tep(self.repo / ten, noi_dung)
-            self.them_migration(ban, {"cu": '"moc_goc"', "moi": cha_moi}[ban])
+            self.them_migration(ban, {"cu": '("moc_goc", "moc_moi_b")', "moi": cha_moi}[ban])
             if ban == "cu":
                 _git_8_5(self.repo, "init", "-q")
             _git_8_5(self.repo, "add", "-A")
@@ -6302,10 +6303,12 @@ def _phai_dat(may: _MayGia, lenh: str, ban: str = "", **cua_so: str) -> subproce
 
 
 def _phai_dung_khi_chua_doi_gi(may: _MayGia, vi: str, *lenh: str, **cua_so: str) -> subprocess.CompletedProcess:
-    truoc = may.trang_thai()
+    dau = may.goc / "ops" / "last-switch"
+    truoc, luot_truoc = may.trang_thai(), dau.is_file() and _doc(dau)
     kq = may.chay(*lenh, **cua_so)
     assert kq.returncode != 0 and vi in kq.stderr and "Lượt này CHƯA đổi gì." in kq.stderr, _ra(kq)
     assert may.trang_thai() == truoc, f"báo CHƯA đổi gì mà máy đã đổi:\n{_ra(kq)}"
+    assert (dau.is_file() and _doc(dau)) == luot_truoc, f"lượt bị từ chối mà vẫn thành lượt gần nhất:\n{_ra(kq)}"
     assert not [g for g in may.goi if "apply" in g or "restart" in g], may.goi
     return kq
 
@@ -6752,7 +6755,8 @@ def test_doi_ban_ban_cu_khong_len_noi_thi_ve_lai_duoc_ban_moi(tmp_path):
     for _lan in range(2):
         kq = may.chay("to-old")
         assert kq.returncode != 0 and may.trang_thai()["container"]["backend"].startswith("restarting"), _ra(kq)
-        assert "cả hai đều chạy được từ đây" in kq.stderr and "Không giữ được" not in kq.stderr, _ra(kq)
+        assert "muốn ở bản mới thì chạy to-new. CSDL đã khôi phục theo §8.1 thì chỉ còn to-old." in kq.stderr, _ra(kq)
+        assert "Không giữ được" not in kq.stderr, _ra(kq)
     _phai_dat(may, "to-new")
 
 
@@ -6791,8 +6795,8 @@ def test_doi_ban_csdl_dang_dung_thi_bat_lai_dung_container_ay(tmp_path, truoc, l
 
 
 @_can_bash_va_git
-@pytest.mark.parametrize("cha", ['"moc_cu"', "'moc_cu'", '("moc_khac", "moc_cu")', '(\n    "moc_khac",\n    "moc_cu",\n)'],
-                         ids=["nhay-kep", "nhay-don", "hai-cha", "hai-cha-moi-cha-mot-dong"])
+@pytest.mark.parametrize("cha", ['"moc_cu"', "'moc_cu'", '("moc_khac", "moc_cu")', '(\n    "moc_khac",\n    "moc_khac_2",\n    "moc_cu",\n)'],
+                         ids=["nhay-kep", "nhay-don", "hai-cha", "ba-cha-moi-cha-mot-dong"])
 def test_doi_ban_csdl_da_khoi_phuc_tu_ban_sao_cu_thi_khong_dua_ban_moi_len(tmp_path, cha):
     """§8.1 khôi phục CSDL xong rồi đứt: năm container còn nguyên bản mới, trang web vẫn trả lời. Về trọn bản cũ rồi cũng vậy, vì ảnh bản
     mới vẫn được giữ. Cả hai lúc, `to-new` là chạy mã mới trên lược đồ cũ."""
@@ -6809,7 +6813,7 @@ def test_doi_ban_csdl_da_khoi_phuc_tu_ban_sao_cu_thi_khong_dua_ban_moi_len(tmp_p
 def test_doi_ban_csdl_cu_hon_ca_ban_cu_thi_khong_ve_ban_cu(tmp_path, moc):
     may = _MayGia(tmp_path)
     may.dat_moc(*moc)
-    _phai_dung_khi_chua_doi_gi(may, f"CSDL đang ở mốc {', '.join(moc)}, còn thiếu migration của bản {may.sha['cu']}. ", "to-old")
+    _phai_dung_khi_chua_doi_gi(may, f"CSDL đang ở mốc {moc[-1]}, còn thiếu migration của bản {may.sha['cu']}. ", "to-old")
 
 
 @_can_bash_va_git
@@ -6973,10 +6977,42 @@ def _chay_lenh_cua_so(may, lenh: str, tag: str) -> int:
 
 
 def _lenh_de_dau_cua_8_1() -> str:
-    khoi = _doc(_RUNBOOK).split("\n### 8.1. ", 1)[1].split("\n### ", 1)[0].split("| \\\n    docker compose -f docker-compose.yml exec -T postgres pg_restore", 1)[0]
+    khoi = _doc(_RUNBOOK).split("\n### 8.1. ", 1)[1].split("\n# Step 3: Restore DB", 1)[0]
     lenh = re.findall(r"(?m)^echo .* > /opt/qlts-ops/rollback/last-switch$", khoi)
     assert len(lenh) == 1, "§8.1 phải để dấu cho §8.5 TRƯỚC khi khôi phục CSDL"
     return lenh[0]
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("hong, csdl_nhan", [("", ["ban sao", "COMMIT;"]), ("pg_restore", ["ban sao"]), ("psql", ["ban sao", "COMMIT;"]), ("mat-ban-sao", [])],
+                         ids=["tron", "doc-ban-sao-dut", "csdl-bao-loi", "mat-ban-sao"])
+def test_doi_ban_buoc_khoi_phuc_csdl_cua_8_1_chi_commit_khi_doc_het_ban_sao(tmp_path, hong, csdl_nhan):
+    """Chạy nguyên khối Step 3 của sổ. Chỉ một phần bản sao vào được CSDL mà vẫn COMMIT, hay đỏ mà vẫn đi tiếp, là mất dữ liệu im lặng."""
+    khoi = _doc(_RUNBOOK).split("\n# Step 3: Restore DB", 1)[1].split("\n", 1)[1].split("\n\n", 1)[0]
+    if hong != "mat-ban-sao":
+        _ghi_tep(tmp_path / "prod_20260101_pre_cutover.dump", "ban sao\n")
+    _ghi_tep(tmp_path / "bin" / "docker", """#!/usr/bin/env bash
+case "$*" in
+    "compose -f docker-compose.yml exec -T postgres pg_restore -f - --no-owner --no-acl") cat; [ "$HONG" != pg_restore ] ;;
+    "compose -f docker-compose.yml exec -T postgres psql -X -q -v ON_ERROR_STOP=1 -U qlts -d qlts_production") cat > nhan; [ "$HONG" != psql ] ;;
+    *) echo "docker giả không biết lệnh này: $*" >&2; exit 64 ;;
+esac
+""")
+    (tmp_path / "bin" / "docker").chmod(0o755)
+    kq = subprocess.run([_BASH, "-c", f'PATH="$PWD/bin:$PATH"\n{khoi}\ntouch di-tiep'], cwd=str(tmp_path), capture_output=True, text=True,
+                        encoding="utf-8", errors="replace", timeout=30, env={**os.environ, "DATE": "20260101", "HONG": hong})
+    nhan = tmp_path / "nhan"  # những gì tới được CSDL
+    assert nhan.exists(), _ra(kq)
+    mo, *con = _doc(nhan).splitlines()
+    assert mo.endswith("BEGIN; DROP SCHEMA public CASCADE; CREATE SCHEMA public;"), f"không dọn lược đồ trong một giao dịch: {mo}"
+    assert con == csdl_nhan, f"CSDL nhận: {con}"
+    assert (kq.returncode == 0) == (tmp_path / "di-tiep").exists() == (not hong), _ra(kq)
+
+
+def test_dien_tap_khoi_phuc_o_5_5_dung_nguyen_lenh_cua_8_1():
+    """§5.5 đo khôi phục được không và mất bao lâu: đo một lệnh khác thì kết quả ấy không nói gì về lúc lùi thật."""
+    lenh = re.findall(r"(?ms)^\( set -o pipefail\n.*?^\) \|\| \{ echo \"KHÔI PHỤC ĐỎ", _doc(_RUNBOOK))
+    assert len(lenh) == 2 and lenh[0].replace("${DB_USER}", "${POSTGRES_USER:-qlts}").replace("${STAGING_DB}", "${POSTGRES_DB:-qlts_production}") == lenh[1], lenh
 
 
 def _chuyen_han_sang_tag(may, tu: str, sang: str) -> None:
@@ -7020,6 +7056,25 @@ def test_doi_ban_sau_8_1_lam_bang_tag_lam_tay_thi_di_theo_loi_bao_van_ve_duoc_ba
     _phai_dung_khi_chua_doi_gi(may, f"chỉ nhận tag của lượt gần nhất: {_TAG_LUOT_SAU}. ", "to-old")
     kq = _phai_dung_khi_chua_doi_gi(may, f"còn thiếu migration của bản {may.sha['moi']}. ", "to-old", QLTS_ROLLBACK_TAG=_TAG_LUOT_SAU)
     assert f"chạy to-old bằng tag của lượt đã đưa bản ấy lên, pre-{may.sha['moi'][:8]}-from-…" in kq.stderr, _ra(kq)
+    _chuyen_han_sang_tag(may, _TAG_LUOT_SAU, _TAG_LUI)
+    _phai_dat(may, "to-old")
+
+
+@_can_bash_va_git
+def test_doi_ban_csdl_ve_truoc_ca_hai_ban_cua_tag_thi_di_theo_so_van_ve_duoc_ban_cu(tmp_path):
+    """Máy còn ở trọn bản thứ ba, CSDL đã về mốc của bản thứ nhất: hai tag đều bị từ chối, câu báo của tag này chỉ sang tag kia."""
+    may = _MayGia(tmp_path)
+    may.head_sang_ban_sau()
+    may.tag_lui(_TAG_LUOT_SAU, "moi", "sau")
+    _ghi_tep(may.marker, _doc(may.marker).replace(may.sha["moi"], may.sha["sau"]))
+    may.dat_moc("moc_cu")
+    kq = _phai_dung_khi_chua_doi_gi(may, f"còn thiếu migration của bản {may.sha['moi']}. ", "to-old", QLTS_ROLLBACK_TAG=_TAG_LUOT_SAU)
+    assert f"pre-{may.sha['moi'][:8]}-from-…" in kq.stderr, _ra(kq)
+    kq = _phai_dung_khi_chua_doi_gi(may, f"máy đang ở bản {may.sha['sau']}", "to-old")
+    assert f"pre-{may.sha['sau'][:8]}-from-…" in kq.stderr, _ra(kq)
+    lenh = re.search(r"(?m)^- Báo `CSDL đang ở mốc.*? thì chạy `(mv /opt/qlts-ops/rollback/last-deploy\.marker\{,\.stale-tay\})` và hai lệnh ở gạch trên",
+                     _muc_8_5())
+    assert lenh and _chay_lenh_cua_so(may, lenh[1], _TAG_LUI) == 0, "sổ không còn lối ra cho ca này"
     _chuyen_han_sang_tag(may, _TAG_LUOT_SAU, _TAG_LUI)
     _phai_dat(may, "to-old")
 
@@ -7107,6 +7162,16 @@ def test_doi_ban_may_do_dang_thi_tag_nao_cua_cung_hai_ban_cung_dung_duoc(tmp_pat
 
 
 @_can_bash_va_git
+def test_doi_ban_hai_tag_cung_ban_moi_ma_khac_ban_cu_thi_la_hai_luot(tmp_path):
+    """Bản mới lên thay bản cũ, bị lùi, rồi lên thay một bản khác: `to-old` của hai tag ấy đưa về hai bản khác nhau."""
+    may = _MayGia(tmp_path)
+    tag = f"{_TAG_LUI[:12]}-from-0ccccccc-20990102T210000Z"
+    may.tag_lui(tag)
+    may.dat_container("moi", *_BA_DICH_VU_GHI, trang_thai="exited")
+    _phai_dung_khi_chua_doi_gi(may, f"chỉ nhận tag của lượt gần nhất: {tag}. ", "to-old")
+
+
+@_can_bash_va_git
 @pytest.mark.parametrize("dich_vu", ["backend", "nginx"])
 def test_doi_ban_khong_giu_duoc_ban_moi_thi_dung_va_noi_cach_van_lui(tmp_path, dich_vu):
     may = _MayGia(tmp_path)
@@ -7173,6 +7238,10 @@ def test_doi_ban_dich_vu_vua_len_thi_doi_no_chay_lien_du_lau_moi_bao_xong(tmp_pa
     assert time.time() - vua_len > 4, "script đếm theo giây nguyên, nên liền 5 giây là trên 4 giây thật"
 
 
+# Hỏi CSDL không được mà nói tới khôi phục thì phải nói rõ ai mới được khôi phục: làm theo khi nó đang lành là mất dữ liệu.
+_CHUA_KHOI_PHUC = "không đọc được mốc lược đồ của CSDL, hoặc nó đang khôi phục dở dang. Chưa ai khôi phục nó thì đừng khôi phục: "
+
+
 @_can_bash_va_git
 @pytest.mark.parametrize("dung_canh, vi, lenh, cua_so", [
     pytest.param(lambda m: m.hong("sai-cum"), "không thấy container postgres", ["to-old"], {}, id="sai-cum"),
@@ -7195,8 +7264,8 @@ def test_doi_ban_dich_vu_vua_len_thi_doi_no_chay_lien_du_lau_moi_bao_xong(tmp_pa
     *(pytest.param(lambda m, c=cho: m.hong(c, "do"), "không dựng được cây riêng", ["to-old"], {}, id=f"git-khong-ra-duoc-{cho}")
       for cho in ("lay-nginx", "lay-compose")),
     pytest.param(lambda m: m.hong("csdl", "do"), "giả: csdl đỏ", ["to-old"], {}, id="csdl-khong-len"),
-    pytest.param(lambda m: m.hong("doc-moc", "do"), "không đọc được mốc lược đồ của CSDL", ["to-old"], {}, id="khong-doc-duoc-moc"),
-    pytest.param(lambda m: m.dat_moc(), "không đọc được mốc lược đồ của CSDL", ["to-old"], {}, id="bang-moc-khong-co-dong-nao"),
+    pytest.param(lambda m: m.hong("doc-moc", "do"), _CHUA_KHOI_PHUC, ["to-old"], {}, id="khong-doc-duoc-moc"),
+    pytest.param(lambda m: m.dat_moc(), _CHUA_KHOI_PHUC, ["to-old"], {}, id="bang-moc-khong-co-dong-nao"),
     pytest.param(lambda m: m.hong("doc-migration", "do"), "không đọc được các migration của bản", ["to-old"], {}, id="khong-doc-duoc-migration"),
     pytest.param(lambda m: m.hong("hoi-tao-do", "do"), "không hỏi được Docker có container nào tạo dở", ["to-old"], {},
                  id="khong-hoi-duoc-container-tao-do"),
@@ -7297,6 +7366,9 @@ def test_muc_8_5_loi_bao_nao_duoc_giai_thich_cung_la_loi_script_dang_in():
     assert len(loi) == 9, loi
     la = [c for c in loi if not re.search(".*".join(re.escape(k) for k in c.split("…")), script)]
     assert not la, f"script không in câu nào như vậy: {la}"
+    deploy = _doc(_GOC / "scripts" / "deploy.sh")
+    loi = re.findall(r"`(mở lại container cũ [^`]+)`", _muc_8_5())
+    assert len(loi) == 2 and all(c in deploy for c in loi), f"deploy.sh không in câu nào như vậy: {loi}"
 
 
 # ---------------------------------------------------------------------------

@@ -336,11 +336,15 @@ fi
 DB_USER=${POSTGRES_USER:-qlts}
 STAGING_DB=qlts_staging  # hoặc tên DB staging tương ứng
 
-# Step 1: Pipe dump file qua stdin để pg_restore container đọc được
+# Step 1: Đúng lệnh của §8.1 Step 3, chỉ khác tên CSDL
 START_TIME=$(date +%s)
-cat prod_${DATE}_pre_cutover.dump | \
-    docker compose -f docker-compose.yml exec -T postgres pg_restore \
-        -U ${DB_USER} -d ${STAGING_DB} --clean --if-exists --no-owner --no-acl
+( set -o pipefail
+  { echo 'SET client_min_messages = warning; BEGIN; DROP SCHEMA public CASCADE; CREATE SCHEMA public;'
+    docker compose -f docker-compose.yml exec -T postgres pg_restore -f - --no-owner --no-acl < prod_${DATE}_pre_cutover.dump \
+        && echo 'COMMIT;'
+  } | docker compose -f docker-compose.yml exec -T postgres psql -X -q -v ON_ERROR_STOP=1 \
+        -U ${DB_USER} -d ${STAGING_DB} > /dev/null
+) || { echo "KHÔI PHỤC ĐỎ: chưa đạt thì chưa được cutover"; exit 1; }
 END_TIME=$(date +%s)
 RESTORE_TIME=$((END_TIME - START_TIME))
 
@@ -1021,11 +1025,16 @@ bash scripts/rollback-up.sh plan || exit 1
 echo "$(date -u +%Y%m%dT%H%M%SZ) ${QLTS_ROLLBACK_TAG:?}" > /opt/qlts-ops/rollback/last-switch
 
 # Step 3: Restore DB từ pre-cutover backup
-# Pipe file vào container stdin (tránh file location mismatch)
-cat prod_${DATE}_pre_cutover.dump | \
-    docker compose -f docker-compose.yml exec -T postgres pg_restore \
-        -U ${POSTGRES_USER:-qlts} -d ${POSTGRES_DB:-qlts_production} \
-        --clean --if-exists --no-owner --no-acl
+# Dọn lược đồ rồi khôi phục trong MỘT giao dịch: lỗi hay đứt ở đâu thì CSDL vẫn nguyên như trước, chạy lại được. Đừng thay bằng
+# `pg_restore --clean`: bản mới đã thêm bảng có khoá ngoại trỏ vào một bảng cũ thì nó không gỡ được bảng cũ ấy, nên bảng ấy giữ
+# nguyên dữ liệu đang có trong khi các bảng khác về bản sao.
+( set -o pipefail
+  { echo 'SET client_min_messages = warning; BEGIN; DROP SCHEMA public CASCADE; CREATE SCHEMA public;'
+    docker compose -f docker-compose.yml exec -T postgres pg_restore -f - --no-owner --no-acl < prod_${DATE}_pre_cutover.dump \
+        && echo 'COMMIT;'
+  } | docker compose -f docker-compose.yml exec -T postgres psql -X -q -v ON_ERROR_STOP=1 \
+        -U ${POSTGRES_USER:-qlts} -d ${POSTGRES_DB:-qlts_production} > /dev/null
+) || { echo "KHÔI PHỤC ĐỎ: sửa lỗi ở trên rồi chạy lại cả bước này"; exit 1; }
 
 # Step 4: Deploy old images — MỘT quy trình duy nhất
 #
@@ -1342,9 +1351,13 @@ Trang web gián đoạn khoảng nửa phút (đo trên máy thử) và không m
 2. Migration của bản mới chỉ THÊM (bảng, cột có mặc định, quyền): không xoá, không đổi tên, không siết ràng buộc trên bảng cũ.
 3. Bản cũ đã chạy thử trên lược đồ mới và bằng `docker-compose.yml` của bản mới, cả phần đọc lẫn các luồng GHI. Chỉ THÊM chưa đủ: cột mới có mặc định thì bản cũ vẫn ghi được, không báo lỗi, mà bản ghi có thể thiếu nghĩa (ví dụ lùi qua PR #816: nộp lại hồ sơ thì khu vực ưu tiên để trống). Mọi luồng như vậy phải ngừng được trong lúc chạy bản cũ.
 
-Thiếu một điều ⇒ §8.1. Đã khôi phục CSDL theo §8.1 rồi (Step 3 ở đó phải chạy hết) thì ở đây chỉ còn dùng được `to-old`; lên lại bản mới thì phải deploy.
+Thiếu một điều ⇒ §8.1. Đã khôi phục CSDL theo §8.1 rồi thì ở đây chỉ còn dùng được `to-old`; lên lại bản mới thì phải deploy.
 
-Lượt deploy đỏ thì xem nó đỏ ở bước nào. Đỏ trước Step 6 mà vẫn đăng nhập được ⇒ không có gì để lùi, bản cũ đang chạy; mở được mỗi trang đăng nhập thì chưa phải, vì giao diện cũ vẫn chạy trong lúc backend đang dừng. Đỏ từ Step 6 trở đi thì đăng nhập được cũng vẫn phải lùi: từ Step 8, cái đang chạy đã là bản mới.
+Lượt deploy đỏ thì xem nó đỏ ở bước nào:
+
+- Trước Step 6: CSDL chưa bị đụng, và `deploy.sh` tự mở lại bản cũ nếu đã dừng nó. Không có gì để lùi, trừ khi nó in `mở lại container cũ KHÔNG đạt` hay `mở lại container cũ CHƯA XÁC ĐỊNH`, hoặc nó chết mà chưa kịp in gì: lúc ấy chạy `to-old`.
+- Step 6 hay Step 7: ứng dụng đang dừng, migration có thể đã chạy. Đọc lời `deploy.sh` in ra trước đã: nó ưu tiên đi tiếp bằng bản đã sửa. Đủ ba điều kiện trên mới chạy `to-old`, và chạy rồi thì không đi tiếp cách ấy được nữa, lên lại bằng deploy thường.
+- Từ Step 8: cái đang chạy đã là bản mới. Đăng nhập được cũng phải `to-old` trước rồi mới deploy lại.
 
 Mục này không khôi phục CSDL, không `alembic downgrade`, không dựng lại postgres hay redis (đang dừng thì chỉ bật lại). Nó vẫn có ghi CSDL: backend cũ lúc khởi động chạy `sync_notification_rules`, thêm quy tắc thông báo và kênh gửi mặc định mà danh mục của nó có còn CSDL thiếu; hàng đang có giữ nguyên.
 
@@ -1369,7 +1382,7 @@ bash scripts/rollback-keep-data.sh to-old
 | Về bản cũ: bản đang chạy trước lượt deploy ấy | `bash scripts/rollback-keep-data.sh to-old` |
 | Thôi không lùi, hoặc bản cũ không lên nổi: về lại bản mới mà lượt deploy ấy đưa lên | `bash scripts/rollback-keep-data.sh to-new` |
 
-Trước khi rời bản mới, `to-old` giữ năm ảnh của nó dưới tag `kept-<SHA bản mới>`, bản kê nằm trong thư mục cùng tên; `to-new` dùng đúng bộ ảnh ấy, không dựng lại. HEAD ở bản nào cũng được, kể cả khi một lượt deploy sau đó đã kéo nó đi rồi bị từ chối: tệp Compose và `nginx/` lấy từ git, theo hai bản của tag. Lùi xa hơn một bản thì lùi từng bản một, mỗi lần bằng tag của đúng lượt deploy ấy, và ba điều kiện trên phải đúng cho cả đoạn, kể cả phần migration mà một lượt deploy đỏ đã kịp chạy; sau một lượt đỏ như vậy thì `to-new` cũng phải xét lại ba điều ấy. Lượt deploy gõ tay với `QLTS_SKIP_ROLLBACK_ASSET=1` không để lại tag nên script không biết có nó. Nó đỏ giữa chừng thì về đúng bản mà dòng `# deployed-sha` của `last-deploy.marker` đang ghi, bằng tag gần nhất: bản ấy đứng sau `pre-` trong tên tag thì `to-new`, đứng sau `from-` thì `to-old`. Dọn tag lùi cũ thì dọn cả `kept-…` và `qlts-nginx:truoc-ghim-…`.
+Trước khi rời bản mới, `to-old` giữ năm ảnh của nó dưới tag `kept-<SHA bản mới>`, bản kê nằm trong thư mục cùng tên; `to-new` dùng đúng bộ ảnh ấy, không dựng lại. HEAD ở bản nào cũng được, kể cả khi một lượt deploy sau đó đã kéo nó đi rồi bị từ chối: tệp Compose và `nginx/` lấy từ git, theo hai bản của tag. Lùi xa hơn một bản thì lùi từng bản một, mỗi lần bằng tag của đúng lượt deploy ấy, và ba điều kiện trên phải đúng cho cả đoạn, kể cả phần migration mà một lượt deploy đỏ đã kịp chạy; sau một lượt đỏ như vậy thì `to-new` cũng phải xét lại ba điều ấy. Lượt deploy gõ tay với `QLTS_SKIP_ROLLBACK_ASSET=1` không để lại tag, script không biết có nó: đừng dùng mục này để lùi nó, báo owner. Dọn tag lùi cũ thì dọn cả `kept-…` và `qlts-nginx:truoc-ghim-…`.
 
 Đang ở trọn bản cũ mà có bản đã sửa ⇒ deploy thẳng theo đường thường. Bản đã sửa phải còn đủ tệp migration của bản mới, vì CSDL vẫn ở mốc ấy: bỏ một thay đổi thì chỉ bỏ phần mã, giữ nguyên `Backend_FastAPI/alembic/versions/`. Thiếu tệp thì lượt deploy đỏ ở Step 6, lúc ứng dụng đã dừng. Hai lệnh trên không đổi, không thêm tệp nào trong kho, nên không có gì phải trả lại trước: mỗi lượt chạy trong một cây riêng, `/opt/qlts-ops/rollback/<tag>/qlts`, kế hoạch và nhật ký của nó cũng ở đó.
 
@@ -1384,8 +1397,8 @@ Dừng dở ở đâu cũng vậy (bước đỏ, Docker treo, rớt mạng, t�
 - Bước nginx đỏ sau khi bốn dịch vụ ứng dụng đã đổi ⇒ trang web vẫn chạy, bằng nginx của bản vừa rời. Báo `candidate KHÔNG mang cấu hình của cây nguồn hiện tại` thì chạy lại vẫn đỏ: ảnh nginx của bản đích từng được dựng từ một `nginx/` có sửa tay, hoặc cần đóng băng được gạt lúc HEAD đã sang bản khác. Đừng dựng lại ảnh theo lệnh mà dòng ấy gợi ý, nó dựng từ `nginx/` của HEAD. Chạy lệnh kia để về trọn bản vừa rời, rồi báo owner.
 - Báo `máy đang ở bản … không phải bản nào của tag` ⇒ lấy nhầm tag: dùng tag bắt đầu bằng đúng những chữ mà dòng ấy in ra.
 - Báo `chỉ nhận tag của lượt gần nhất` ⇒ sau tag đang gõ còn một lượt chưa trọn; dùng đúng tag mà dòng ấy in ra. Là một lượt deploy đỏ giữa chừng thì chạy `to-old`: về trọn một bản là đã lùi xong nó. Là một lượt đổi bản bỏ dở thì `to-old` hay `to-new` đều được, trừ lượt §8.1 đã khôi phục CSDL: chỉ `to-old`. Chỉ dùng tag cũ hơn khi còn muốn lùi xa hơn nữa. Bản của lượt gần nhất không lên nổi, mà ba điều kiện đúng cho cả đoạn, thì chuyển hẳn sang tag cũ hơn bằng hai lệnh sau rồi chạy `to-old`: `export QLTS_ROLLBACK_TAG="<tag cũ hơn>"` và `echo "$(date -u +%Y%m%dT%H%M%SZ) $QLTS_ROLLBACK_TAG" > /opt/qlts-ops/rollback/last-switch`.
-- Báo `CSDL đang ở mốc …, còn thiếu migration của bản …` ⇒ CSDL cũ hơn bản đang muốn về, thường là vì đã được khôi phục từ một bản sao (§8.1). Chưa có gì bị đổi. Chạy `to-old` bằng tag bắt đầu bằng đúng những chữ mà dòng ấy in ra để về trọn bản cũ; tag ấy lại bị báo `chỉ nhận tag của lượt gần nhất` thì chuyển hẳn sang nó bằng hai lệnh ở gạch trên. Muốn bản mới thì deploy sau khi đã về trọn bản cũ.
-- Báo `không đọc được mốc lược đồ của CSDL` ⇒ thường là lệnh khôi phục của §8.1 Step 3 đứt giữa chừng: nhiều bảng còn trống dù trang web vẫn mở được. Chưa có gì bị đổi. Chạy lại cả bước ấy cho xong rồi mới chạy lại ở đây.
+- Báo `CSDL đang ở mốc …, còn thiếu migration của bản …` ⇒ CSDL cũ hơn bản đang muốn về, thường là vì đã được khôi phục từ một bản sao (§8.1). Chưa có gì bị đổi. Chỉ còn về được bản cũ: `to-old` bằng tag bắt đầu bằng đúng những chữ mà dòng ấy in ra. Tag ấy lại bị từ chối thì chạy `mv /opt/qlts-ops/rollback/last-deploy.marker{,.stale-tay}` và hai lệnh ở gạch trên, rồi chạy lại `to-old`. Muốn bản mới thì deploy sau khi đã về trọn bản cũ.
+- Báo `không đọc được mốc lược đồ của CSDL` ⇒ chưa có gì bị đổi. Chưa ai khôi phục CSDL thì ĐỪNG khôi phục, làm vậy là mất mọi thứ nhập sau bản sao: thường chỉ là postgres chưa kịp trả lời, chạy lại đúng lệnh ấy là được; vẫn vậy thì báo owner. Đang khôi phục bằng một lệnh khác mà nó đứt hay báo lỗi thì nhiều bảng có thể còn trống dù trang web vẫn mở được: làm lại bằng lệnh của §8.1 Step 3 rồi mới chạy lại ở đây.
 - Báo `backend còn lệnh chạy một lần` ⇒ dòng ấy in tên, lệnh và tuổi của nó. Lệnh `alembic …` là migration của một lượt deploy đứt giữa chừng: lượt ấy chết rồi mà nó vẫn chạy tiếp. Lệnh `…/docker-entrypoint.sh …`, ví dụ một cửa sổ `bash` ai đó mở, cũng chạy migration trước, xong thì nhật ký có dòng `Startup complete`. Đang chạy migration thì chờ nó xong rồi chạy lại, đừng giết nó; xem nó bằng `docker logs -f <tên>`. Nhật ký đứng yên lâu chưa phải là hỏng, migration dài cũng im; không chắc thì báo owner. Lệnh không chạy migration thì hỏi người mở nó rồi `docker stop <tên>`.
 - Báo `không giữ được ảnh … của bản mới` ⇒ ảnh mà marker ghi không còn trên máy (có người dựng lại hay dọn ảnh). Chưa có gì bị đổi. Vẫn phải lùi thì `mv /opt/qlts-ops/rollback/last-deploy.marker{,.stale-tay}` rồi chạy lại `to-old`: từ đó không còn `to-new`, muốn lên lại thì deploy.
 - Báo một dịch vụ `không chạy liền được 30 giây` ⇒ nó chết rồi được dựng lên, lặp mãi; trang web có thể vẫn vào được nhưng việc nền thì đứng. Xem `docker logs` của nó, không sửa được ngay thì chạy lệnh kia.
