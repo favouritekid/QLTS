@@ -6984,7 +6984,7 @@ def _lenh_de_dau_cua_8_1() -> str:
 
 
 _DUMP, _SQL = "prod_20260101_pre_cutover.dump", "backups/pre_deploy_20260101_220000.sql"
-_SQL_DU = "ban sao\n-- PostgreSQL database dump complete\n--\n\\unrestrict x\n"
+_SQL_DU = "ban sao\n--\n-- PostgreSQL database dump complete\n--\n\n\\unrestrict x\n\n"  # đúng khuôn mấy dòng cuối của pg_dump
 
 
 @_can_bash_va_git
@@ -7009,8 +7009,8 @@ def test_doi_ban_buoc_khoi_phuc_csdl_cua_8_1_chi_commit_khi_doc_het_ban_sao(tmp_
         _ghi_tep(tmp_path / ban_sao, than)
     _ghi_tep(tmp_path / "bin" / "docker", """#!/usr/bin/env bash
 case "$*" in
-    "compose -f docker-compose.yml exec -T postgres pg_restore -f - --no-owner --no-acl") cat; [ "$HONG" != pg_restore ] ;;
-    "compose -f docker-compose.yml exec -T postgres psql -X -q -v ON_ERROR_STOP=1 -U qlts -d qlts_production") cat > nhan; [ "$HONG" != psql ] ;;
+    "compose -f docker-compose.yml --env-file .env.production exec -T postgres pg_restore -f - --no-owner --no-acl") cat; [ "$HONG" != pg_restore ] ;;
+    "compose -f docker-compose.yml --env-file .env.production exec -T postgres psql -X -q -v ON_ERROR_STOP=1 -U qlts -d qlts_production") cat > nhan; [ "$HONG" != psql ] ;;
     *) echo "docker giả không biết lệnh này: $*" >&2; exit 64 ;;
 esac
 """)
@@ -7022,7 +7022,8 @@ esac
     mo, _, con = _doc(nhan).partition("\n")
     assert mo.endswith("SET lock_timeout = 60000; BEGIN; DROP SCHEMA public CASCADE; CREATE SCHEMA public;"), f"lệnh mở đầu: {mo}"
     assert con == csdl_nhan, f"CSDL nhận: {con!r}"
-    assert (kq.returncode == 0) == (tmp_path / "di-tiep").exists() == (csdl_nhan.endswith("COMMIT;\n") and not hong), _ra(kq)
+    xong = csdl_nhan.endswith("COMMIT;\n") and not hong
+    assert (kq.returncode == 0) == (tmp_path / "di-tiep").exists() == ("KHÔI PHỤC XONG" in kq.stdout) == xong, _ra(kq)
 
 
 def test_dien_tap_khoi_phuc_o_5_5_dung_nguyen_lenh_cua_8_1():

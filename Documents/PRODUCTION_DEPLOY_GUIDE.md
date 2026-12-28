@@ -636,7 +636,7 @@ Thứ tự BẮT BUỘC (chạy đúng khối lệnh của RUNBOOK §8.1, không
    còn đang chạy ở trạng thái đóng băng, TRƯỚC `apply`. ⚠️ (13-10-2026, F28) Phát lại một bản sao XOÁ mọi ghi đã commit SAU lúc chụp
    nó — kể cả request đã nhận 2xx và phiên `psql`/cron ngoài ứng dụng. Đối soát TỪNG KHOÁ trước
    (bộ đếm T0/T1/T2, bảng có cột thời gian > mốc chụp, phiên đã nối), trích phần sẽ mất ra trước;
-   so vân tay lược đồ trước khi bật mã cũ. `scripts/deploy.sh` KHÔNG còn tự phát lại khi
+   khối lệnh in `KHÔI PHỤC XONG` rồi mới bật mã cũ. `scripts/deploy.sh` KHÔNG còn tự phát lại khi
    migration đỏ — nó in đúng các bước này (mục "PHỤC HỒI CÓ ĐỐI SOÁT").
 3. **Áp ảnh cũ — SAU CSDL, CẢ BỐN dịch vụ ứng dụng** (§8.1 Step 4): `scripts/rollback-up.sh apply`
    (script tự mang hai `-f`, kiểm lại SHA / tag / G4 và đo ảnh container sau `up`). ⚠️ Lệnh ấy TẠO

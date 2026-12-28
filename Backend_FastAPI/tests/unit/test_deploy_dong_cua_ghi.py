@@ -253,6 +253,7 @@ def test_v3_migration_do_huong_dan_doi_soat_noi_moc_va_duong_tien(tmp_path: Path
     assert "Ưu tiên ĐI TIẾP" in ra
     assert "ĐỐI SOÁT TRƯỚC" in ra and "TỪNG khoá" in ra
     assert "phát lại bằng ĐÚNG khối lệnh ở RUNBOOK §8.1 Step 3" in ra
+    assert "khối ấy in KHÔI PHỤC XONG là CSDL đã đúng như bản sao: làm bước 4" in ra, "đòi so lại vân tay thì không bao giờ được mở lại mã cũ"
     assert "Database restored" not in ra, "còn lời khẳng định đã khôi phục"
 
 
