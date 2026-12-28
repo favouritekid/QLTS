@@ -5835,6 +5835,10 @@ _DUONG_MAY_CHU = {"/opt/qlts-ops/rollback": "ops", "/run/lock/qlts-deploy.lock":
 _ANH_8_5 = {"sha256:" + hashlib.sha256(f"{ban}-{s}".encode()).hexdigest(): f"{ban}-{s}"
             for ban in ("cu", "moi", "dung-lai") for s in _NAM_DICH_VU}
 _MA_ANH_8_5 = {ten: ma for ma, ten in _ANH_8_5.items()}
+# Tên tag đúng khuôn deploy.sh đặt: script đọc giờ trong tên để biết lượt nào sau. Lượt sau có mã commit đứng TRƯỚC theo thứ tự chữ.
+_TAG_LUI = "pre-bbbbbbbb-from-aaaaaaaa-20260101T210000Z"
+_TAG_LUOT_SAU = "pre-0ccccccc-from-bbbbbbbb-20260102T210000Z"
+_TAG_SAU_CUNG = "pre-0ccccccc-from-bbbbbbbb-20990102T210000Z"  # sau cả lượt đổi bản nào ca kiểm vừa chạy
 # Lời báo đạt mà script con THẬT in ra giữa chừng, khi cả lượt đổi bản còn chưa xong. Bản giả in đúng như thế.
 _LOI_DAT_GIUA_CHUNG = {
     "rollback-preflight.sh": "ĐẠT — tài sản rollback sẵn sàng.",
@@ -5865,9 +5869,10 @@ hong() {
 cot() { awk -F'\t' -v s="$1" -v n="$2" '$1 == s {print $n}' "$3"; }
 anh() { awk -v t="$1" '$2 == t {print $1}' "$MAY/ten-anh"; }
 cac_dich_vu() { awk -F'\t' '/^#/ || !NF {next} {print $1}' "$QLTS_ROLLBACK_MANIFEST"; }
-# Compose đọc tệp của nó ở thư mục đang đứng và lấy tên thư mục ấy làm tên cụm. Tệp phải là của bản mới dù đang về bản nào.
+# Compose đọc tệp của nó ở thư mục đang đứng và lấy tên thư mục ấy làm tên cụm. Tệp phải là của bản mới (`ban-moi`, nằm cạnh bản kê
+# của tag) dù đang về bản nào.
 dung_cum() {
-    [ "$(cat docker-compose.yml)" = moi ] && [ "${PWD##*/}" = repo ] || { echo "giả: sai tệp Compose hoặc sai cụm, ở $PWD" >&2; exit 1; }
+    [ "$(cat docker-compose.yml)" = "$(cat ../ban-moi 2>/dev/null)" ] && [ "${PWD##*/}" = repo ] || { echo "giả: sai tệp Compose hoặc sai cụm, ở $PWD" >&2; exit 1; }
 }
 # Ảnh không còn tag nào trỏ tới và không container nào dùng thì Docker gỡ ngay, không đợi ai dọn.
 go_anh_het_ten() {
@@ -6017,14 +6022,31 @@ case "$*" in
         for s in "${@:12}"; do ! grep -qx "$s" "$MAY/do-dang" || echo "tam-$s"; done ;;
     "$D ps -aq postgres") hong docker; [ -e "$GOC/hong/sai-cum" ] || echo cid-postgres ;;
     "$D up -d --no-recreate --no-build --wait postgres redis") hong csdl; echo running > "$MAY/csdl" ;;
-    "$D ps -aq "*) grep -q '^khong-co' "$MAY/$cuoi" || echo "cid-$cuoi" ;;
+    # Như Compose thật: `ps -a` kể cả container của lệnh chạy một lần.
+    "$D ps -aq "*) grep -q '^khong-co' "$MAY/$cuoi" || echo "cid-$cuoi"; [ "$cuoi" != backend ] || [ ! -s "$MAY/mot-lan" ] || echo mot-lan ;;
+    "ps -q --filter "* | "ps -aq --filter "*)
+        s="${cuoi##*=}"
+        case "$*" in *oneoff=True*) hong hoi-mot-lan ;; *) hong hoi-container ;; esac
+        if [[ "$*" != *oneoff=True* ]]; then
+            grep -qE '^(running|restarting) ' "$MAY/$s" && echo "cid-$s"
+            [ "$2" = -q ] || { grep -q '^exited ' "$MAY/$s" && echo "cid-$s"; grep -qx "$s" "$MAY/do-dang" && echo "tam-$s"; }
+        fi
+        if [[ "$*" != *oneoff=False* ]] && [ "$s" = backend ] && [ -s "$MAY/mot-lan" ]; then
+            [ "$2" = -q ] && ! grep -q running "$MAY/mot-lan" || echo mot-lan
+        fi
+        [ ! -s "$MAY/cum-khac" ] || [[ "$*" == *"compose.project=repo "* ]] || echo "khac-$s"
+        exit 0 ;;
+    'inspect -f {{index .Config.Labels "com.docker.compose.project"}} cid-postgres') hong ten-cum; echo repo ;;
     "$D rm -f "*)
         for s in "${@:10}"; do
             sed -i "/^$s\$/d" "$MAY/do-dang"
             grep -qE '^(running|restarting) ' "$MAY/$s" || echo khong-co > "$MAY/$s"
         done ;;
     "rm tam-"*) hong bo-tao-do; for s in "${@:2}"; do sed -i "/^${s#tam-}\$/d" "$MAY/do-dang"; done ;;
-    "inspect -f {{.State.Status}} {{.Image}} cid-"*) cat "$MAY/${cuoi#cid-}" ;;
+    "inspect -f {{.State.Status}} {{.Image}} "*)
+        for c in "${@:4}"; do
+            case "$c" in cid-*) cat "$MAY/${c#cid-}" ;; tam-*) echo "created sha256:moi-tao" ;; mot-lan) echo "$(cat "$MAY/$c") sha256:mot-lan" ;; *) echo "running sha256:khac" ;; esac
+        done ;;
     # Lúc khởi động là lúc tệp trạng thái của nó đổi lần cuối. `chet-lap-…`: hỏi lúc nào cũng vừa được dựng lên.
     "inspect -f {{.State.Status}} {{.State.StartedAt}} cid-"*)
         s="${cuoi#cid-}"; read -r tinh_trang _ < "$MAY/$s"
@@ -6062,7 +6084,7 @@ class _MayGia:
 
     def __init__(self, goc: Path, khoa_that: bool = False, chung_nginx: bool = False, **han: int):
         self.goc, self.repo, self.goi = goc, goc / "repo", []
-        self.cay_rieng = goc / "ops" / "pre-cu" / "repo"  # script chạy ở đây: cạnh bản kê của tag, trùng tên thư mục của kho
+        self.cay_rieng = goc / "ops" / _TAG_LUI / "repo"  # script chạy ở đây: cạnh bản kê của tag, trùng tên thư mục của kho
         self.sha: dict[str, str] = {}
         cay_moi = {"Dockerfile": "FROM nen-moi\n", "nginx.conf": "moi", "templates/chi-ban-moi.template": "moi"}
         cay = {"cu": cay_moi if chung_nginx else {"Dockerfile": "FROM nen-cu\n", "nginx.conf": "cu"}, "moi": cay_moi}
@@ -6081,12 +6103,14 @@ class _MayGia:
         self.env = self.repo / ".env.production"
         _ghi_tep(self.env, "RUN_MIGRATIONS_ON_STARTUP=true\nDOMAIN=nginx-test.local\n")
         _ghi_tep(goc / "may" / "tag", "")
-        self.ban_ke = self.tag_lui("pre-cu")
+        self.ban_ke = self.tag_lui(_TAG_LUI)
         _ghi_tep(goc / "may" / "ten-anh", "".join(f"{ma} {ten}\n" for ma, ten in _ANH_8_5.items()))
         self.dat_kho_anh("cu", "moi")
         _ghi_tep(goc / "may" / "anh-nen", "nen-moi\n")
         _ghi_tep(goc / "may" / "nginx-biet-dia-chi", "")
         _ghi_tep(goc / "may" / "do-dang", "")
+        _ghi_tep(goc / "may" / "mot-lan", "")  # container của một lệnh `compose run` backend: rỗng là không có
+        _ghi_tep(goc / "may" / "cum-khac", "")  # một cụm Compose khác trên cùng máy, trùng tên dịch vụ: rỗng là không có
         _ghi_tep(goc / "may" / "csdl", "running\n")
         self.dat_container("moi", *_NAM_DICH_VU)
         self.dat_co("true")
@@ -6120,13 +6144,14 @@ class _MayGia:
             assert so == 1, f"script có {so} dòng đặt {ten}"
         _ghi_tep(self.repo / "scripts" / "rollback-keep-data.sh", script)
 
-    def tag_lui(self, ten: str) -> Path:
-        """Tài sản mà deploy.sh Step 3b để lại khi đưa bản mới lên thay bản cũ: năm tag và bản kê."""
+    def tag_lui(self, ten: str, cu: str = "cu", moi: str = "moi") -> Path:
+        """Tài sản mà deploy.sh Step 3b để lại khi đưa bản `moi` lên thay bản `cu`: năm tag và bản kê."""
         for s in _NAM_DICH_VU:
-            self.gan_tag(f"qlts-{s}:{ten}", "cu", s)
+            self.gan_tag(f"qlts-{s}:{ten}", cu, s)
         ban_ke = self.goc / "ops" / ten / f"rollback_manifest_{ten}.txt"
-        _ghi_tep(ban_ke, f"# git-rev\t{self.sha['cu']}\n# target-rev\t{self.sha['moi']}\n" + "".join(
-            f"{s}\tcid-cu\t{self.ma_anh('cu', s)}\tqlts-{s}:{ten}\tPENDING_DIGEST\n" for s in _NAM_DICH_VU))
+        _ghi_tep(ban_ke, f"# git-rev\t{self.sha[cu]}\n# target-rev\t{self.sha[moi]}\n" + "".join(
+            f"{s}\tcid-cu\t{self.ma_anh(cu, s)}\tqlts-{s}:{ten}\tPENDING_DIGEST\n" for s in _NAM_DICH_VU))
+        _ghi_tep(ban_ke.parent / "ban-moi", moi)
         return ban_ke
 
     def gan_tag(self, tag: str, ban: str, dich_vu: str) -> None:
@@ -6188,7 +6213,7 @@ class _MayGia:
         nhat_ky.write_text("", encoding="utf-8")
         kq = subprocess.run(
             [_BASH, (self.goc / "chay.sh").as_posix(), *lenh], cwd=str(self.goc), capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=120, env={**os.environ, "QLTS_ROLLBACK_TAG": "pre-cu", **cua_so})
+            encoding="utf-8", errors="replace", timeout=120, env={**os.environ, "QLTS_ROLLBACK_TAG": _TAG_LUI, **cua_so})
         self.goi = nhat_ky.read_text(encoding="utf-8").splitlines()
         sau = self.kho()
         khac = sorted(t for t in {*kho, *sau} if kho.get(t) != sau.get(t))
@@ -6207,7 +6232,7 @@ class _MayGia:
             [_BASH, "-c", 'bash chay.sh "$0" 2>&1 | tee nhat-ky' if qua_tee else 'exec bash chay.sh "$0"', lenh],
             cwd=str(self.goc), stdin=cua_so, stdout=cua_so, stderr=cua_so,
             start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
-            env={**os.environ, "QLTS_ROLLBACK_TAG": "pre-cu"})
+            env={**os.environ, "QLTS_ROLLBACK_TAG": _TAG_LUI})
         os.close(cua_so)
         return tien_trinh, ban_phim
 
@@ -6243,9 +6268,9 @@ def _ra(kq: subprocess.CompletedProcess) -> str:
     return f"rc={kq.returncode}\n{kq.stdout}\n{kq.stderr}"
 
 
-def _phai_dat(may: _MayGia, lenh: str, **cua_so: str) -> subprocess.CompletedProcess:
-    """Chạy `to-old` / `to-new`: thoát 0, báo HOÀN TẤT, và máy ở TRỌN bản ấy."""
-    ban = _BAN_CUA_LENH[lenh]
+def _phai_dat(may: _MayGia, lenh: str, ban: str = "", **cua_so: str) -> subprocess.CompletedProcess:
+    """Chạy `to-old` / `to-new`: thoát 0, báo HOÀN TẤT, và máy ở TRỌN bản ấy. `ban`: bản phải tới khi dùng tag khác."""
+    ban = ban or _BAN_CUA_LENH[lenh]
     kq = may.chay(lenh, **cua_so)
     assert kq.returncode == 0 and kq.stdout.endswith(f"HOÀN TẤT: trang web đang chạy trọn bản {may.sha[ban]}\n"), _ra(kq)
     assert may.trang_thai() == may.tron_ban(ban), _ra(kq)
@@ -6600,7 +6625,7 @@ def test_doi_ban_chinh_cua_so_lenh_dang_giu_khoa_thi_noi_cach_nha(tmp_path):
     may = _MayGia(tmp_path, khoa_that=True)
     kq = subprocess.run(
         [_BASH, "-c", 'exec 9>> khoa && flock -n 9; bash chay.sh to-old; echo "lan-1=$?"; exec 9>&-; bash chay.sh to-old; echo "lan-2=$?"'],
-        cwd=str(tmp_path), capture_output=True, text=True, timeout=120, env={**os.environ, "QLTS_ROLLBACK_TAG": "pre-cu"})
+        cwd=str(tmp_path), capture_output=True, text=True, timeout=120, env={**os.environ, "QLTS_ROLLBACK_TAG": _TAG_LUI})
     assert re.findall(r"^lan-\d=\d+$", kq.stdout, re.M) == ["lan-1=1", "lan-2=0"], _ra(kq)
     assert "chính cửa sổ lệnh này đang giữ khoá" in kq.stderr and "`exec 9>&-`" in kq.stderr and "Chờ nó xong" not in kq.stderr, _ra(kq)
 
@@ -6731,12 +6756,27 @@ def test_doi_ban_khong_giu_duoc_ban_moi_thi_bao_truoc_va_khong_xui_chay_to_new(t
 
 
 @_can_bash_va_git
-@pytest.mark.parametrize("lenh", ["to-old", "to-new"])
-def test_doi_ban_csdl_dang_dung_thi_bat_lai_dung_container_ay(tmp_path, lenh):
+@pytest.mark.parametrize("truoc, lenh", [([], "to-old"), (["to-old"], "to-new"), ([], "to-new")], ids=["to-old", "to-new", "da-o-tron-ban"])
+def test_doi_ban_csdl_dang_dung_thi_bat_lai_dung_container_ay(tmp_path, truoc, lenh):
+    """`/health` không hỏi CSDL, nên năm dịch vụ ở trọn bản và trang web vào được chưa nói lên là CSDL đang chạy."""
     may = _MayGia(tmp_path)
-    if lenh == "to-new":
-        _phai_dat(may, "to-old")
+    for lenh_truoc in truoc:
+        _phai_dat(may, lenh_truoc)
     _ghi_tep(tmp_path / "may" / "csdl", "exited\n")
+    _phai_dat(may, lenh)
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("lenh", ["to-old", "to-new"])
+def test_doi_ban_migration_cua_luot_deploy_dut_con_chay_thi_cho_no_xong(tmp_path, lenh):
+    """deploy.sh thoát rồi mà container alembic chạy tiếp: khoá đã nhả, ba dịch vụ còn dừng, lược đồ đang đổi dở."""
+    may = _MayGia(tmp_path)
+    _phai_dat(may, "to-old")
+    may.dat_container("cu", "backend", "celery-beat", "celery-worker", trang_thai="exited")
+    _ghi_tep(tmp_path / "may" / "mot-lan", "running\n")
+    kq = _phai_dung_khi_chua_doi_gi(may, "còn một lệnh chạy một lần của backend", lenh)
+    assert "đừng giết nó: docker logs -f mot-lan\n" in kq.stderr, _ra(kq)
+    _ghi_tep(tmp_path / "may" / "mot-lan", "exited\n")
     _phai_dat(may, lenh)
 
 
@@ -6793,17 +6833,95 @@ def test_doi_ban_may_dang_o_ban_khac_hai_ban_cua_tag_thi_dung(tmp_path, lenh):
     assert f"pre-{may.sha['sau'][:8]}-from-" in kq.stderr, _ra(kq)
 
 
+_BA_DICH_VU_GHI = ("backend", "celery-beat", "celery-worker")  # deploy.sh dừng ba dịch vụ này trước bước migration
+# Dấu vết mà một lượt deploy đỏ để lại trên máy đang ở bản `ban`. Marker chỉ được ghi lại khi lượt ấy đạt.
+_VET_BO_DO = {
+    "do-o-migration": lambda m, ban: m.dat_container(ban, *_BA_DICH_VU_GHI, trang_thai="exited"),
+    "chi-mot-dich-vu-bi-dung": lambda m, ban: m.dat_container(ban, "celery-worker", trang_thai="exited"),
+    "container-moi-tao-chua-chay": lambda m, ban: _ghi_tep(m.goc / "may" / "do-dang", "frontend\n"),
+    "mat-container": lambda m, ban: _ghi_tep(m.goc / "may" / "frontend", "khong-co\n"),
+    "da-thay-backend": lambda m, ban: m.dat_container("dung-lai", "backend"),
+    "da-thay-ca-nam": lambda m, ban: m.dat_container("dung-lai", *_NAM_DICH_VU),
+    "marker-da-mat": lambda m, ban: m.marker.unlink(),
+    "marker-hong-khuon": lambda m, ban: _ghi_tep(m.marker, _doc(m.marker).replace("# marker-version\t2\n", "")),
+}
+
+
 @_can_bash_va_git
-@pytest.mark.parametrize("dich_vu", [("backend",), ("celery-beat",), _NAM_DICH_VU], ids=["thay-backend", "thay-celery-beat", "thay-ca-nam"])
-def test_doi_ban_luot_deploy_sau_do_muon_thi_tag_truoc_khong_lui_hai_ban_mot_luc(tmp_path, dich_vu):
-    """Lượt deploy sau thay container xong mới đỏ nên marker còn ghi bản mới của tag này. `to-new` thì được: nó về đúng bản ấy. Có
-    người dựng lại ảnh ứng dụng bằng tay thì cũng gỡ bằng cách đó."""
+@pytest.mark.parametrize("vet, lenh", [*((vet, "to-old") for vet in _VET_BO_DO), ("do-o-migration", "to-new")])
+def test_doi_ban_luot_deploy_sau_bo_do_thi_chi_nhan_tag_cua_chinh_luot_ay(tmp_path, vet, lenh):
+    """Dùng tag trước nó thì `to-old` lùi hai bản một lúc, còn `to-new` đưa lên một bản chưa chạy thử trên lược đồ mà lượt ấy đã đổi."""
+    may = _MayGia(tmp_path)
+    dang_chay = "moi"
+    if lenh == "to-new":
+        _phai_dat(may, "to-old")
+        dang_chay = "cu"
+    may.dat_kho_anh("cu", "moi", "dung-lai")
+    may.head_sang_ban_sau()
+    may.tag_lui(_TAG_SAU_CUNG, dang_chay, "sau")
+    os.utime(may.ban_ke)  # giờ sửa tệp không nói lên lượt nào sau: mỗi lượt đổi bản lại ghi vào thư mục của tag
+    _VET_BO_DO[vet](may, dang_chay)
+    _phai_dung_khi_chua_doi_gi(may, f"chỉ nhận tag của lượt gần nhất: {_TAG_SAU_CUNG}. ", lenh)
+    _phai_dat(may, "to-old", dang_chay, QLTS_ROLLBACK_TAG=_TAG_SAU_CUNG)
+    _phai_dat(may, lenh)
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("canh", [
+    pytest.param(lambda m: None, id="dang-chay-tron"),
+    pytest.param(lambda m: m.dat_container("moi", "backend", trang_thai="restarting"), id="backend-chet-lap"),
+    pytest.param(lambda m: [m.dat_kho_anh("cu", "moi", "dung-lai"), m.dat_container("dung-lai", "nginx")], id="nginx-dung-lai-vi-gat-can"),
+    pytest.param(lambda m: _ghi_tep(m.goc / "may" / "mot-lan", "exited\n"), id="con-container-cua-lenh-mot-lan-da-xong"),
+    pytest.param(lambda m: _ghi_tep(m.goc / "may" / "cum-khac", "co\n"), id="may-con-cum-khac"),
+])
+def test_doi_ban_luot_deploy_sau_chua_dung_gi_toi_may_thi_tag_truoc_van_dung_duoc(tmp_path, canh):
+    """Bản đang chạy hỏng, lượt deploy bản vá lại bị từ chối lúc dựng ảnh: vẫn phải lùi được ngay bằng tag của bản đang chạy."""
     may = _MayGia(tmp_path)
     may.head_sang_ban_sau()
-    may.dat_kho_anh("cu", "moi", "dung-lai")
-    may.dat_container("dung-lai", *dich_vu)
-    _phai_dung_khi_chua_doi_gi(may, "ảnh không thuộc bản nào của tag pre-cu", "to-old")
-    _phai_dat(may, "to-new")
+    may.tag_lui(_TAG_SAU_CUNG, "moi", "sau")
+    canh(may)
+    _phai_dat(may, "to-old")
+
+
+@_can_bash_va_git
+def test_doi_ban_deploy_lai_dung_ban_dang_chay_ma_bo_do_thi_tag_truoc_van_dung_duoc(tmp_path):
+    """Tag của lượt deploy lại không lùi được. Tính nó là lượt gần nhất thì không còn tag nào dùng được."""
+    may = _MayGia(tmp_path)
+    may.tag_lui("pre-bbbbbbbb-from-bbbbbbbb-20990102T210000Z", "moi", "moi")
+    may.dat_container("moi", *_BA_DICH_VU_GHI, trang_thai="exited")
+    _phai_dat(may, "to-old")
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("cach", ["chet", "do"])
+def test_doi_ban_lui_tung_ban_mot_ma_dut_o_chang_hai_thi_van_nhan_tag_dang_lam_do(tmp_path, cach):
+    """Chặng hai dùng tag cũ hơn tag của chặng một. Đứt giữa chặng hai thì lượt gần nhất là chính nó, không phải lượt deploy sau cùng."""
+    may = _MayGia(tmp_path)
+    may.head_sang_ban_sau()
+    may.tag_lui(_TAG_LUOT_SAU, "moi", "sau")
+    may.hong("thay-backend", cach)
+    kq = may.chay("to-old")
+    assert kq.returncode != 0, _ra(kq)
+    may.het_hong()
+    _phai_dung_khi_chua_doi_gi(may, f"chỉ nhận tag của lượt gần nhất: {_TAG_LUI}. ", "to-old", QLTS_ROLLBACK_TAG=_TAG_LUOT_SAU)
+    _phai_dat(may, "to-old")
+
+
+@_can_bash_va_git
+def test_doi_ban_ban_cua_luot_gan_nhat_khong_len_noi_thi_lenh_trong_so_mo_duong_cho_tag_truoc(tmp_path):
+    lenh = re.search(r"`(echo [^`]+ > /opt/qlts-ops/rollback/last-switch)`", _muc_8_5())
+    assert lenh, "sổ không còn lệnh nhận tag đang gõ làm lượt gần nhất"
+    may = _MayGia(tmp_path)
+    may.head_sang_ban_sau()
+    may.tag_lui(_TAG_LUOT_SAU, "moi", "sau")
+    may.dat_container("moi", *_BA_DICH_VU_GHI, trang_thai="exited")
+    may.hong("thay-backend", "do")
+    kq = may.chay("to-old", QLTS_ROLLBACK_TAG=_TAG_LUOT_SAU)
+    assert kq.returncode != 0 and "CHƯA XONG" in kq.stderr, _ra(kq)
+    may.het_hong()
+    _phai_dung_khi_chua_doi_gi(may, f"chỉ nhận tag của lượt gần nhất: {_TAG_LUOT_SAU}. ", "to-old")
+    subprocess.run([_BASH, "-c", lenh[1].replace("/opt/qlts-ops/rollback", (tmp_path / "ops").as_posix())], check=True, timeout=30,
+                   env={**os.environ, "QLTS_ROLLBACK_TAG": _TAG_LUI})
     _phai_dat(may, "to-old")
 
 
@@ -6843,9 +6961,9 @@ def test_doi_ban_lan_lui_sau_giu_anh_dang_chay_chu_khong_phai_anh_lan_truoc(tmp_
 def test_doi_ban_hai_tag_cua_cung_mot_ban_thi_dung_tag_nao_cung_ve_duoc(tmp_path):
     """Lượt deploy đầu đỏ, lượt sau đạt: hai tag cùng ghi một bản cũ, một bản mới."""
     may = _MayGia(tmp_path)
-    may.tag_lui("pre-cu-lan-2")
+    may.tag_lui(_TAG_LUOT_SAU)
     _phai_dat(may, "to-old")
-    _phai_dat(may, "to-new", QLTS_ROLLBACK_TAG="pre-cu-lan-2")
+    _phai_dat(may, "to-new", QLTS_ROLLBACK_TAG=_TAG_LUOT_SAU)
 
 
 @_can_bash_va_git
@@ -6939,6 +7057,12 @@ def test_doi_ban_dich_vu_vua_len_thi_doi_no_chay_lien_du_lau_moi_bao_xong(tmp_pa
     pytest.param(lambda m: m.hong("csdl", "do"), "giả: csdl đỏ", ["to-old"], {}, id="csdl-khong-len"),
     pytest.param(lambda m: m.hong("hoi-tao-do", "do"), "không hỏi được Docker có container nào tạo dở", ["to-old"], {},
                  id="khong-hoi-duoc-container-tao-do"),
+    pytest.param(lambda m: m.hong("ten-cum", "do"), "không đọc được tên cụm Compose", ["to-old"], {}, id="khong-doc-duoc-ten-cum"),
+    pytest.param(lambda m: m.hong("hoi-mot-lan", "do"), "không hỏi được Docker có migration nào còn chạy", ["to-old"], {},
+                 id="khong-hoi-duoc-migration"),
+    pytest.param(lambda m: [m.tag_lui(_TAG_SAU_CUNG), m.hong("hoi-container", "do")], "không hỏi được Docker về container của", ["to-old"], {},
+                 id="khong-hoi-duoc-may-con-nguyen"),
+    pytest.param(lambda m: (m.goc / "ops" / "last-switch").mkdir(), "không ghi được", ["to-old"], {}, id="khong-ghi-duoc-luot-doi-ban"),
     pytest.param(None, "cách dùng", ["before-deploy"], {}, id="lenh-da-bo"),
 ])
 def test_doi_ban_dung_truoc_khi_doi_gi(tmp_path, dung_canh, vi, lenh, cua_so):
@@ -6962,7 +7086,7 @@ def test_doi_ban_khoa_vua_ban_ma_nay_khong_con_ai_giu(tmp_path):
 def test_doi_ban_ke_hoach_do_cua_luot_truoc_thi_lap_lai(tmp_path, tep):
     """`plan` không ghi đè, `apply` luôn từ chối kế hoạch hỏng: để nguyên thì chạy lại bao nhiêu lần cũng đỏ."""
     may = _MayGia(tmp_path)
-    for lenh, tag in (("to-old", "pre-cu"), ("to-new", f"kept-{may.sha['moi']}")):
+    for lenh, tag in (("to-old", _TAG_LUI), ("to-new", f"kept-{may.sha['moi']}")):
         for duoi in tep:
             _ghi_tep(may.cay_rieng / f"rollback_plan_{tag}.txt{duoi}", "do\n")
         _phai_dat(may, lenh)

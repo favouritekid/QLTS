@@ -38,6 +38,7 @@ STEADY=30       # giây một dịch vụ phải chạy liền thì mới tính 
 OPS=/opt/qlts-ops/rollback
 LOCK=/run/lock/qlts-deploy.lock
 MARKER="$OPS/last-deploy.marker"
+LAST_SWITCH="$OPS/last-switch" # lượt đổi bản gần nhất: giờ và tag của nó
 COMPOSE=(docker compose -f docker-compose.yml --env-file .env.production --profile production)
 
 CHANGED=0
@@ -203,6 +204,14 @@ DOMAIN=$(set +eu; . ./.env.production; printf %s "${DOMAIN:-}")
 # không lượt đổi bản nào đụng tới nó; nginx thì có thể đang không còn container nào.
 POSTGRES=$("${COMPOSE[@]}" ps -aq postgres) || stop "Docker báo lỗi, hoặc không trả lời trong $DOCKER_LIMIT giây. Xem \`systemctl status docker\`"
 [ -n "$POSTGRES" ] || stop "không thấy container postgres nào trong cụm Compose ${PWD##*/}. Cụm thật đang được chọn bằng COMPOSE_PROJECT_NAME, DOCKER_HOST hay DOCKER_CONTEXT?"
+PROJECT=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "${POSTGRES%%$'\n'*}") || stop "không đọc được tên cụm Compose"
+
+# containers <-q|-aq> <True|False> <dịch vụ>: container của dịch vụ ấy trong cụm này, True là do `compose run` tạo, False là do `up`.
+# `compose ps -a` thì trộn cả hai loại.
+containers() {
+    docker ps "$1" --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.oneoff=$2" \
+        --filter "label=com.docker.compose.service=$3"
+}
 
 # marker_sha <tệp>: bản mà marker ghi, rỗng khi marker hỏng khuôn. Cùng luật với Step 3b của deploy.sh: dễ hơn thì `to-old` báo
 # HOÀN TẤT rồi lượt deploy bản đã sửa lại dừng.
@@ -287,16 +296,36 @@ remove_created() {
     docker rm $stuck || stop "không bỏ được container tạo dở, xem lỗi Docker ở trên"
 }
 
-# Mọi dịch vụ ứng dụng đang chạy đều là ảnh của bản mới hoặc bản cũ chưa. Marker chưa nói hết: một lượt deploy SAU thay container
-# xong rồi mới đỏ thì marker vẫn ghi bản trước nó.
-only_known_images() {
-    local service cid image
+# Bốn dịch vụ ứng dụng còn nguyên như marker ghi không: mỗi dịch vụ đúng một container, đúng ảnh, chưa ai dừng. Đang hỏng mà cứ tự
+# khởi động lại thì vẫn là nguyên. Không còn nguyên tức là một lượt deploy hay một lượt đổi bản đã bỏ dở ở đây.
+intact() {
+    local service cids
     for service in $APP_SERVICES; do
-        cid=$("${COMPOSE[@]}" ps -q "$service") && [ -n "$cid" ] || continue
-        image=$(docker inspect -f '{{.Image}}' "$cid") || return 1
-        [ "$image" = "$(field "$service" 2 "$MARKER")" ] || [ "$image" = "$(field "$service" 3 "$OLD_MANIFEST")" ] || return 1
+        cids=$(containers -aq False "$service") || stop "không hỏi được Docker về container của $service"
+        [ -n "$cids" ] || return 1
+        # shellcheck disable=SC2086
+        case "$(docker inspect -f '{{.State.Status}} {{.Image}}' $cids)" in
+            "running $(field "$service" 2 "$MARKER")" | "restarting $(field "$service" 2 "$MARKER")") ;;
+            *) return 1 ;;
+        esac
     done
 }
+
+# Tag của lượt gần nhất, deploy hay đổi bản. Giờ của một lượt deploy nằm trong tên tag, giờ của lượt đổi bản do `switch_to` ghi. Bỏ qua
+# lượt deploy lại đúng bản đang chạy: nó không đổi bản nào, và không lùi được bằng tag của nó.
+latest_tag() {
+    local manifest tag
+    {
+        [ ! -f "$LAST_SWITCH" ] || cat -- "$LAST_SWITCH"
+        for manifest in "$OPS"/pre-*-from-*Z/rollback_manifest_pre-*.txt; do
+            tag="${manifest%/*}" tag="${tag##*/}"
+            [ "${tag:4:8}" = "${tag:18:8}" ] || printf '%s %s\n' "${tag##*-}" "$tag" # pre-<bản mới>-from-<bản cũ>-<giờ>
+        done
+    } | sort | tail -n 1 | cut -d ' ' -f 2
+}
+
+# Đang dừng thì bật lại đúng container ấy, đang chạy thì để yên. `rollback-up.sh apply` mang `--no-deps` nên không tự làm việc này.
+databases_up() { step "${COMPOSE[@]}" up -d --no-recreate --no-build --wait postgres redis || exit 1; }
 
 # Giữ bản MỚI trước khi rời nó, như deploy.sh Step 3b giữ bản cũ: gắn tag riêng cho cả năm ảnh rồi ghi bản kê cùng khuôn. Tới lúc
 # cần mới đi tìm thì có thể không còn: ảnh hết tên, hết container là Docker gỡ ngay.
@@ -332,10 +361,10 @@ switch_to() {
     [ -n "$nginx_image" ] || stop "bản kê $2 không có ảnh nginx"
     # Đợi tới Step 3 mới biết thiếu ảnh nền của bản đích thì bốn dịch vụ ứng dụng đã bị thay.
     step bash scripts/nginx-anh-nen.sh chuan-bi || exit 1
-    # Đang dừng thì bật lại đúng container ấy, đang chạy thì để yên. `apply` mang `--no-deps` nên không tự làm việc này.
-    step "${COMPOSE[@]}" up -d --no-recreate --no-build --wait postgres redis || exit 1
+    databases_up
 
     # Step 2: bốn dịch vụ ứng dụng. Từ đây tới hết Step 3 có lúc trang web chưa vào được.
+    printf '%s %s\n' "$(date -u +%Y%m%dT%H%M%SZ)" "$OLD_TAG" > "$LAST_SWITCH" && sync -- "$LAST_SWITCH" || stop "không ghi được $LAST_SWITCH"
     remove_created
     CHANGED=1
     step bash scripts/rollback-up.sh apply --no-deps || exit 1
@@ -356,23 +385,31 @@ switch_to() {
 }
 
 if at_target; then
+    databases_up
     remove_created
 else
+    # Phiên deploy đứt giữa migration thì lệnh alembic của nó vẫn chạy tiếp. Đưa ứng dụng lên lúc này là cho mã cũ ghi vào lược đồ
+    # đang đổi dở.
+    oneoff=$(containers -q True backend) || stop "không hỏi được Docker có migration nào còn chạy"
+    [ -z "$oneoff" ] || stop "còn một lệnh chạy một lần của backend, thường là migration của lượt deploy vừa đứt. Chờ nó xong rồi chạy lại, đừng giết nó: docker logs -f ${oneoff%%$'\n'*}"
+
     at=""
     [ ! -f "$MARKER" ] || at=$(marker_sha "$MARKER")
     case "$at" in
-        "$NEW_SHA")
-            [ "$ACTION" = to-new ] || only_known_images \
-                || stop "có dịch vụ đang chạy ảnh không thuộc bản nào của tag $OLD_TAG. Lượt deploy sau tag ấy đỏ khi đã thay container thì phải dùng tag của lượt đó"
-            keep_new
-            ;;
-        "" | "$OLD_SHA")
-            [ "$ACTION" = to-new ] || [ -f "$NEW_MANIFEST" ] \
-                || echo "Không giữ được ảnh của bản mới, vì marker không ghi nó đang chạy: lùi rồi thì chỉ về lại nó được bằng deploy" >&2
-            ;;
+        "" | "$OLD_SHA" | "$NEW_SHA") ;;
         # Lấy nhầm tag. Đi tiếp thì bản đang chạy không được giữ lại, mà bản cũ kia cũng chưa chắc đã chạy thử với lược đồ này.
         *) stop "máy đang ở bản $at, không phải bản nào của tag $OLD_TAG. Dùng tag của lượt deploy đã đưa bản ấy lên: pre-${at:0:8}-from-…" ;;
     esac
+    # Marker chưa nói hết: một lượt deploy sau tag này có thể đã chạy migration hay đã thay container rồi mới đỏ, mà marker vẫn ghi
+    # bản trước nó. Lúc ấy dùng tag này là lùi hai bản một lúc.
+    latest=$(latest_tag)
+    [ "$OLD_TAG" = "$latest" ] || { [ -n "$at" ] && intact; } \
+        || stop "máy không còn nguyên như marker ghi, nên chỉ nhận tag của lượt gần nhất: $latest. Đưa máy về trọn một bản bằng tag ấy trước, rồi mới dùng $OLD_TAG"
+    if [ "$at" = "$NEW_SHA" ]; then
+        keep_new
+    elif [ "$ACTION" = to-old ] && [ ! -f "$NEW_MANIFEST" ]; then
+        echo "Không giữ được ảnh của bản mới, vì marker không ghi nó đang chạy: lùi rồi thì chỉ về lại nó được bằng deploy" >&2
+    fi
     if [ "$ACTION" = "to-old" ]; then
         switch_to "$OLD_TAG" "$OLD_MANIFEST"
     else
