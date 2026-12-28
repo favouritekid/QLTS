@@ -61,9 +61,16 @@ step() {
     timeout -k "$STEP_GRACE" "$STEP_LIMIT" "$@" < /dev/null &
     STEP_PID=$!
     wait "$STEP_PID" || rc=$?
-    STEP_PID=""
+    end_step
     [ "$rc" -eq 0 ] || [ $((SECONDS - started)) -lt "$STEP_LIMIT" ] || echo "Quá $STEP_LIMIT giây mà chưa xong, đã dừng: $*" >&2
     return "$rc"
+}
+# Bước đã thoát thì không gì của nó được ở lại giữ khoá. `timeout` thoát theo script con, nên lệnh Docker nào được bảo dừng mà
+# không dừng thì không còn ai dừng hẳn nó: Compose 5.3.1 đang vẽ tiến độ ra cửa sổ lệnh mà bị ngắt thì đứng mãi, dù Docker vẫn
+# trả lời (đo 40/40 lần, 5.8.1 thì không). Nhóm tiến trình của bước mang số của `timeout`.
+end_step() {
+    kill -KILL -- "-$STEP_PID" 2>/dev/null || true
+    STEP_PID=""
 }
 # Rớt mạng thì khác: script này chết còn bước đang chạy thì chưa, lượt sau gặp nó ở `lock_busy`.
 interrupt() {
@@ -72,6 +79,7 @@ interrupt() {
         echo "Đang dừng bước đang chạy, tối đa $STEP_GRACE giây" >&2
         kill "$STEP_PID" 2>/dev/null || true
         wait "$STEP_PID" || true
+        end_step
     fi
     exit 130
 }
@@ -107,12 +115,12 @@ lock_busy() {
         foreign) stop "đang có lượt deploy hoặc một lệnh vận hành khác. Chờ nó xong rồi chạy lại, đừng giết nó" ;;
         alive) stop "một lượt đổi bản khác đang chạy. Chờ nó xong rồi chạy lại" ;;
     esac
-    # Hết `timeout` nghĩa là bước ấy đã được bảo dừng: script con dừng, lệnh Docker nó gọi thì không (`docker run` đang đợi một
-    # Docker treo thì nuốt tín hiệu). Bảo dừng lần nữa cũng vậy, và không còn ai canh giờ để dừng hẳn nó.
+    # Hết `timeout` nghĩa là bước ấy đã được bảo dừng: script con dừng, lệnh Docker nó gọi thì không, và không còn ai để dừng hẳn
+    # nó (xem `end_step`; ở đây script gọi nó đã chết). `docker run` gặp Docker treo sau khi đã tạo container cũng thế.
     if [ -n "$timers" ]; then
         hint="Chờ thì nó tự xong hoặc tự dừng, tối đa $(((STEP_LIMIT + STEP_GRACE) / 60)) phút. Không chờ được thì gõ: kill$timers"
     else
-        hint="Nó đã được bảo dừng mà chưa dừng, thường vì Docker treo. Gõ: kill -KILL ${pids% }"
+        hint="Nó đã được bảo dừng mà không dừng. Gõ: kill -KILL ${pids% }"
     fi
     stop "lượt đổi bản trước đã chết nhưng bước cuối của nó còn chạy. $hint; đợi $STEP_GRACE giây rồi chạy lại đúng lệnh này"
 }

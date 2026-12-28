@@ -1351,7 +1351,7 @@ Dừng dở ở đâu cũng vậy (bước đỏ, Docker treo, rớt mạng, t�
 
 **Đang chạy mà muốn dừng:** bấm Ctrl-C, đợi dấu nhắc trở lại (tối đa 1 phút), rồi chạy lại. Bước nào treo cũng tự dừng sau 15 phút. Rớt mạng: nối lại rồi chạy lại đúng lệnh ấy; bước đang chạy có thể chưa dừng, khi đó script báo khoá đang bận.
 
-- Báo khoá đang bận ⇒ script in ra ai đang giữ. Một lượt deploy hay một lượt đổi bản khác đang chạy: chờ, đừng giết nó. Lượt trước đã chết mà bước cuối của nó còn chạy: chờ nó tự xong, tối đa 16 phút; không chờ được thì gõ đúng lệnh `kill` mà script in ra, đợi 60 giây, chạy lại.
+- Báo khoá đang bận ⇒ script in ra ai đang giữ. Một lượt deploy hay một lượt đổi bản khác đang chạy: chờ, đừng giết nó. Lượt trước đã chết mà bước cuối của nó còn chạy: chờ nó tự xong, tối đa 16 phút; không chờ được thì gõ đúng lệnh `kill` mà script in ra, đợi 60 giây, chạy lại. Vẫn báo bận thì nó in ra lệnh mạnh hơn, làm lại như thế.
 - Báo Docker lỗi hoặc không trả lời ⇒ `systemctl status docker`; Docker trả lời lại rồi mới chạy lại.
 - Báo `nginx/` có phần sửa tay ⇒ chép ra ngoài kho, chạy `git restore --source=HEAD --staged --worktree -- nginx/`, chạy lại. Báo có tệp ngoài git ⇒ chuyển tệp ấy ra ngoài kho, chạy lại.
 - Lỡ sửa `nginx/` đúng lúc script đang chạy ⇒ phần sửa còn ở `/opt/qlts-ops/rollback/nginx-<giờ UTC>-<số>/`, nơi script cất thư mục trước khi đổi: tệp trên đĩa ở `nginx/`, phần đã `git add` ở `git-index`. Không cần nữa thì xoá.

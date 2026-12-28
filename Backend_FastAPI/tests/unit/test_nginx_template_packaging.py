@@ -6291,11 +6291,22 @@ def _doc_het(fd: int) -> str:
     return ra.decode("utf-8", "replace")
 
 
+def _dang_giu_khoa(may: _MayGia) -> list[list[str]]:
+    """Dòng lệnh của từng tiến trình đang mở tệp khoá."""
+    ra = []
+    for fd in Path("/proc").glob("[0-9]*/fd/*"):
+        with contextlib.suppress(OSError):  # tiến trình thoát trong lúc đang đọc
+            if os.readlink(fd) == str(may.goc / "khoa"):
+                ra.append((fd.parent.parent / "cmdline").read_text(encoding="utf-8").split("\0"))
+    return ra
+
+
 def _chay_toi_luc_treo(may: _MayGia, cach: str = "treo") -> tuple[subprocess.Popen, int]:
-    """`to-old` treo ở chỗ vừa thay backend, còn giữ khoá."""
+    """`to-old` treo ở chỗ vừa thay backend, còn giữ khoá. Đợi thấy chính lệnh `sleep 300` ấy: gửi tín hiệu sớm hơn thì nó chưa kịp
+    thành "không chịu dừng"."""
     may.hong("thay-backend", cach)
     tien_trinh, ban_phim = may.chay_trong_cua_so("to-old")
-    _doi(lambda: may.trang_thai()["container"]["backend"] == "running cu-backend", 40)
+    _doi(lambda: ["300"] in [lenh[1:2] for lenh in _dang_giu_khoa(may)], 40)
     return tien_trinh, ban_phim
 
 
@@ -6338,7 +6349,7 @@ def test_doi_ban_lenh_docker_khong_chiu_dung_thi_dua_lenh_kill_dut_diem(tmp_path
     assert timeout, _ra(kq)
     os.kill(int(timeout[1]), signal.SIGTERM)
     time.sleep(4)  # quá STEP_GRACE: `timeout` đã thoát cùng script con nên không còn ai dừng hẳn lệnh Docker ấy
-    kq = _phai_dung_khi_chua_doi_gi(may, "đã được bảo dừng mà chưa dừng", "to-new")
+    kq = _phai_dung_khi_chua_doi_gi(may, "đã được bảo dừng mà không dừng", "to-new")
     dut_diem = re.search(r"Gõ: kill -KILL((?: \d+)+);", kq.stderr)
     assert dut_diem, _ra(kq)
     for pid in dut_diem[1].split():
@@ -6346,6 +6357,22 @@ def test_doi_ban_lenh_docker_khong_chiu_dung_thi_dua_lenh_kill_dut_diem(tmp_path
     _doi(may.khoa_ranh, 5)
     os.close(ban_phim)
     may.het_hong()
+    _phai_dat(may, "to-old")
+
+
+@_can_khoa_that
+@pytest.mark.parametrize("cach", ["ctrl-c", "het-han"])
+def test_doi_ban_lenh_docker_khong_chiu_dung_ma_script_con_song_thi_no_tu_don(tmp_path, cach):
+    """Dấu nhắc đã trở lại thì chạy lại được ngay, không bắt người trực đi gõ `kill`."""
+    may = _MayGia(tmp_path, khoa_that=True, STEP_LIMIT=50 if cach == "ctrl-c" else 3, STEP_GRACE=5)
+    dang_chay, ban_phim = _chay_toi_luc_treo(may, "chau-li")
+    if cach == "ctrl-c":
+        os.write(ban_phim, b"\x03")
+    assert dang_chay.wait(15) == (130 if cach == "ctrl-c" else 1)
+    _doi(may.khoa_ranh, 2)
+    assert "CHƯA XONG" in _doc_het(ban_phim)
+    may.het_hong()
+    may.dat_script()
     _phai_dat(may, "to-old")
 
 
@@ -6362,6 +6389,7 @@ def test_doi_ban_dang_chay_thi_luot_khac_phai_cho_con_ctrl_c_thi_dung_ngay(tmp_p
         dang_chay.terminate()
     assert dang_chay.wait(15) == 130
     assert may.khoa_ranh(), "script đã thoát mà bước cuối của nó còn giữ khoá"
+    assert may.trang_thai()["marker"] is None, "script con bị dừng hẳn khi chưa kịp vô hiệu marker cũ"
     assert "CHƯA XONG" in _doc_het(ban_phim)
     may.het_hong()
     _phai_dat(may, "to-old")
