@@ -75,10 +75,12 @@ from app.utils.exceptions import ChoiceTargetLevelNotConfigured, PriorityRateNot
 #: gd2b-2 (26-11): bỏ cổng điểm TB tối thiểu khỏi máy xét (owner chốt sau diễn tập). ``ROW_HASH_VERSION`` KHÔNG đổi: cách dựng
 #: vật liệu băm giữ nguyên; dòng nào đổi kết quả cổng thì băm tự đổi (vật liệu có ``gate`` + ``result``) ⇒ lựa chọn dựa trên
 #: dòng cũ thành "cũ" (``is_stale``) và Hội đồng phải bấm Kiểm tra lại; dòng không đổi kết quả thì giữ băm.
-RULE_VERSION = "gd2b-2"
+#: gd2b-3: chỗ còn lại của học vụ và của nhóm trừ đi số EM KHÁC NHAU đang chiếm chỗ (``used`` của ``quota_occupancy_service``), thay cho
+#: số lớn hơn của hai cách đếm ⇒ cùng hồ sơ, cùng sàn, cùng chỉ tiêu vẫn có thể ra kết quả khác. ``ROW_HASH_VERSION`` không đổi.
+RULE_VERSION = "gd2b-3"
 #: S1: nhãn bộ luật của lần xét THEO DANH SÁCH (``scope_kind = 'list'``). Tách khỏi :data:`RULE_VERSION` để lần xét toàn năm giữ
-#: nguyên nhãn, và để đổi luật của danh sách không làm lượt toàn năm thành "luật cũ" (và ngược lại).
-RULE_VERSION_LIST = "gd2c-list-1"
+#: nguyên nhãn, và để đổi luật của danh sách không làm lượt toàn năm thành "luật cũ" (và ngược lại). gd2c-list-2: cùng lý do gd2b-3.
+RULE_VERSION_LIST = "gd2c-list-2"
 
 
 def current_rule_version(scope_kind: str) -> str:
@@ -332,7 +334,8 @@ class ChoiceFacts:
 @dataclass(frozen=True)
 class AcademicInfoFacts:
     """Một học vụ (ngành × loại hình × năm) — ``annual_quota``: ``None`` = chưa cấu hình, ``0`` = đóng tuyệt đối. ``used_*``: bộ
-    đếm Phần A + B (một câu SQL — §7.1); ``used`` = số bộ đếm trả (số lớn hơn của hai cách đếm). Nhãn chỉ để hiển thị (không băm)."""
+    đếm Phần A + B (một câu SQL — §7.1); ``used`` = số EM KHÁC NHAU bộ đếm trả, có thể lớn hơn cả hai số kia — máy không tự tính lại.
+    Nhãn chỉ để hiển thị (không băm)."""
 
     offering_academic_info_id: int
     academic_year: int

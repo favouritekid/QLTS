@@ -745,14 +745,14 @@ async def test_danh_sach_hieu_luc_tuong_quan_voi_dong_lua_chon_ngoai():
 # ═══════════════════ R32 / W3 — lựa chọn cũ theo LUẬT (vị từ chung + cột của hai câu đọc) ═══════════════════
 @pytest.mark.parametrize(
     "luot_moi_nhat, luot_dua_vao, cu",
-    [("gd2b-2", "gd2b-2", False), ("gd2b-1", "gd2b-2", True), ("gd2b-2", "gd2b-1", True), (None, "gd2b-2", True),
-     ("gd2b-2", None, True)],
+    [("gd2b-3", "gd2b-3", False), ("gd2b-2", "gd2b-3", True), ("gd2b-3", "gd2b-2", True), (None, "gd2b-3", True),
+     ("gd2b-3", None, True)],
 )
 def test_w3_lua_chon_cu_theo_luat_khi_mot_trong_hai_luot_khac_luat_hien_hanh(luot_moi_nhat, luot_dua_vao, cu):
     from app.services.admission_review_rules import RULE_VERSION
     from app.services.admission_review_selection_service import selection_rule_outdated
 
-    assert RULE_VERSION == "gd2b-2", "bảng chân trị viết cho luật hiện hành gd2b-2 — đổi luật thì viết lại bảng"
+    assert RULE_VERSION == "gd2b-3", "bảng chân trị viết cho luật hiện hành gd2b-3 — đổi luật thì viết lại bảng"
     assert selection_rule_outdated(luot_moi_nhat, luot_dua_vao, "year") is cu  # S1: phạm vi bắt buộc truyền
 
 

@@ -37,23 +37,28 @@ def _cho_rut(status="paid", da_dong="5000000", *, da_hoan=False, **kw):
 
 
 # ═══════════════════════════════════════════ nhãn bộ luật ═══════════════════════════════════════════
-def test_nhan_bo_luat_toan_nam_giu_nguyen():
-    """Mục 1 §5.9: lượt và lựa chọn trước S1 không thành "luật cũ"."""
-    assert R.RULE_VERSION == "gd2b-2" == R.current_rule_version("year")
-    assert R.rule_outdated("gd2b-2", "year") is False
+def test_nhan_bo_luat_toan_nam():
+    assert R.RULE_VERSION == "gd2b-3" == R.current_rule_version("year")
+    assert R.rule_outdated("gd2b-3", "year") is False
 
 
 def test_nhan_bo_luat_danh_sach_rieng():
-    assert R.current_rule_version("list") == "gd2c-list-1"
-    assert R.rule_outdated("gd2c-list-1", "list") is False
+    assert R.current_rule_version("list") == "gd2c-list-2"
+    assert R.rule_outdated("gd2c-list-2", "list") is False
 
 
-@pytest.mark.parametrize("nhan, pham_vi", [("gd2b-2", "list"), ("gd2c-list-1", "year"), ("gd2b-1", "year"), (None, "list")])
+@pytest.mark.parametrize("nhan, pham_vi", [("gd2b-3", "list"), ("gd2c-list-2", "year"), (None, "list")])
 def test_nhan_cua_pham_vi_khac_la_luat_cu(nhan, pham_vi):
     assert R.rule_outdated(nhan, pham_vi) is True
 
 
-@pytest.mark.parametrize("ham", [R.current_rule_version, R.pool_statuses, lambda k: R.rule_outdated("gd2b-2", k)])
+@pytest.mark.parametrize("nhan, pham_vi", [("gd2b-2", "year"), ("gd2c-list-1", "list")])
+def test_luot_tinh_theo_so_lon_hon_cua_hai_cach_dem_la_luat_cu(nhan, pham_vi):
+    """Lượt chạy trước khi "đã dùng" đổi sang số em khác nhau có thể thừa chỗ ⇒ phải kiểm lại, ở CẢ HAI phạm vi."""
+    assert R.rule_outdated(nhan, pham_vi) is True
+
+
+@pytest.mark.parametrize("ham", [R.current_rule_version, R.pool_statuses, lambda k: R.rule_outdated("gd2b-3", k)])
 def test_pham_vi_la_thi_loi_khong_doan(ham):
     with pytest.raises(R.ReviewInputError):
         ham("month")
