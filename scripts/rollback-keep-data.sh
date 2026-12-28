@@ -38,7 +38,7 @@ STEADY=30       # giây một dịch vụ phải chạy liền thì mới tính 
 OPS=/opt/qlts-ops/rollback
 LOCK=/run/lock/qlts-deploy.lock
 MARKER="$OPS/last-deploy.marker"
-LAST_SWITCH="$OPS/last-switch" # lượt đổi bản gần nhất: giờ và tag của nó
+LAST_SWITCH="$OPS/last-switch" # lượt đổi bản gần nhất: giờ và tag của nó. RUNBOOK §8.1 cũng ghi tệp này
 COMPOSE=(docker compose -f docker-compose.yml --env-file .env.production --profile production)
 
 CHANGED=0
@@ -174,7 +174,7 @@ for sha in "$OLD_SHA" "$NEW_SHA"; do
     git cat-file -e "$sha^{commit}" \
         || stop "bản kê $OLD_MANIFEST phải ghi hai commit của kho này, mà git-rev là '$OLD_SHA', target-rev là '$NEW_SHA'. Lấy đúng tag deploy.sh Step 3b đã in ra"
 done
-[ "$OLD_SHA" != "$NEW_SHA" ] || stop "tag $OLD_TAG là của một lượt deploy lại đúng bản đang chạy, không có bản cũ nào để về"
+[ "$OLD_SHA" != "$NEW_SHA" ] || stop "tag $OLD_TAG là của một lượt deploy lại đúng bản đang chạy, không có bản cũ nào để về. Lượt ấy đỏ giữa chừng thì chạy to-new bằng tag của lượt đã đưa bản ấy lên thay một bản khác: pre-${NEW_SHA:0:8}-from-…"
 # Nơi giữ bản mới. Đặt tên theo bản chứ không theo tag: lượt deploy đầu đỏ, lượt sau đạt thì cùng một bản có hai tag.
 NEW_TAG="kept-$NEW_SHA"
 NEW_MANIFEST="$OPS/$NEW_TAG/rollback_manifest_$NEW_TAG.txt"
@@ -206,8 +206,8 @@ POSTGRES=$("${COMPOSE[@]}" ps -aq postgres) || stop "Docker báo lỗi, hoặc k
 [ -n "$POSTGRES" ] || stop "không thấy container postgres nào trong cụm Compose ${PWD##*/}. Cụm thật đang được chọn bằng COMPOSE_PROJECT_NAME, DOCKER_HOST hay DOCKER_CONTEXT?"
 PROJECT=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "${POSTGRES%%$'\n'*}") || stop "không đọc được tên cụm Compose"
 
-# containers <-q|-aq> <True|False> <dịch vụ>: container của dịch vụ ấy trong cụm này, True là do `compose run` tạo, False là do `up`.
-# `compose ps -a` thì trộn cả hai loại.
+# containers <-q|-aq|--format=…> <True|False> <dịch vụ>: container của dịch vụ ấy trong cụm này, True là do `compose run` tạo, False
+# là do `up`. `compose ps -a` thì trộn cả hai loại.
 containers() {
     docker ps "$1" --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.oneoff=$2" \
         --filter "label=com.docker.compose.service=$3"
@@ -311,12 +311,12 @@ intact() {
     done
 }
 
-# Tag của lượt gần nhất, deploy hay đổi bản. Giờ của một lượt deploy nằm trong tên tag, giờ của lượt đổi bản do `switch_to` ghi. Bỏ qua
-# lượt deploy lại đúng bản đang chạy: nó không đổi bản nào, và không lùi được bằng tag của nó.
+# Tag của lượt gần nhất, deploy hay đổi bản. Giờ của một lượt deploy nằm trong tên tag, giờ của lượt đổi bản nằm trong LAST_SWITCH. Bỏ
+# qua tag không dùng được: của lượt đổi bản mà bản kê đã bị dọn, và của lượt deploy lại đúng bản đang chạy (không có bản cũ).
 latest_tag() {
-    local manifest tag
+    local manifest at tag
     {
-        [ ! -f "$LAST_SWITCH" ] || cat -- "$LAST_SWITCH"
+        if [ -f "$LAST_SWITCH" ] && read -r at tag < "$LAST_SWITCH" && [ -f "$OPS/$tag/rollback_manifest_$tag.txt" ]; then echo "$at $tag"; fi
         for manifest in "$OPS"/pre-*-from-*Z/rollback_manifest_pre-*.txt; do
             tag="${manifest%/*}" tag="${tag##*/}"
             [ "${tag:4:8}" = "${tag:18:8}" ] || printf '%s %s\n' "${tag##*-}" "$tag" # pre-<bản mới>-from-<bản cũ>-<giờ>
@@ -364,7 +364,8 @@ switch_to() {
     databases_up
 
     # Step 2: bốn dịch vụ ứng dụng. Từ đây tới hết Step 3 có lúc trang web chưa vào được.
-    printf '%s %s\n' "$(date -u +%Y%m%dT%H%M%SZ)" "$OLD_TAG" > "$LAST_SWITCH" && sync -- "$LAST_SWITCH" || stop "không ghi được $LAST_SWITCH"
+    echo "$(date -u +%Y%m%dT%H%M%SZ) $OLD_TAG" > "$LAST_SWITCH.part" && sync -- "$LAST_SWITCH.part" && mv -T -- "$LAST_SWITCH.part" "$LAST_SWITCH" \
+        || stop "không ghi được $LAST_SWITCH"
     remove_created
     CHANGED=1
     step bash scripts/rollback-up.sh apply --no-deps || exit 1
@@ -390,8 +391,8 @@ if at_target; then
 else
     # Phiên deploy đứt giữa migration thì lệnh alembic của nó vẫn chạy tiếp. Đưa ứng dụng lên lúc này là cho mã cũ ghi vào lược đồ
     # đang đổi dở.
-    oneoff=$(containers -q True backend) || stop "không hỏi được Docker có migration nào còn chạy"
-    [ -z "$oneoff" ] || stop "còn một lệnh chạy một lần của backend, thường là migration của lượt deploy vừa đứt. Chờ nó xong rồi chạy lại, đừng giết nó: docker logs -f ${oneoff%%$'\n'*}"
+    oneoff=$(containers '--format={{.Names}}: {{.Command}}, {{.RunningFor}}' True backend) || stop "không hỏi được Docker có migration nào còn chạy"
+    [ -z "$oneoff" ] || stop "backend còn lệnh chạy một lần: $oneoff. Là alembic thì đó là migration của lượt deploy vừa đứt: chờ nó xong rồi chạy lại, đừng giết nó. Là lệnh khác thì hỏi người mở nó, rồi dừng nó bằng docker stop"
 
     at=""
     [ ! -f "$MARKER" ] || at=$(marker_sha "$MARKER")
@@ -404,7 +405,8 @@ else
     # bản trước nó. Lúc ấy dùng tag này là lùi hai bản một lúc.
     latest=$(latest_tag)
     [ "$OLD_TAG" = "$latest" ] || { [ -n "$at" ] && intact; } \
-        || stop "máy không còn nguyên như marker ghi, nên chỉ nhận tag của lượt gần nhất: $latest. Đưa máy về trọn một bản bằng tag ấy trước, rồi mới dùng $OLD_TAG"
+        || stop "máy không còn nguyên như marker ghi, nên chỉ nhận tag của lượt gần nhất: $latest. Chạy to-old bằng tag ấy là lùi xong lượt vừa dở; chỉ dùng $OLD_TAG khi còn muốn lùi xa hơn nữa"
+    [ "$OLD_TAG" = "$latest" ] || echo "Sau tag này còn lượt $latest: nó đã kịp chạy migration thì ba điều kiện của §8.5 phải đúng cho cả phần ấy" >&2
     if [ "$at" = "$NEW_SHA" ]; then
         keep_new
     elif [ "$ACTION" = to-old ] && [ ! -f "$NEW_MANIFEST" ]; then

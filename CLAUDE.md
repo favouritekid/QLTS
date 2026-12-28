@@ -354,7 +354,7 @@ exec 9>>/run/lock/qlts-deploy.lock && flock -n 9 || { echo "Khoá deploy đang b
 export QLTS_ROLLBACK_TAG=<tag>
 bash scripts/rollback-preflight.sh   # TRƯỚC khi chạm CSDL
 bash scripts/rollback-up.sh plan     # TRƯỚC khi chạm CSDL: danh sách + G4 ⇒ tệp kế hoạch
-# … pg_restore (RUNBOOK §8.1 Step 3) …
+# … để dấu cho §8.5 rồi pg_restore (RUNBOOK §8.1, từ ngay sau Step 2b) …
 # ⚠️ Lệnh dưới cũng TẠO LẠI celery-worker (đổi ảnh): việc ACK sớm đang chạy lúc đó có thể
 #    MẤT. Nếu còn thời gian, đọc mục 6b của Documents/PRODUCTION_DEPLOY_GUIDE.md và làm
 #    bước 1–2 của nó NGAY TRƯỚC lệnh này.
