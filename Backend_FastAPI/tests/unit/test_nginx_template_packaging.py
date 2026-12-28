@@ -5958,7 +5958,7 @@ esac
     # Chỉ dùng để chắc marker chép ra đã nằm trên đĩa.
     "sync": "hong chep-marker\n",
     "mv": r"""(PATH="${PATH#*:}"; mv "$@") || exit
-case "$*" in "-T -- nginx "*) hong vua-doi-nginx ;; esac
+case "$*" in "-T -- nginx "*) hong vua-doi-nginx ;; "-T -- "*/index) hong vua-dat-index ;; esac
 """,
     # Trả lời theo TỪNG trang. `dut-…`: đã gửi mã 200 rồi đứt khi đang tải: curl vẫn in 200 nhưng thoát 18.
     "curl": r"""case "$*" in
@@ -6263,6 +6263,7 @@ _CHO_DUNG_DO = [
     pytest.param("chua-restore", "do", False, id="git-khong-lay-ra-duoc-nginx"),
     pytest.param("chua-restore", "chet-ghi-index", False, id="tat-may-khi-git-dang-ghi-index"),
     pytest.param("restore", "chet", False, id="tat-may-khi-moi-doi-nginx-chua-doi-index"),
+    pytest.param("vua-dat-index", "chet", False, id="tat-may-khi-vua-dat-index-chua-nha-khoa"),
     pytest.param("chep-marker", "do", False, id="khong-chep-ra-duoc-marker"),
     pytest.param("tao-backend", "chet", False, id="tat-may-khi-backend-moi-tao-chua-chay"),
     pytest.param("tao-nginx", "chet", False, id="tat-may-khi-nginx-moi-tao-chua-chay"),
@@ -6681,7 +6682,8 @@ def test_doi_ban_het_anh_ban_moi_thi_dung_truoc_khi_doi_gi(tmp_path):
     _phai_dat(may, "to-old")
     may.dat_kho_anh("cu")
     kq = _phai_dung_khi_chua_doi_gi(may, f"không marker nào ghi bản {may.sha['moi']}", "to-new")
-    assert kq.stderr.count("không còn trên máy") == 2, _ra(kq)
+    for tep in may.marker.parent.glob("last-deploy.marker.stale-*"):
+        assert f"{tep.as_posix()}: ảnh của backend không còn trên máy" in kq.stderr, _ra(kq)
 
 
 @_can_bash_va_git
@@ -6892,9 +6894,9 @@ def test_doi_ban_truoc_deploy_chi_tra_tep_tren_dia(tmp_path):
     _phai_dat(may, "to-old")
     # Tắt máy giữa hai việc: `nginx/` phải về trước. Cờ `false` còn sót thì lượt deploy sau vẫn tự chạy migration, còn
     # `nginx/` cũ mà sót lại thì lượt ấy phải dừng.
-    may.hong("restore", "chet")
+    may.hong("vua-dat-index", "chet")
     assert may.chay("before-deploy").returncode != 0
-    assert may.trang_thai() == {**moi, **chua_dung_toi, "env": cu["env"]}
+    assert may.trang_thai() == {**moi, **chua_dung_toi, "env": cu["env"], "khoa_index": True}
 
 
 @_can_bash_va_git
