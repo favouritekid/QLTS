@@ -6506,6 +6506,19 @@ def test_doi_ban_to_new_mat_mot_anh_thi_lay_bo_con_du(tmp_path):
 
 
 @_can_bash_va_git
+def test_doi_ban_to_new_marker_khong_ghi_anh_nginx_thi_lay_bo_con_du(tmp_path):
+    """Marker bốn dịch vụ vẫn đúng khuôn với Step 3b, nhưng không dựng lại được nginx. Mới nhất cũng không được chọn, và không
+    được che bộ còn đủ."""
+    may = _MayGia(tmp_path)
+    may.dat_kho_anh("cu", "moi", "xua")
+    tep = may.ghi_marker("xua", "stale-tay", "2099-12-31T23:59:59Z")
+    _ghi_tep(tep, re.sub(r"(?m)^nginx\t.*\n", "", _doc(tep)))
+    _phai_dat(may, "to-old")
+    kq = _phai_dat(may, "to-new")
+    assert "không ghi ảnh của nginx" in kq.stderr, _ra(kq)
+
+
+@_can_bash_va_git
 @pytest.mark.parametrize("hong", [{"hoi-anh": "do", "ds-anh": "do"}, {"hoi-anh": "do"}], ids=["docker-loi", "hai-cau-tra-loi-trai-nhau"])
 def test_doi_ban_khong_hoi_duoc_anh_thi_dung_chu_khong_lay_bo_doi_truoc(tmp_path, hong):
     may = _MayGia(tmp_path)
@@ -6647,6 +6660,17 @@ def test_doi_ban_co_nguoi_sua_nginx_ngay_sau_lan_kiem_cuoi(tmp_path, cach):
     else:
         noi = _git_8_5(may.repo, "show", ":nginx/nginx.conf", GIT_INDEX_FILE=str(noi_cat / "git-index"))
         assert noi == "sua giua chung"
+
+
+@_can_bash_va_git
+def test_doi_ban_git_tra_0_ma_nginx_con_khac_thi_chua_thay_container_nao(tmp_path):
+    """Đợi tới bước nginx mới đỏ thì bốn dịch vụ ứng dụng đã bị thay."""
+    may = _MayGia(tmp_path)
+    may.hong("restore", "sua-nginx")
+    kq = may.chay("to-old")
+    assert kq.returncode != 0 and f"nginx/ còn khác {may.sha['cu']}" in kq.stderr, _ra(kq)
+    assert may.trang_thai()["container"] == may.tron_ban("moi")["container"], _ra(kq)
+    assert not [g for g in may.goi if "apply" in g], may.goi
 
 
 @_can_bash_va_git
