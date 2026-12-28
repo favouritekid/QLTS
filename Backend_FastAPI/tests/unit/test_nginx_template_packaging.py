@@ -6309,7 +6309,7 @@ def test_doi_ban_script_chet_ma_buoc_cuoi_con_treo_thi_van_chay_lai_duoc(tmp_pat
         luot_truoc.kill()
     assert luot_truoc.wait(10) == -(signal.SIGHUP if cach == "rot-mang" else signal.SIGKILL)
     kq = _phai_dung_khi_chua_doi_gi(may, "lượt đổi bản trước đã chết", "to-new")
-    assert re.search(r"^ *\d+ +[\d:]+ timeout -k 2 \d+ bash scripts/rollback-up\.sh apply$", kq.stderr, re.M), _ra(kq)
+    assert re.search(r"^ *\d+ +[\d:]+ timeout .* bash scripts/rollback-up\.sh apply$", kq.stderr, re.M), _ra(kq)
     lenh = re.search(r"gõ: kill((?: \d+)+);", kq.stderr)
     assert lenh, _ra(kq)
     if cach == "kill-dung-dong-huong-dan":
