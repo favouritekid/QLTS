@@ -19,7 +19,7 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
-from tests.integration.test_gd2a_migration import GO_S1, GOC, _create_all, _phien_ban, _tao_db, _url, _xoa_db
+from tests.integration.test_gd2a_migration import GO_KPIHIST, GO_S1, GOC, _create_all, _phien_ban, _tao_db, _url, _xoa_db
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -133,7 +133,7 @@ async def csdl_truoc_s1():
         await _create_all(ten)
         k = await asyncpg.connect(_url(ten, "postgresql"))
         try:
-            for s in GO_S1:
+            for s in (*GO_KPIHIST, *GO_S1):
                 await k.execute(s)
             await k.execute(
                 "CREATE TABLE alembic_version (version_num varchar(32) NOT NULL, "

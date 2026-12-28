@@ -49,3 +49,19 @@ def test_previously_unregistered_finance_and_ctv_tasks_are_registered():
         f"Tasks regressed to unregistered state: {missing}. "
         "Check app/tasks/__init__.py imports."
     )
+
+
+def test_tien_trinh_moi_chi_nap_celery_app_van_thay_du_tac_vu_theo_lich():
+    """Hỏi trong MỘT TIẾN TRÌNH MỚI: tệp ca khác đã nạp sẵn tác vụ thì hai ca trên vẫn xanh dù ``celery_app`` quên nạp nó."""
+    import subprocess
+    import sys
+
+    code = (
+        "from app.celery_app import celery_app\n"
+        "lich = {muc['task'] for muc in celery_app.conf.beat_schedule.values()}\n"
+        "print('THIEU', sorted(lich - set(celery_app.tasks)), 'TREN', len(lich))\n"
+    )
+    ket = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert ket.returncode == 0, ket.stderr[-2000:]
+    dong_cuoi = ket.stdout.strip().splitlines()[-1]
+    assert dong_cuoi.startswith("THIEU [] TREN ") and not dong_cuoi.endswith(" 0"), dong_cuoi

@@ -814,6 +814,11 @@ NOI_DOC_SO_KY_VONG = frozenset(
         ("scripts/audit_lead_fraud_signals.py", "<module>:_V2_FREQ_SQL"),
         ("scripts/audit_lead_fraud_signals.py", "<module>:_V2_FANIN_SQL"),
         ("scripts/audit_lead_fraud_signals.py", "<module>:_V3_SQL"),
+        # Nạp lịch sử người phụ trách: chỉ ``scripts/backfill_lead_officer_history.py`` gọi, từ shell máy chủ. Trả ra mã em, mã
+        # người, giờ và số đếm, không trả nội dung dòng nhật ký. Chỗ gọi được khoá ở ``test_kpi_history_backfill_script.py``.
+        ("repositories/kpi_history_backfill_repository.py", "<module>:HISTORY_SQL"),
+        ("repositories/kpi_history_backfill_repository.py", "<module>:APPSHEET_CHECK_SQL"),
+        ("repositories/kpi_history_backfill_repository.py", "<module>:MARK_COUNTS_SQL"),
     }
 )
 

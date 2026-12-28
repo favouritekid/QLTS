@@ -259,6 +259,14 @@ celery_app.conf.beat_schedule = {
         "options": {"queue": "default"},
     },
 
+    # --- KPI: kiểm sổ người phụ trách ---
+    # 01:15: trước loạt tác vụ dọn dẹp và đồng bộ KPI từ 02:00, để sổ có lỗi thì biết trước khi ai đọc.
+    "check-lead-officer-history-nightly": {
+        "task": "check_lead_officer_history_task",
+        "schedule": crontab(hour=1, minute=15),
+        "options": {"queue": "default"},
+    },
+
     # --- Overdue Invoice Check (PR 8 — ADR-002) ---
     "check-overdue-invoices-daily": {
         "task": "check_overdue_invoices_task",
@@ -437,3 +445,4 @@ celery_app.autodiscover_tasks(["app.tasks"])
 # `from app.celery_app import celery_app` must see the outbox task already
 # registered, not after a manual finalize call.
 import app.tasks  # noqa: E402, F401  — must come AFTER `celery_app` is built
+import app.tasks.kpi_history_tasks  # noqa: E402, F401
