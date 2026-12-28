@@ -5956,14 +5956,16 @@ case "$*" in
         ! grep -q '^rollback-up plan' "$GOC/lenh.log" || [ ! -e "$GOC/hong/sau-kiem" ] || { hong sau-kiem; rm "$GOC/hong/sau-kiem"; } ;;
 esac
 """,
-    # Chỉ dùng để chắc marker chép ra đã nằm trên đĩa.
-    "sync": "hong chep-marker\n",
-    "mv": r"""case "$*" in "-T -- "*/index) hong sap-dat-index ;; esac
+    # `-f`: bản đích vừa lấy ra. Còn lại: marker chép ra.
+    "sync": 'if [ "$1" = -f ]; then : > "$MAY/da-xuong-dia"; else hong chep-marker; fi\n',
+    # Mất điện mà tệp mới chưa xuống đĩa thì tên của nó còn, nội dung thì không.
+    "mv": r"""mat_dien() { [ ! -e "$GOC/hong/$1" ] || [ -e "$MAY/da-xuong-dia" ] || find nginx -type f -exec truncate -s 0 {} +; }
+case "$*" in "-T -- "*/index) hong sap-dat-index ;; esac
 (PATH="${PATH#*:}"; mv "$@") || exit
 case "$*" in
     "-T -- nginx "*) hong vua-doi-nginx ;;
-    "-T -- "*"/nginx nginx") hong vua-dat-nginx ;;
-    "-T -- "*/index) hong vua-dat-index ;;
+    "-T -- "*"/nginx nginx") mat_dien vua-dat-nginx; hong vua-dat-nginx ;;
+    "-T -- "*/index) mat_dien vua-dat-index; hong vua-dat-index ;;
 esac
 """,
     # Trả lời theo TỪNG trang. `dut-…`: đã gửi mã 200 rồi đứt khi đang tải: curl vẫn in 200 nhưng thoát 18.
@@ -6302,6 +6304,18 @@ def test_doi_ban_dung_do_o_dau_cung_chay_lai_duoc_ve_tron_mot_ban(tmp_path, cho,
     assert cach.startswith("chet") or ("CHƯA XONG" in kq.stderr and not may.do_dang_trong_git()), _ra(kq)
     may.het_hong()
     _phai_dat(may, tiep)
+
+
+@_can_bash_va_git
+def test_doi_ban_nguoi_truc_xoa_tay_khoa_index_cua_luot_chet_thi_thu_muc_tam_van_duoc_don(tmp_path):
+    """Khoá mất rồi thì không còn gì chỉ ra thư mục tạm; để nó nằm lại thì lượt sau không tạo được cái của mình."""
+    may = _MayGia(tmp_path)
+    may.hong("chua-restore", "chet-ghi-index")
+    may.chay("to-old")
+    (may.repo / ".git" / "index.lock").unlink()
+    assert may.do_dang_trong_git(), "tiền đề sai: không còn thư mục tạm nào"
+    may.het_hong()
+    _phai_dat(may, "to-old")
 
 
 @_can_bash_va_git

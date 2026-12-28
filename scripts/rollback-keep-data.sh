@@ -40,10 +40,10 @@ FLAG=RUN_MIGRATIONS_ON_STARTUP
 COMPOSE=(docker compose -f docker-compose.yml --env-file .env.production --profile production)
 
 CHANGED=0
-INDEX_LOCK="" # `index.lock` của git mà lượt này đang giữ, xem `prepare`
+INDEX_LOCKED="" # khác rỗng khi lượt này đang giữ `index.lock` của git, xem `prepare`
 finish() {
     local rc=$?
-    [ -z "$INDEX_LOCK" ] || rm -rf -- "$INDEX_LOCK" "$INDEX.$INDEX_MARK"
+    [ -z "$INDEX_LOCKED" ] || release_index
     [ "$rc" -ne 0 ] || return 0
     if [ "$CHANGED" = 0 ]; then
         echo "Lượt này CHƯA đổi gì." >&2
@@ -53,6 +53,7 @@ finish() {
 }
 trap finish EXIT
 stop() { printf 'DỪNG: %s\n' "$1" >&2; exit 1; }
+release_index() { rm -rf -- "$INDEX_NEXT" "$INDEX.lock"; INDEX_LOCKED=""; }
 
 docker() { timeout -k 5 "$DOCKER_LIMIT" docker "$@" < /dev/null; }
 
@@ -156,9 +157,12 @@ field() { awk -F'\t' -v k="$1" -v n="$2" '$1 == k {print $n}' "$3"; }
 exec 9>> "$LOCK"
 flock -n 9 || lock_busy
 
-# `index.lock` mang tên script này là của một lượt đã chết: khoá trên đang ở trong tay nên không lượt nào khác còn sống.
+# Khoá trên đang ở trong tay nên không lượt nào khác còn sống: thư mục tạm, và `index.lock` mang tên script này, là của một lượt
+# đã chết. Dọn riêng từng thứ: người trực có thể đã xoá tay tệp khoá.
 INDEX=$(git rev-parse --absolute-git-dir)/index
 INDEX_MARK=rollback-keep-data.sh
+INDEX_NEXT="$INDEX.$INDEX_MARK" # thư mục tạm: `index` và `nginx/` của bản đích
+rm -rf -- "$INDEX_NEXT"
 ! grep -qsxF "$INDEX_MARK" "$INDEX.lock" || rm -f -- "$INDEX.lock"
 
 OLD_TAG="${QLTS_ROLLBACK_TAG:-}"
@@ -276,7 +280,8 @@ at_target() {
 #   * `nginx/`: cổng nội dung của `nginx-apply.sh` so ảnh nginx với cây này. Lấy bản đích ra một chỗ riêng, kiểm lại (lập kế
 #     hoạch mất cả phút), rồi tráo bằng hai lần đổi tên. Không ghi thẳng lên cây đang có: ai lưu tệp trước lần đổi tên thứ nhất
 #     thì phần ấy theo thư mục cũ sang chỗ cất, ai lưu vào giữa hai lần thì lần thứ hai bị từ chối. Tệp chỉ có ở bản kia cũng
-#     không sót lại (`git restore` chỉ xoá tệp nó đang biết).
+#     không sót lại (`git restore` chỉ xoá tệp nó đang biết). Đẩy xuống đĩa TRƯỚC khi đổi tên: mất điện thì tên mới còn mà tệp
+#     rỗng ruột, lượt sau tưởng đó là phần sửa tay.
 #   * Phần đã `git add` thì không dời đi được như thế, nên giữ khoá index của git từ trước lần kiểm ấy tới khi đặt xong index mới,
 #     đúng giao thức của git: `git add` của người khác bị từ chối, thay vì chen vào giữa rồi bị index mới đè mất.
 #   * Cờ migration: ảnh cũ không biết mốc lược đồ mới, để nó tự chạy migration thì nó dừng ngay, lặp mãi, cả trang web mất.
@@ -286,7 +291,7 @@ at_target() {
 #     deploy.sh cần đúng ba container ấy để đi tiếp.
 # `nginx/` trước: trả về HEAD mà dừng giữa chừng thì cờ false còn sót không làm hỏng lượt deploy sau, `nginx/` cũ thì có.
 prepare() {
-    local line kept stuck next="$INDEX.$INDEX_MARK"  # thư mục tạm: `index` và `nginx/` của bản đích
+    local line kept stuck
     line=$(grep "^$FLAG=" .env.production) || line=""
     case "$line" in
         "" | "$FLAG=true" | "$FLAG=false") ;;
@@ -294,19 +299,19 @@ prepare() {
     esac
     if ! nginx_at "$1"; then
         (set -C && echo "$INDEX_MARK" > "$INDEX.lock") 2>/dev/null || stop "không giữ được $INDEX.lock: một lệnh git đang chạy, hoặc đã bị ngắt giữa chừng. Chắc không còn lệnh git nào thì xoá tệp ấy rồi chạy lại"
-        INDEX_LOCK="$INDEX.lock"
-        rm -rf -- "$next" && mkdir -- "$next" && cp -p -- "$INDEX" "$next/index" || stop "không tạo được $next"
-        (umask 022 && GIT_INDEX_FILE="$next/index" git --work-tree="$next" restore --source="$1" --staged --worktree -- nginx/) || stop "không lấy được nginx/ của $1, xem lỗi git ở trên"
+        INDEX_LOCKED=1
+        mkdir -- "$INDEX_NEXT" && cp -p -- "$INDEX" "$INDEX_NEXT/index" || stop "không tạo được $INDEX_NEXT"
+        (umask 022 && GIT_INDEX_FILE="$INDEX_NEXT/index" git --work-tree="$INDEX_NEXT" restore --source="$1" --staged --worktree -- nginx/) || stop "không lấy được nginx/ của $1, xem lỗi git ở trên"
+        sync -f -- "$INDEX_NEXT" || stop "không đẩy được nginx/ của $1 xuống đĩa"
         check_nginx_tree
         kept="$OPS/nginx-$(date -u +%Y%m%dT%H%M%SZ)-$$"
         mkdir -- "$kept" || stop "không tạo được $kept"
         echo "Cất nginx/ hiện có vào $kept"
         CHANGED=1
         [ ! -e nginx ] || mv -T -- nginx "$kept/nginx" || stop "không dời được nginx/ sang $kept"
-        mv -T -- "$next/nginx" nginx || stop "không đặt được nginx/ mới: có người vừa ghi vào đúng chỗ ấy"
-        mv -T -- "$next/index" "$INDEX" || stop "không đặt được index mới của git"
-        rm -rf -- "$INDEX_LOCK" "$next"
-        INDEX_LOCK=""
+        mv -T -- "$INDEX_NEXT/nginx" nginx || stop "không đặt được nginx/ mới: có người vừa ghi vào đúng chỗ ấy"
+        mv -T -- "$INDEX_NEXT/index" "$INDEX" || stop "không đặt được index mới của git"
+        release_index
     fi
     CHANGED=1
     sed -i "s/^$FLAG=.*\$/$FLAG=$2/" .env.production
