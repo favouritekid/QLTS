@@ -138,7 +138,7 @@ lock_busy() {
         echo "Đó là bước cuối của một lượt đổi bản đã chết. Đợi nó tự xong, tối đa $STEP_GRACE giây" >&2
     fi
     exec 9>> "$LOCK"
-    for signal in none TERM KILL; do
+    for signal in none ${dead:+TERM KILL}; do
         case "$signal" in
             # Chỉ báo cho `timeout`, nó chuyển lời cho cả bước: script con còn phải kịp vô hiệu marker.
             TERM) echo "Chưa xong: dừng nó, tối đa $STEP_GRACE giây nữa" >&2; signal_run "$dead" TERM timeout ;;
