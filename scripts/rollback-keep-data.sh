@@ -88,7 +88,7 @@ cd "$(dirname "$0")/.."
 # Khoá bận: in ai đang giữ. Chỉ đưa lệnh `kill` khi MỌI tiến trình ấy là lệnh con của một lượt đổi bản đã chết; giết một lượt
 # deploy đang chạy thì hỏng nặng hơn là chờ.
 lock_busy() {
-    local pid pids owner timers="" state=dead
+    local pid pids owner timers="" state=dead hint
     exec 9>&-
     pids=$(find /proc/[0-9]*/fd -lname "$LOCK" 2>/dev/null | cut -d/ -f3 | sort -un | tr '\n' ' ') || true
     [ -n "$pids" ] || stop "khoá $LOCK vừa bận, nay không còn ai giữ. Chạy lại đúng lệnh này"
@@ -107,7 +107,14 @@ lock_busy() {
         foreign) stop "đang có lượt deploy hoặc một lệnh vận hành khác. Chờ nó xong rồi chạy lại, đừng giết nó" ;;
         alive) stop "một lượt đổi bản khác đang chạy. Chờ nó xong rồi chạy lại" ;;
     esac
-    stop "lượt đổi bản trước đã chết nhưng bước cuối của nó còn chạy. Chờ thì nó tự xong hoặc tự dừng, tối đa $(((STEP_LIMIT + STEP_GRACE) / 60)) phút. Không chờ được thì gõ: kill${timers:- $pids}; đợi $STEP_GRACE giây rồi chạy lại đúng lệnh này"
+    # Hết `timeout` nghĩa là bước ấy đã được bảo dừng: script con dừng, lệnh Docker nó gọi thì không (`docker run` đang đợi một
+    # Docker treo thì nuốt tín hiệu). Bảo dừng lần nữa cũng vậy, và không còn ai canh giờ để dừng hẳn nó.
+    if [ -n "$timers" ]; then
+        hint="Chờ thì nó tự xong hoặc tự dừng, tối đa $(((STEP_LIMIT + STEP_GRACE) / 60)) phút. Không chờ được thì gõ: kill$timers"
+    else
+        hint="Nó đã được bảo dừng mà chưa dừng, thường vì Docker treo. Gõ: kill -KILL ${pids% }"
+    fi
+    stop "lượt đổi bản trước đã chết nhưng bước cuối của nó còn chạy. $hint; đợi $STEP_GRACE giây rồi chạy lại đúng lệnh này"
 }
 
 # field <khoá ở cột 1> <số cột> <tệp>: marker và bản kê đều là tệp phân tách bằng tab.

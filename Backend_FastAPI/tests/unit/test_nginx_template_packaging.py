@@ -5821,12 +5821,14 @@ GOC="@GOC@"; MAY="$GOC/may"; MARKER="$GOC/ops/last-deploy.marker"
 # Dòng nhật ký kèm tên mọi biến mang giá trị `sot-lai`, tức biến lẽ ra không được tới tay script con.
 ghi() { echo "$1$(env | sed -n 's/^\([A-Z_]*\)=sot-lai$/ SÓT:\1/p' | tr -d '\n')" >> "$GOC/lenh.log"; }
 # hong <chỗ>: tệp cùng tên trong `hong/` ghi cách hỏng. `chet` = SIGKILL cả script, lệnh canh giờ lẫn lệnh con, như mất
-# điện: không trap nào chạy. `treo` = được bảo dừng thì dọn dẹp hơn một giây rồi mới thoát. `li` = không chịu dừng.
+# điện: không trap nào chạy. `treo` = được bảo dừng thì dọn dẹp hơn một giây rồi mới thoát. `li` = không chịu dừng. `chau-li` =
+# script con chịu dừng, còn lệnh Docker nó gọi thì không.
 hong() {
     case "$(cat "$GOC/hong/$1" 2>/dev/null)" in
         chet) kill -9 "$(cat "$MAY/pid")" "$PPID" "$$" ;;
         treo) trap 'sleep 0.5; sleep 0.5; sleep 0.5; exit 1' TERM; sleep 300 & wait "$!"; exit 1 ;;
         li) trap '' TERM; sleep 300; exit 1 ;;
+        chau-li) (trap '' TERM; exec -a docker sleep 300); exit 1 ;;
         do) echo "giả: $1 đỏ" >&2; exit 1 ;;
         sua-nginx) printf 'sua giua chung' > nginx/nginx.conf ;;
         stage-nginx) printf 'sua giua chung' > nginx/nginx.conf; "@GIT@" add -- nginx/nginx.conf; printf moi > nginx/nginx.conf ;;
@@ -6289,9 +6291,9 @@ def _doc_het(fd: int) -> str:
     return ra.decode("utf-8", "replace")
 
 
-def _chay_toi_luc_treo(may: _MayGia) -> tuple[subprocess.Popen, int]:
+def _chay_toi_luc_treo(may: _MayGia, cach: str = "treo") -> tuple[subprocess.Popen, int]:
     """`to-old` treo ở chỗ vừa thay backend, còn giữ khoá."""
-    may.hong("thay-backend", "treo")
+    may.hong("thay-backend", cach)
     tien_trinh, ban_phim = may.chay_trong_cua_so("to-old")
     _doi(lambda: may.trang_thai()["container"]["backend"] == "running cu-backend", 40)
     return tien_trinh, ban_phim
@@ -6320,6 +6322,30 @@ def test_doi_ban_script_chet_ma_buoc_cuoi_con_treo_thi_van_chay_lai_duoc(tmp_pat
         os.close(ban_phim)
     may.het_hong()
     may.dat_script()
+    _phai_dat(may, "to-old")
+
+
+@_can_khoa_that
+def test_doi_ban_lenh_docker_khong_chiu_dung_thi_dua_lenh_kill_dut_diem(tmp_path):
+    """Script con chết ngay khi được bảo dừng, `timeout` thoát theo, còn lệnh Docker nó gọi vẫn sống và giữ khoá. Đưa lại lệnh
+    `kill` thường thì người trực gõ bao nhiêu lần cũng vẫn thấy báo bận."""
+    may = _MayGia(tmp_path, khoa_that=True, STEP_LIMIT=50, STEP_GRACE=2)
+    luot_truoc, ban_phim = _chay_toi_luc_treo(may, "chau-li")
+    luot_truoc.kill()
+    luot_truoc.wait(10)
+    kq = _phai_dung_khi_chua_doi_gi(may, "lượt đổi bản trước đã chết", "to-new")
+    timeout = re.search(r"gõ: kill (\d+);", kq.stderr)
+    assert timeout, _ra(kq)
+    os.kill(int(timeout[1]), signal.SIGTERM)
+    time.sleep(4)  # quá STEP_GRACE: `timeout` đã thoát cùng script con nên không còn ai dừng hẳn lệnh Docker ấy
+    kq = _phai_dung_khi_chua_doi_gi(may, "đã được bảo dừng mà chưa dừng", "to-new")
+    dut_diem = re.search(r"Gõ: kill -KILL((?: \d+)+);", kq.stderr)
+    assert dut_diem, _ra(kq)
+    for pid in dut_diem[1].split():
+        os.kill(int(pid), signal.SIGKILL)
+    _doi(may.khoa_ranh, 5)
+    os.close(ban_phim)
+    may.het_hong()
     _phai_dat(may, "to-old")
 
 
