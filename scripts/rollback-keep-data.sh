@@ -10,7 +10,8 @@
 #   bash scripts/rollback-keep-data.sh before-deploy  # trả tệp trên đĩa về HEAD, ngay trước khi deploy bản khác
 #
 # `to-old` và `to-new` chạy lại được từ MỌI chỗ dừng dở (bước đỏ, Docker treo, rớt mạng, tắt máy): mỗi lệnh tự đưa cả năm
-# dịch vụ, thư mục `nginx/` và cờ migration về trọn một bản. Chỉ dòng `ĐẠT` mới là xong.
+# dịch vụ, thư mục `nginx/` và cờ migration về trọn một bản. Chỉ dòng `HOÀN TẤT` mới là xong: `ĐẠT` ở giữa là lời của từng
+# script con.
 #
 # Script này chỉ xếp thứ tự và đo. Bốn dịch vụ ứng dụng và marker do `rollback-up.sh` đổi, nginx do `nginx-apply.sh` đổi.
 # Không khôi phục CSDL, không `alembic downgrade`.
@@ -19,8 +20,8 @@ set -euo pipefail
 
 # Chạy trong môi trường TRỐNG, chỉ nhận tag lùi. Biến còn sót trong cửa sổ lệnh (cờ migration cũ, tệp compose hay tệp env
 # khác, tên cụm khác) thắng cả `.env.production` lẫn mặc định của các script con, nên không được lọt vào. Biến đánh dấu mang
-# PID của chính script (`exec` giữ nguyên PID): giá trị cũ còn sót không bỏ qua được bước này, và `lock_busy` nhận ra lệnh con
-# của một lượt đã chết.
+# PID của chính script (`exec` giữ nguyên PID): giá trị cũ còn sót không bỏ qua được bước này, và mọi lệnh con của lượt này nhận
+# ra được bằng dấu ấy, kể cả khi script đã chết.
 if [ "${QLTS_KEEP_DATA_PID:-}" != "$$" ]; then
     exec env -i HOME="${HOME:-/root}" PATH="$PATH" QLTS_KEEP_DATA_PID="$$" QLTS_ROLLBACK_TAG="${QLTS_ROLLBACK_TAG:-}" bash "$0" "$@"
 fi
@@ -39,8 +40,10 @@ FLAG=RUN_MIGRATIONS_ON_STARTUP
 COMPOSE=(docker compose -f docker-compose.yml --env-file .env.production --profile production)
 
 CHANGED=0
+INDEX_LOCK="" # `index.lock` của git mà lượt này đang giữ, xem `prepare`
 finish() {
     local rc=$?
+    [ -z "$INDEX_LOCK" ] || rm -f -- "$INDEX_LOCK"
     [ "$rc" -ne 0 ] || return 0
     if [ "$CHANGED" = 0 ]; then
         echo "Lượt này CHƯA đổi gì." >&2
@@ -53,24 +56,35 @@ stop() { printf 'DỪNG: %s\n' "$1" >&2; exit 1; }
 
 docker() { timeout -k 5 "$DOCKER_LIMIT" docker "$@" < /dev/null; }
 
+# signal_run <PID của lượt, nhiều lượt thì a|b> <tín hiệu> [tên lệnh]: gửi cho mọi tiến trình mang dấu của lượt ấy, trừ chính
+# script này. Đọc lại dấu ngay trước mỗi lần gửi: tiến trình thoát rồi thì số của nó có thể đã thuộc về một lệnh khác. Không gửi
+# theo nhóm tiến trình: mỗi `timeout` nằm trong script con lập một nhóm riêng.
+signal_run() {
+    local mark="QLTS_KEEP_DATA_PID=($1)" file pid
+    for file in $(grep -lszxE "$mark" /proc/[0-9]*/environ); do
+        pid="${file//[^0-9]/}"
+        [ "$pid" != "$$" ] && grep -qszxE "$mark" "$file" || continue
+        [ -z "${3:-}" ] || [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = "$3" ] || continue
+        kill "-$2" "$pid" 2>/dev/null || true
+    done
+}
+
 # step <lệnh…>: chạy một script con. Chạy nền rồi `wait` để Ctrl-C có tác dụng ngay: `timeout` ở nhóm khác nên bàn phím không
 # tới nó, còn bash thì đợi lệnh đang chạy xong mới xét tới trap.
+#
+# Bước đã thoát thì không gì của nó được ở lại giữ khoá. `timeout` thoát theo script con, nên lệnh Docker nào được bảo dừng mà
+# không dừng thì không còn ai dừng hẳn nó: Compose 5.3.1 đang vẽ tiến độ ra cửa sổ lệnh mà bị ngắt thì đứng mãi, dù Docker vẫn
+# trả lời (đo 40/40 lần, 5.8.1 thì không).
 STEP_PID=""
 step() {
     local rc=0 started=$SECONDS
     timeout -k "$STEP_GRACE" "$STEP_LIMIT" "$@" < /dev/null &
     STEP_PID=$!
     wait "$STEP_PID" || rc=$?
-    end_step
+    STEP_PID=""
+    signal_run "$$" KILL
     [ "$rc" -eq 0 ] || [ $((SECONDS - started)) -lt "$STEP_LIMIT" ] || echo "Quá $STEP_LIMIT giây mà chưa xong, đã dừng: $*" >&2
     return "$rc"
-}
-# Bước đã thoát thì không gì của nó được ở lại giữ khoá. `timeout` thoát theo script con, nên lệnh Docker nào được bảo dừng mà
-# không dừng thì không còn ai dừng hẳn nó: Compose 5.3.1 đang vẽ tiến độ ra cửa sổ lệnh mà bị ngắt thì đứng mãi, dù Docker vẫn
-# trả lời (đo 40/40 lần, 5.8.1 thì không). Nhóm tiến trình của bước mang số của `timeout`.
-end_step() {
-    kill -KILL -- "-$STEP_PID" 2>/dev/null || true
-    STEP_PID=""
 }
 # Rớt mạng thì khác: script này chết còn bước đang chạy thì chưa, lượt sau gặp nó ở `lock_busy`.
 interrupt() {
@@ -79,8 +93,8 @@ interrupt() {
         echo "Đang dừng bước đang chạy, tối đa $STEP_GRACE giây" >&2
         kill "$STEP_PID" 2>/dev/null || true
         wait "$STEP_PID" || true
-        end_step
     fi
+    signal_run "$$" KILL
     exit 130
 }
 trap interrupt INT TERM
@@ -93,10 +107,11 @@ case "$ACTION" in
 esac
 cd "$(dirname "$0")/.."
 
-# Khoá bận: in ai đang giữ. Chỉ đưa lệnh `kill` khi MỌI tiến trình ấy là lệnh con của một lượt đổi bản đã chết; giết một lượt
-# deploy đang chạy thì hỏng nặng hơn là chờ.
+# Khoá bận. Còn một lượt đang sống, deploy hay đổi bản, thì chỉ bảo chờ: giết nó hỏng nặng hơn là đợi. Chỉ còn bước cuối của một
+# lượt đã chết thì đợi nó tự xong, quá hạn thì dừng nó như Ctrl-C vẫn làm, rồi lấy khoá đi tiếp: `to-old`, `to-new` về trọn một
+# bản được từ mọi chỗ dở dang. Không đưa lệnh `kill` cho người trực gõ: tới lúc gõ, số tiến trình có thể đã thuộc về lệnh khác.
 lock_busy() {
-    local pid pids owner holders="" timers="" state=dead hint
+    local pid pids owner dead="" holders="" state=dead signal
     exec 9>&-
     pids=$(find /proc/[0-9]*/fd -lname "$LOCK" 2>/dev/null | cut -d/ -f3 | sort -un | tr '\n' ' ') || true
     for pid in $pids; do
@@ -109,23 +124,29 @@ lock_busy() {
             state=alive
         fi
         holders="$holders $pid"
-        [ "$(cat "/proc/$pid/comm" 2>/dev/null)" != timeout ] || timers="$timers $pid"
+        dead="$dead${dead:+|}${owner#*=}"
     done
-    [ -n "$holders" ] || stop "khoá $LOCK vừa bận, nay không còn ai giữ. Chạy lại đúng lệnh này"
-    echo "Đang giữ khoá (PID, đã chạy bao lâu, lệnh):" >&2
-    ps -o pid= -o etime= -o args= -p "${holders# }" 2>/dev/null | cut -c1-200 >&2 || true
-    case "$state" in
-        foreign) stop "đang có lượt deploy hoặc một lệnh vận hành khác. Chờ nó xong rồi chạy lại, đừng giết nó" ;;
-        alive) stop "một lượt đổi bản khác đang chạy. Chờ nó xong rồi chạy lại" ;;
-    esac
-    # Hết `timeout` nghĩa là bước ấy đã được bảo dừng: script con dừng, lệnh Docker nó gọi thì không, và không còn ai để dừng hẳn
-    # nó (xem `end_step`; ở đây script gọi nó đã chết). `docker run` gặp Docker treo sau khi đã tạo container cũng thế.
-    if [ -n "$timers" ]; then
-        hint="Chờ thì nó tự xong hoặc tự dừng, tối đa $(((STEP_LIMIT + STEP_GRACE) / 60)) phút. Không chờ được thì gõ: kill$timers"
-    else
-        hint="Nó đã được bảo dừng mà không dừng. Gõ: kill -KILL$holders"
+    if [ -n "$holders" ]; then
+        echo "Đang giữ khoá (PID, đã chạy bao lâu, lệnh):" >&2
+        ps -o pid= -o etime= -o args= -p "${holders# }" 2>/dev/null | cut -c1-200 >&2 || true
+        case "$state" in
+            foreign) stop "đang có lượt deploy hoặc một lệnh vận hành khác. Chờ nó xong rồi chạy lại, đừng giết nó" ;;
+            alive) stop "một lượt đổi bản khác đang chạy. Chờ nó xong rồi chạy lại" ;;
+        esac
+        [ "$ACTION" != before-deploy ] || stop "lượt đổi bản trước đã chết mà bước cuối của nó còn chạy. Chạy to-old hoặc to-new tới dòng HOÀN TẤT trước"
+        CHANGED=1
+        echo "Đó là bước cuối của một lượt đổi bản đã chết. Đợi nó tự xong, tối đa $STEP_GRACE giây" >&2
     fi
-    stop "lượt đổi bản trước đã chết nhưng bước cuối của nó còn chạy. $hint; đợi $STEP_GRACE giây rồi chạy lại đúng lệnh này"
+    exec 9>> "$LOCK"
+    for signal in none TERM KILL; do
+        case "$signal" in
+            # Chỉ báo cho `timeout`, nó chuyển lời cho cả bước: script con còn phải kịp vô hiệu marker.
+            TERM) echo "Chưa xong: dừng nó, tối đa $STEP_GRACE giây nữa" >&2; signal_run "$dead" TERM timeout ;;
+            KILL) signal_run "$dead" KILL ;;
+        esac
+        ! flock -w "$STEP_GRACE" 9 || return 0
+    done
+    stop "khoá $LOCK vẫn bận. Chạy lại đúng lệnh này"
 }
 
 # field <khoá ở cột 1> <số cột> <tệp>: marker và bản kê đều là tệp phân tách bằng tab.
@@ -134,6 +155,11 @@ field() { awk -F'\t' -v k="$1" -v n="$2" '$1 == k {print $n}' "$3"; }
 # Cùng khoá với deploy.sh, giữ tới khi script này thoát: ba script con không tự giữ khoá nào.
 exec 9>> "$LOCK"
 flock -n 9 || lock_busy
+
+# `index.lock` mang tên script này là của một lượt đã chết: khoá trên đang ở trong tay nên không lượt nào khác còn sống.
+INDEX=$(git rev-parse --git-path index)
+INDEX_MARK=rollback-keep-data.sh
+! grep -qsxF "$INDEX_MARK" "$INDEX.lock" || rm -f -- "$INDEX.lock"
 
 OLD_TAG="${QLTS_ROLLBACK_TAG:-}"
 [ -n "$OLD_TAG" ] || stop "chưa export QLTS_ROLLBACK_TAG (tên thư mục trong $OPS)"
@@ -185,7 +211,7 @@ nginx_at() {
 }
 
 # marker_sha <tệp>: bản mà marker ghi, rỗng khi marker hỏng khuôn. Cùng luật với Step 3b của deploy.sh: dễ hơn thì
-# `before-deploy` báo ĐẠT rồi deploy lại dừng.
+# `before-deploy` báo HOÀN TẤT rồi deploy lại dừng.
 marker_sha() {
     awk -F'\t' -v model="$APP_SERVICES nginx" '
         function hex(s, n) { return length(s) == n && s !~ /[^0-9a-f]/ }
@@ -200,6 +226,7 @@ marker_sha() {
 
 # Bản mà CẢ năm dịch vụ đang chạy trọn: marker ghi bản ấy và mọi container chạy đúng ảnh marker ghi. In rỗng khi không
 # trọn bản nào, cũng là lúc deploy.sh dừng ở Step 3b. Không tin riêng marker: máy tắt giữa lúc đổi thì nó còn nguyên bản trước.
+# Không so mã container: gạt cần đóng băng tuyển sinh là dựng lại backend bằng chính ảnh ấy, marker giữ mã cũ mà vẫn đúng bản.
 running_sha() {
     local sha service cid
     [ -f "$MARKER" ] || return 0
@@ -231,7 +258,13 @@ pages_ok() {
     done
 }
 
-# Máy đã ở TRỌN bản đích chưa: năm container và marker, cờ trong backend đang chạy, trang web. Chưa thì WHY nói chỗ đầu tiên.
+# files_at <bản> <giá trị cờ>: tệp trên đĩa đã đúng bản ấy chưa. Chưa thì WHY nói chỗ đầu tiên.
+files_at() {
+    nginx_at "$1" || { WHY="nginx/ còn khác $1"; return 1; }
+    [ "$(grep "^$FLAG=" .env.production)" = "$FLAG=$2" ] || { WHY="$FLAG trong .env.production còn khác $2"; return 1; }
+}
+
+# Máy đang CHẠY trọn bản đích chưa: năm container và marker, cờ trong backend đang chạy, trang web. Chưa thì WHY nói chỗ đầu tiên.
 at_target() {
     [ "$(running_sha)" = "$TARGET" ] || { WHY="năm dịch vụ và marker chưa ở trọn bản $TARGET, xem dòng 'marker CHƯA ghi' nếu có ở trên"; return 1; }
     [ "$(running_flag)" = "$TARGET_FLAG" ] || { WHY="backend đang chạy với $FLAG khác $TARGET_FLAG"; return 1; }
@@ -243,6 +276,8 @@ at_target() {
 #   * `nginx/`: cổng nội dung của `nginx-apply.sh` so ảnh nginx với cây này. Dời cả thư mục đi rồi mới lấy bản đích ra: không
 #     mất gì kể cả khi có người vừa lưu tệp sau phép kiểm, và tệp chỉ có ở bản kia không sót lại (`git restore` chỉ xoá tệp nó
 #     đang biết). Kiểm lại NGAY trước khi dời, vì lập kế hoạch mất cả phút.
+#   * Phần đã `git add` thì không dời đi được như thế, nên giữ khoá index của git từ trước lần kiểm ấy tới khi đặt xong index mới,
+#     đúng giao thức của git: `git add` của người khác bị từ chối, thay vì chen vào giữa rồi bị index mới đè mất.
 #   * Cờ migration: ảnh cũ không biết mốc lược đồ mới, để nó tự chạy migration thì nó dừng ngay, lặp mãi, cả trang web mất.
 #     Ghi vào TỆP: thiếu trong tệp thì lần `up` sau dựng lại backend không có cờ.
 #   * Container đã tạo mà chưa chạy: Compose bị ngắt giữa lúc thay container thì để lại một cái như thế. Lần sau Compose 5.8.1
@@ -250,27 +285,31 @@ at_target() {
 #     deploy.sh cần đúng ba container ấy để đi tiếp.
 # `nginx/` trước: trả về HEAD mà dừng giữa chừng thì cờ false còn sót không làm hỏng lượt deploy sau, `nginx/` cũ thì có.
 prepare() {
-    local line kept stuck
+    local line kept stuck next="$INDEX.$INDEX_MARK"
     line=$(grep "^$FLAG=" .env.production) || line=""
     case "$line" in
         "" | "$FLAG=true" | "$FLAG=false") ;;
         *) stop ".env.production phải có nhiều nhất MỘT dòng $FLAG, giá trị true hoặc false" ;;
     esac
     if ! nginx_at "$1"; then
-        [ ! -e "$(git rev-parse --git-path index.lock)" ] || stop "còn tệp .git/index.lock của một lệnh git bị ngắt. Chắc không có lệnh git nào đang chạy thì xoá nó rồi chạy lại"
+        (set -C && echo "$INDEX_MARK" > "$INDEX.lock") 2>/dev/null || stop "không giữ được $INDEX.lock: một lệnh git đang chạy, hoặc đã bị ngắt giữa chừng. Chắc không còn lệnh git nào thì xoá tệp ấy rồi chạy lại"
+        INDEX_LOCK="$INDEX.lock"
         check_nginx_tree
         kept="$OPS/nginx-$(date -u +%Y%m%dT%H%M%SZ)-$$"
-        mkdir -- "$kept" && cp -- "$(git rev-parse --git-path index)" "$kept/git-index" || stop "không tạo được $kept"
+        rm -f -- "$next" "$next.lock"
+        mkdir -- "$kept" && cp -p -- "$INDEX" "$next" || stop "không tạo được $kept hoặc $next"
+        echo "Cất nginx/ hiện có vào $kept"
         CHANGED=1
         [ ! -e nginx ] || mv -T -- nginx "$kept/nginx" || stop "không dời được nginx/ sang $kept"
-        echo "nginx/ trước khi đổi được cất ở $kept"
-        (umask 022 && git restore --source="$1" --staged --worktree -- nginx/) || stop "không lấy được nginx/ của $1, xem lỗi git ở trên"
-        nginx_at "$1" || stop "nginx/ còn khác $1"
+        (umask 022 && GIT_INDEX_FILE="$next" git restore --source="$1" --staged --worktree -- nginx/) || stop "không lấy được nginx/ của $1, xem lỗi git ở trên"
+        mv -T -- "$next" "$INDEX" || stop "không đặt được index mới của git"
+        rm -f -- "$INDEX_LOCK"
+        INDEX_LOCK=""
     fi
     CHANGED=1
     sed -i "s/^$FLAG=.*\$/$FLAG=$2/" .env.production
     [ -n "$line" ] || printf '\n%s=%s\n' "$FLAG" "$2" >> .env.production
-    [ "$(grep "^$FLAG=" .env.production)" = "$FLAG=$2" ] || stop "$FLAG trong .env.production chưa thành $2"
+    files_at "$1" "$2" || stop "$WHY"
     # shellcheck disable=SC2086
     stuck=$("${COMPOSE[@]}" ps -aq --status created $APP_SERVICES nginx) || stop "không hỏi được Docker có container nào tạo dở"
     # shellcheck disable=SC2086
@@ -279,7 +318,7 @@ prepare() {
 
 # switch_to <tag> <bản kê>: đưa máy về bản đích.
 switch_to() {
-    local plan="rollback_plan_$1.txt" nginx_image nginx_cid
+    local plan="rollback_plan_$1.txt" nginx_image nginx_cid left="$MARKER.stale-$(date -u +%Y%m%dT%H%M%SZ)-$$"
     export QLTS_ROLLBACK_TAG="$1" QLTS_ROLLBACK_MANIFEST="$2" QLTS_ROLLBACK_LOCAL_ONLY=1
 
     # Step 1: kiểm tài sản + lập kế hoạch. CHƯA đổi gì. `plan` không ghi đè nên có tệp rồi thì dùng lại; `apply` tự kiểm ảnh
@@ -295,6 +334,9 @@ switch_to() {
     prepare "$TARGET" "$TARGET_FLAG"
 
     # Step 3: bốn dịch vụ ứng dụng. Từ đây tới hết Step 4 có lúc trang web chưa vào được.
+    # Chép marker ra trước: hai bản dùng chung một ảnh nginx thì ngay lần `apply` này cả năm ảnh đã khớp bản đích, và marker của
+    # bản đang rời bị ghi đè chứ không được đổi tên. Mất nó thì `to-new` không còn biết dựng lại bản mới từ ảnh nào.
+    [ ! -f "$MARKER" ] || { cp -p -- "$MARKER" "$left" && sync -- "$left"; } || stop "không chép được $MARKER sang $left"
     step bash scripts/rollback-up.sh apply || exit 1
     # nginx chỉ hỏi địa chỉ backend / frontend lúc nó khởi động, mà Step 4 chỉ dựng lại nginx khi ảnh khác. Không áp cấu hình
     # nào ở đây; lệnh này hỏng thì Step 4 đo ra. Không có nginx nào đang chạy thì Step 4 tạo mới.
@@ -321,9 +363,9 @@ has_image() {
     return 1
 }
 
-# Marker để dựng lại bản MỚI: `rollback-up.sh` chỉ đổi tên marker cũ thành `.stale-…`, không xoá. Lấy bản mới nhất theo giờ ghi
-# BÊN TRONG: tên tệp không nói được giờ (đổi tên bằng tay thì là `.stale-tay`). Bản hỏng khuôn hay mất ảnh thì bỏ qua, không
-# để nó che bản tốt phía sau.
+# Marker để dựng lại bản MỚI: `rollback-up.sh` đổi tên marker cũ thành `.stale-…`, `switch_to` chép ra một bản cũng mang tên ấy. Lấy
+# bản mới nhất theo giờ ghi BÊN TRONG: tên tệp không nói được giờ (đổi tên bằng tay thì là `.stale-tay`). Bản hỏng khuôn hay mất
+# ảnh thì bỏ qua, không để nó che bản tốt phía sau.
 newest_marker() {
     local marker service image at best="" best_at=""
     for marker in "$MARKER" "$MARKER".stale-*; do
@@ -362,9 +404,11 @@ check_nginx_tree
 
 if [ "$ACTION" = "before-deploy" ]; then
     RUNNING=$(running_sha)
-    [ -n "$RUNNING" ] || stop "năm dịch vụ chưa ở trọn một bản nên deploy.sh sẽ dừng. Chạy to-old hoặc to-new tới dòng ĐẠT trước"
+    [ -n "$RUNNING" ] || stop "năm dịch vụ chưa ở trọn một bản nên deploy.sh sẽ dừng. Chạy to-old hoặc to-new tới dòng HOÀN TẤT trước"
     prepare "$NEW_SHA" true
-    echo "ĐẠT: deploy được rồi. Tệp trên đĩa đã về HEAD, máy đang chạy trọn bản $RUNNING"
+    # Trang web hỏng thì không chặn: deploy bản đã sửa chính là cách chữa. Nhưng phải nói ra.
+    pages_ok && WHY="trang web vào được" || WHY="nhưng TRANG WEB ĐANG HỎNG: $WHY"
+    echo "HOÀN TẤT: deploy được rồi. Tệp trên đĩa đã về HEAD. Năm dịch vụ đang ở trọn bản $RUNNING, $WHY"
     exit 0
 fi
 
@@ -377,5 +421,5 @@ else
     make_new_manifest
     switch_to "$NEW_TAG" "$NEW_MANIFEST"
 fi
-at_target || stop "$WHY"
-echo "ĐẠT: trang web đang chạy trọn bản $TARGET"
+at_target && files_at "$TARGET" "$TARGET_FLAG" || stop "$WHY"
+echo "HOÀN TẤT: trang web đang chạy trọn bản $TARGET"

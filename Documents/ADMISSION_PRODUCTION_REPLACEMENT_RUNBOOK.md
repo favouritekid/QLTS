@@ -913,6 +913,11 @@ Estimate recovery: 1-2h
 ```
 
 ```bash
+# Step 0: GIỮ KHOÁ DEPLOY tới hết §8.1, Step 8 mới nhả. `rollback-up.sh`, `nginx-apply.sh` và `pg_restore` không tự giữ khoá
+# nào: thiếu dòng này thì một lượt deploy, hay `rollback-keep-data.sh` của §8.5, đổi container đồng thời được. Khoá nhả khi
+# shell này thoát: mở shell mới thì chạy lại đúng dòng này trước khi đi tiếp.
+exec 9>>/run/lock/qlts-deploy.lock && flock -n 9 || { echo "Khoá deploy đang bận: có lượt deploy hoặc đổi bản khác đang chạy. Chờ nó xong — DỪNG"; exit 1; }
+
 # Step 1: Re-freeze admission (block writes during rollback window)
 # Edit .env.production: ADMISSION_FROZEN=true + NGINX_ADMISSION_FROZEN=true
 # Rồi theo §6.1b — quy trình DUY NHẤT. Đây là thời điểm TỆ NHẤT để cần gạt câm:
@@ -1072,8 +1077,8 @@ cat prod_${DATE}_pre_cutover.dump | \
 # `|| exit 1` dừng khối lệnh: đó là để bạn ĐỌC, không phải lùi hỏng. Đi tiếp như sau:
 #   1. Dòng ấy nói marker cũ "KHÔNG vô hiệu được" ⇒ chạy NGAY lệnh `mv -T … .stale-tay` mà
 #      script vừa in (marker cũ còn nói SHA bản lỗi), trước mọi việc khác.
-#   2. KHÔNG lặp Step 3 / Step 4, KHÔNG `up` tay. Shell đã thoát ⇒ mở shell mới, nạp lại
-#      `QLTS_ROLLBACK_TAG` (Step 2) và `DATE`.
+#   2. KHÔNG lặp Step 3 / Step 4, KHÔNG `up` tay. Shell đã thoát ⇒ mở shell mới, lấy lại khoá
+#      (Step 0), nạp lại `QLTS_ROLLBACK_TAG` (Step 2) và `DATE`.
 #   3. Chạy tiếp TỪ DÒNG NGAY SAU lệnh apply vừa dừng: sau Step 4 là Step 5; sau Step 5 là
 #      `source .env.production` + Step 5b (BẮT BUỘC — bước duy nhất đưa nginx về ảnh bản lùi);
 #      sau Step 7 là `nginx-apply.sh` + curl.
@@ -1281,6 +1286,7 @@ print("✓ không còn credential nào cho ghcr.io trong config.json")
 PY
 # ⚠️ Sau bước này, chạy lại `rollback-preflight.sh` sẽ ĐỎ với thông báo
 # "CHƯA ĐĂNG NHẬP" — đó là trạng thái ĐÚNG và mong muốn, không phải hỏng hóc.
+exec 9>&-   # nhả khoá của Step 0
 ```
 
 ### 8.2. KHÔNG rollback nửa vời
@@ -1339,7 +1345,7 @@ export QLTS_ROLLBACK_TAG="<tên thư mục trong /opt/qlts-ops/rollback, do depl
 bash scripts/rollback-keep-data.sh to-old
 ```
 
-**Chỉ dòng `ĐẠT` mới là xong.** Ba lệnh, cùng một `QLTS_ROLLBACK_TAG`:
+**Chỉ dòng `HOÀN TẤT` mới là xong**; các dòng `ĐẠT` ở giữa là lời của từng bước. Ba lệnh, cùng một `QLTS_ROLLBACK_TAG`:
 
 | Muốn | Lệnh |
 |---|---|
@@ -1349,16 +1355,24 @@ bash scripts/rollback-keep-data.sh to-old
 
 Dừng dở ở đâu cũng vậy (bước đỏ, Docker treo, rớt mạng, tắt máy): sửa nguyên nhân rồi chạy lại `to-old`, hoặc chạy `to-new`. Mỗi lệnh tự đưa năm dịch vụ, marker, thư mục `nginx/` và cờ migration về trọn một bản, không cần biết lượt trước dừng ở bước nào. Đừng deploy lúc dở dang: marker có thể đã bị vô hiệu nên `deploy.sh` dừng ở Step 3b, và `before-deploy` cũng từ chối.
 
-**Đang chạy mà muốn dừng:** bấm Ctrl-C, đợi dấu nhắc trở lại (tối đa 1 phút), rồi chạy lại. Bước nào treo cũng tự dừng sau 15 phút. Rớt mạng: nối lại rồi chạy lại đúng lệnh ấy; bước đang chạy có thể chưa dừng, khi đó script báo khoá đang bận.
+**Đang chạy mà muốn dừng:** bấm Ctrl-C, đợi dấu nhắc trở lại (tối đa 1 phút), rồi chạy lại. Bước nào treo cũng tự dừng sau 15 phút. Rớt mạng: nối lại rồi chạy lại đúng lệnh ấy; bước cuối của lượt trước còn chạy thì lượt mới tự đợi nó, quá 1 phút thì tự dừng nó, rồi đi tiếp.
 
-- Báo khoá đang bận ⇒ script in ra ai đang giữ. Một lượt deploy hay một lượt đổi bản khác đang chạy: chờ, đừng giết nó. Lượt trước đã chết mà bước cuối của nó còn chạy: chờ nó tự xong, tối đa 16 phút; không chờ được thì gõ đúng lệnh `kill` mà script in ra, đợi 60 giây, chạy lại. Vẫn báo bận thì nó in ra lệnh mạnh hơn, làm lại như thế.
+- Báo đang có lượt deploy hay lượt đổi bản khác ⇒ script in ra ai đang giữ khoá. Chờ nó xong rồi chạy lại, đừng giết nó.
 - Báo Docker lỗi hoặc không trả lời ⇒ `systemctl status docker`; Docker trả lời lại rồi mới chạy lại.
-- Báo `nginx/` có phần sửa tay ⇒ chép ra ngoài kho, chạy `git restore --source=HEAD --staged --worktree -- nginx/`, chạy lại. Báo có tệp ngoài git ⇒ chuyển tệp ấy ra ngoài kho, chạy lại.
-- Lỡ sửa `nginx/` đúng lúc script đang chạy ⇒ phần sửa còn ở `/opt/qlts-ops/rollback/nginx-<giờ UTC>-<số>/`, nơi script cất thư mục trước khi đổi: tệp trên đĩa ở `nginx/`, phần đã `git add` ở `git-index`. Không cần nữa thì xoá.
-- Báo còn `.git/index.lock` ⇒ một lệnh git bị ngắt giữa chừng. Chắc chắn không còn lệnh git nào chạy thì xoá tệp ấy, chạy lại.
+- Báo `nginx/` có phần sửa tay ⇒ chạy khối dưới rồi chạy lại. Nó cất cả tệp trên đĩa lẫn phần đã `git add` (phần này có thể KHÁC tệp trên đĩa) trước khi trả `nginx/` về HEAD:
+
+  ```bash
+  d=/root/nginx-sua-tay-$(date +%Y%m%d-%H%M%S)
+  mkdir "$d" && cp -a nginx "$d/" && git diff --cached --binary HEAD -- nginx/ > "$d/da-git-add.diff" \
+      && git restore --source=HEAD --staged --worktree -- nginx/
+  ```
+
+- Báo có tệp ngoài git ⇒ chuyển tệp ấy ra ngoài kho, chạy lại.
+- Lỡ sửa `nginx/` đúng lúc script đang chạy ⇒ phần sửa còn ở `/opt/qlts-ops/rollback/nginx-<giờ UTC>-<số>/nginx/`, nơi script cất thư mục trước khi đổi. `git add` trong lúc ấy thì git từ chối. Không cần nữa thì xoá.
+- Báo không giữ được `.git/index.lock` ⇒ một lệnh git đang chạy, hoặc đã bị ngắt giữa chừng. Chắc chắn không còn lệnh git nào chạy thì xoá tệp ấy, chạy lại.
 - Backend khởi động lại liên tục, nhật ký có `Can't locate revision` ⇒ cờ migration chưa tới container. Dữ liệu không mất; chạy lại `to-old`.
-- `to-new` báo không marker nào còn đủ năm ảnh ⇒ bản ở HEAD chưa lên trọn lần nào, hoặc ảnh của nó đã bị dọn: chỉ về được bản cũ.
-- `deploy.sh` dừng vì `nginx/` trên đĩa khác HEAD ⇒ sau `before-deploy` lại có một lượt `to-old`. Chạy lại `before-deploy` tới dòng `ĐẠT` rồi deploy.
+- `to-new` báo không marker nào còn đủ năm ảnh ⇒ bản ở HEAD chưa lên trọn lần nào, hoặc ảnh của nó đã bị dọn: chỉ về được bản cũ. Bản cũ cũng không lên nổi ⇒ chạy `before-deploy`: nó nhận khi cả năm dịch vụ đã ở bản cũ, dù trang web đang hỏng, và lượt deploy bản đã sửa là đường ra. Nó từ chối thì báo owner, đừng gõ tay `docker compose up`.
+- `deploy.sh` dừng vì `nginx/` trên đĩa khác HEAD ⇒ sau `before-deploy` lại có một lượt `to-old`. Chạy lại `before-deploy` tới dòng `HOÀN TẤT` rồi deploy. Dừng vì `nginx/` bị chạm vào trong lúc dựng ảnh ⇒ có người vừa sửa; cất phần sửa như trên rồi deploy lại.
 - Đã làm mục 6b ⇒ sau cùng luôn kiểm `active_queues` (6b, "Sau khi tạo lại"), kể cả khi lệnh báo `CHƯA đổi gì`: celery-worker không bị tạo lại thì vẫn đang ngừng nhận việc, cho nó nghe lại theo "Cách lùi khi bỏ dở".
 - Lùi vẫn dùng tệp Compose của bản mới, nên biến môi trường bản mới thêm vào (ví dụ `TZ` của giao diện) có hiệu lực với cả ảnh cũ.
 

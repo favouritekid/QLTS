@@ -1729,6 +1729,18 @@ def test_b27_xv_runbook_8_1_dung_thu_tu_va_khong_up_tay():
     assert not up_tay, "§8.1 còn `docker compose … up` gõ tay chạm dịch vụ ứng dụng sau khi lập kế hoạch lùi: %s" % up_tay
 
 
+def test_runbook_8_1_giu_khoa_deploy_tu_dau_toi_cuoi():
+    """`rollback-up.sh`, `nginx-apply.sh`, `pg_restore` không tự giữ khoá nào. Thiếu khoá thì một lượt deploy, hay
+    `rollback-keep-data.sh`, đổi container ngay giữa lúc đang lùi."""
+    lenh = [l for _, l in _lenh_noi_dong("\n".join(_vung_8_1()))]
+    giu = [i for i, l in enumerate(lenh) if re.match(r"exec 9>>/run/lock/qlts-deploy\.lock && flock -n 9 \|\| .*\bexit 1\b", l)]
+    nha = [i for i, l in enumerate(lenh) if l == "exec 9>&-"]
+    doi_may = [i for i, l in enumerate(lenh)
+               if re.search(r"\bdocker compose\b.* (?:up|build|exec) |rollback-up\.sh apply|nginx-apply\.sh", l)]
+    assert len(giu) == len(nha) == 1 and len(doi_may) > 5, (giu, nha, doi_may)
+    assert giu[0] < min(doi_may) and max(doi_may) < nha[0], (giu, nha, doi_may)
+
+
 def test_b27_xv_claude_md_va_huong_dan_deploy_di_qua_script():
     claude = _doc(DUONG_CLAUDE_MD)
     muc = claude[claude.index("### Rollback"):]

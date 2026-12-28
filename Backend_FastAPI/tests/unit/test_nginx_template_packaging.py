@@ -5805,7 +5805,7 @@ def test_moi_loi_goi_nginx_apply_deu_co_build_nginx_dung_truoc():
 # ---------------------------------------------------------------------------
 # RUNBOOK §8.5: chạy THẬT scripts/rollback-keep-data.sh trên một máy chủ giả
 # ---------------------------------------------------------------------------
-# Hai câu hỏi: script báo `ĐẠT` thì máy có ở TRỌN một bản không, và dừng dở ở đâu thì chạy lại có về được không. Kho git
+# Hai câu hỏi: script báo `HOÀN TẤT` thì máy có ở TRỌN một bản không, và dừng dở ở đâu thì chạy lại có về được không. Kho git
 # là thật (hai commit); docker, curl và ba script con là bản giả, giữ trạng thái máy trong tệp. `flock` là bản giả, trừ các
 # ca về khoá. Kết luận đọc từ trạng thái ấy, không từ dòng chữ script in ra.
 _NAM_DICH_VU = ("backend", "celery-beat", "celery-worker", "frontend", "nginx")
@@ -5815,23 +5815,36 @@ _DUONG_MAY_CHU = {"/opt/qlts-ops/rollback": "ops", "/run/lock/qlts-deploy.lock":
 _ANH_8_5 = {"sha256:" + hashlib.sha256(f"{ban}-{s}".encode()).hexdigest(): f"{ban}-{s}"
             for ban in ("cu", "moi", "xua") for s in _NAM_DICH_VU}
 _MA_ANH_8_5 = {ten: ma for ma, ten in _ANH_8_5.items()}
+# Lời báo đạt mà script con THẬT in ra giữa chừng, khi cả lượt đổi bản còn chưa xong. Bản giả in đúng như thế.
+_LOI_DAT_GIUA_CHUNG = {
+    "rollback-preflight.sh": "ĐẠT — tài sản rollback sẵn sàng.",
+    "rollback-up.sh": "ĐẠT — bốn dịch vụ chạy ảnh tag $TAG.",
+    "nginx-verify.sh": "ĐẠT — nginx đang phục vụ thật qua TLS/SNI, cả backend lẫn frontend.",
+}
 
 _DAU_LENH_GIA = r"""#!/usr/bin/env bash
 GOC="@GOC@"; MAY="$GOC/may"; MARKER="$GOC/ops/last-deploy.marker"
 # Dòng nhật ký kèm tên mọi biến mang giá trị `sot-lai`, tức biến lẽ ra không được tới tay script con.
 ghi() { echo "$1$(env | sed -n 's/^\([A-Z_]*\)=sot-lai$/ SÓT:\1/p' | tr -d '\n')" >> "$GOC/lenh.log"; }
 # hong <chỗ>: tệp cùng tên trong `hong/` ghi cách hỏng. `chet` = SIGKILL cả script, lệnh canh giờ lẫn lệnh con, như mất
-# điện: không trap nào chạy. `treo` = được bảo dừng thì dọn dẹp hơn một giây rồi mới thoát. `li` = không chịu dừng. `chau-li` =
-# script con chịu dừng, còn lệnh Docker nó gọi thì không.
+# điện: không trap nào chạy. `treo` = được bảo dừng thì dọn dẹp hơn một giây rồi mới thoát. `cham` = để yên thì ba giây nữa tự
+# xong. `li` = không chịu dừng. `chau-li` = script con chịu dừng, còn lệnh Docker nó gọi thì không. `chau-li-nhom-rieng` = như
+# thế, mà lệnh Docker ấy chạy dưới một `timeout` nữa, như trong `rollback-up.sh`.
 hong() {
     case "$(cat "$GOC/hong/$1" 2>/dev/null)" in
         chet) kill -9 "$(cat "$MAY/pid")" "$PPID" "$$" ;;
-        treo) trap 'sleep 0.5; sleep 0.5; sleep 0.5; exit 1' TERM; sleep 300 & wait "$!"; exit 1 ;;
+        treo) trap 'sleep 0.5; sleep 0.5; sleep 0.5; : > "$MAY/da-don-dep"; exit 1' TERM; sleep 300 & wait "$!"; exit 1 ;;
+        cham) sleep 3; : > "$MAY/tu-xong" ;;
         li) trap '' TERM; sleep 300; exit 1 ;;
         chau-li) (trap '' TERM; exec -a docker sleep 300); exit 1 ;;
+        chau-li-nhom-rieng) timeout 299 "$BASH" -c 'trap "" TERM; exec -a docker sleep 300'; exit 1 ;;
         do) echo "giả: $1 đỏ" >&2; exit 1 ;;
         sua-nginx) printf 'sua giua chung' > nginx/nginx.conf ;;
-        stage-nginx) printf 'sua giua chung' > nginx/nginx.conf; "@GIT@" add -- nginx/nginx.conf; printf moi > nginx/nginx.conf ;;
+        # Sửa, `git add`, rồi trả tệp trên đĩa về như cũ: phần sửa chỉ còn trong index. Git từ chối thì tệp vẫn để nguyên.
+        stage-nginx) printf 'sua giua chung' > nginx/nginx.conf; ! "@GIT@" add -- nginx/nginx.conf || printf moi > nginx/nginx.conf ;;
+        stage-thang) (unset GIT_INDEX_FILE; blob=$(printf 'sua giua chung' | "@GIT@" hash-object -w --stdin)
+            ! "@GIT@" update-index --add --cacheinfo "100644,$blob,nginx/nginx.conf" || : > "$MAY/da-stage") ;;
+        doi-co) sed -i 's/^RUN_MIGRATIONS_ON_STARTUP=.*/RUN_MIGRATIONS_ON_STARTUP=true/' .env.production ;;
     esac
 }
 cot() { awk -F'\t' -v s="$1" -v n="$2" '$1 == s {print $n}' "$3"; }
@@ -5854,9 +5867,10 @@ hong preflight
 for s in $(cac_dich_vu); do
     grep -qxF "qlts-$s:$QLTS_ROLLBACK_TAG $(cot "$s" 3 "$QLTS_ROLLBACK_MANIFEST")" "$MAY/tag" || exit 1
 done
+echo "@DAT rollback-preflight.sh@"
 """,
     # Marker theo đúng hợp đồng của script thật: đỏ trước khi thay container thì còn nguyên, từ lúc thay thì mọi lối ra chưa
-    # ghi xong đều đổi tên nó, còn bị SIGKILL thì nó nằm lại với tên bản trước.
+    # ghi xong đều đổi tên nó, còn bị SIGKILL thì nó nằm lại với tên bản trước. Ghi được thì marker mới ĐÈ thẳng lên nó.
     "rollback-up.sh": r"""ghi "rollback-up $* nginx=$(cat nginx/nginx.conf)"
 ke_hoach="rollback_plan_$QLTS_ROLLBACK_TAG.txt"
 if [ "$1" = plan ]; then
@@ -5890,6 +5904,8 @@ for s in backend celery-beat celery-worker frontend; do
     fi
     hong "thay-$s$2"
 done
+TAG=$QLTS_ROLLBACK_TAG
+echo "@DAT rollback-up.sh@"
 for s in $(cac_dich_vu); do
     [ "$(cat "$MAY/$s")" = "running $(cot "$s" 3 "$QLTS_ROLLBACK_MANIFEST")" ] || { echo "marker CHƯA ghi" >&2; exit 0; }
 done
@@ -5900,7 +5916,8 @@ trap - EXIT
     printf '# marker-version\t2\n# deployed-sha\t%s\n# deployed-at\t%s\n# asset-skipped\tgia\n' \
         "$(cot '# git-rev' 2 "$QLTS_ROLLBACK_MANIFEST")" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     for s in $(cac_dich_vu); do printf '%s\t%s\tcid-%s\n' "$s" "$(cot "$s" 3 "$QLTS_ROLLBACK_MANIFEST")" "$s"; done
-} > "$MARKER"
+} > "$MARKER.tam"
+mv -T -- "$MARKER.tam" "$MARKER"
 """,
     # Chạy sẵn đúng ảnh thì nginx không được dựng lại, nên nó giữ nguyên địa chỉ đã biết và phép đo cuối đỏ.
     "nginx-apply.sh": r"""ghi "nginx-apply $1 ghim=$(awk -v m="$QLTS_NGINX_ANH_GHIM" '$1 == m {print $2}' "$MAY/ten-anh")"
@@ -5910,6 +5927,7 @@ case " $(anh "$cay-nginx") $([ "$cay" != moi ] || anh xua-nginx) " in
     *" $QLTS_NGINX_ANH_GHIM "*) ;;
     *) echo "G1: ảnh khác cây nginx/" >&2; exit 1 ;;
 esac
+echo "@DAT nginx-verify.sh@"
 if [ "$(cat "$MAY/nginx")" != "running $QLTS_NGINX_ANH_GHIM" ]; then
     tao_container nginx
     echo "running $QLTS_NGINX_ANH_GHIM" > "$MAY/nginx"
@@ -5926,13 +5944,18 @@ _LENH_GIA_8_5 = {
 [ "$#" -le 3 ] || echo /proc/999999999/fd/9
 exit "$rc"
 """,
-    # `sau-kiem`: ngay sau lần kiểm `nginx/` cuối cùng, ngay trước khi thư mục ấy bị dời đi.
+    # `sau-kiem`: ngay sau lần kiểm `nginx/` cuối cùng (lần đầu tiên sau khi lập kế hoạch), khi thư mục ấy chưa bị dời đi.
     "git": r"""[ "$1" != restore ] || hong chua-restore
 "@GIT@" "$@" || exit
 case "$*" in
     "restore "*) hong restore ;;
-    "rev-parse --git-path index") hong sau-kiem ;;
+    "ls-files --others -- nginx/")
+        ! grep -q '^rollback-up plan' "$GOC/lenh.log" || [ ! -e "$GOC/hong/sau-kiem" ] || { hong sau-kiem; rm "$GOC/hong/sau-kiem"; } ;;
 esac
+""",
+    "mv": r"""(PATH="${PATH#*:}"; mv "$@"); rc=$?
+[ "$*" != "${*#-T -- nginx }" ] && hong vua-doi-nginx
+exit "$rc"
 """,
     # Trả lời theo TỪNG trang. `dut-…`: đã gửi mã 200 rồi đứt khi đang tải: curl vẫn in 200 nhưng thoát 18.
     "curl": r"""case "$*" in
@@ -5992,13 +6015,19 @@ def _cay(goc: Path) -> dict[str, str]:
 
 class _MayGia:
     """Máy chủ giả đang chạy trọn bản MỚI, còn đủ ảnh hai bản. Bản mới sửa `nginx/nginx.conf`, THÊM một tệp trong `nginx/`
-    và sửa một tệp ngoài `nginx/`."""
+    và sửa một tệp ngoài `nginx/`. `chung_nginx`: bản mới không đụng `nginx/`, nên hai bản dùng chung một ảnh nginx."""
 
-    def __init__(self, goc: Path, khoa_that: bool = False, **han: int):
+    def __init__(self, goc: Path, khoa_that: bool = False, chung_nginx: bool = False, **han: int):
         self.goc, self.repo, self.goi = goc, goc / "repo", []
         self.sha: dict[str, str] = {}
-        for ban, them in (("cu", {}), ("moi", {"nginx/templates/chi-ban-moi.template": "moi"})):
-            for ten, noi_dung in {".gitignore": "nginx-test.env\n", "nginx/nginx.conf": ban, "ngoai-nginx.txt": ban, **them}.items():
+        cay_moi = {"nginx.conf": "moi", "templates/chi-ban-moi.template": "moi"}
+        self.cay = {"cu": cay_moi if chung_nginx else {"nginx.conf": "cu"}, "moi": cay_moi}
+        self.anh = {ban: {s: f"{ban}-{s}" for s in _NAM_DICH_VU} for ban in ("cu", "moi", "xua")}
+        if chung_nginx:
+            self.anh["cu"]["nginx"] = "moi-nginx"
+        for ban in ("cu", "moi"):
+            for ten, noi_dung in {".gitignore": "nginx-test.env\n", "ngoai-nginx.txt": ban,
+                                  **{f"nginx/{t}": nd for t, nd in self.cay[ban].items()}}.items():
                 _ghi_tep(self.repo / ten, noi_dung)
             if ban == "cu":
                 _git_8_5(self.repo, "init", "-q")
@@ -6009,8 +6038,8 @@ class _MayGia:
         _ghi_tep(self.env, "RUN_MIGRATIONS_ON_STARTUP=true\nDOMAIN=nginx-test.local\n")
         self.ban_ke = goc / "ops" / "pre-cu" / "rollback_manifest_pre-cu.txt"
         _ghi_tep(self.ban_ke, f"# git-rev\t{self.sha['cu']}\n" + "".join(
-            f"{s}\tcid-cu\t{_MA_ANH_8_5[f'cu-{s}']}\tqlts-{s}:pre-cu\tPENDING_DIGEST\n" for s in _NAM_DICH_VU))
-        _ghi_tep(goc / "may" / "tag", "".join(f"qlts-{s}:pre-cu {_MA_ANH_8_5[f'cu-{s}']}\n" for s in _NAM_DICH_VU))
+            f"{s}\tcid-cu\t{self.ma_anh('cu', s)}\tqlts-{s}:pre-cu\tPENDING_DIGEST\n" for s in _NAM_DICH_VU))
+        _ghi_tep(goc / "may" / "tag", "".join(f"qlts-{s}:pre-cu {self.ma_anh('cu', s)}\n" for s in _NAM_DICH_VU))
         _ghi_tep(goc / "may" / "ten-anh", "".join(f"{ma} {ten}\n" for ma, ten in _ANH_8_5.items()))
         self.dat_kho_anh("cu", "moi")
         _ghi_tep(goc / "may" / "nginx-biet-dia-chi", "")
@@ -6025,9 +6054,12 @@ class _MayGia:
         self.dat_script(**han)
         git_that = Path(shutil.which("git") or "git").as_posix()
         lenh_gia = {ten: than for ten, than in _LENH_GIA_8_5.items() if not (khoa_that and ten == "flock")}
+        if os.name == "nt":  # `sync <tệp>` mở tệp để đọc, mà Windows chỉ cho ghi xuống đĩa qua một tệp mở để ghi
+            lenh_gia["sync"] = "true\n"
         for thu_muc, bo in ((self.repo / "scripts", _SCRIPT_GIA_8_5), (goc / "bin", lenh_gia)):
             for ten, than in bo.items():
                 ma = (_DAU_LENH_GIA + than).replace("@GOC@", goc.as_posix()).replace("@GIT@", git_that)
+                ma = re.sub(r"@DAT ([\w.-]+)@", lambda m: _LOI_DAT_GIUA_CHUNG[m[1]], ma)
                 _ghi_tep(thu_muc / ten, ma)
                 (thu_muc / ten).chmod(0o755)
         # Đặt PATH TRONG bash: Git Bash trên Windows tự chèn git / curl thật lên trước PATH truyền từ ngoài vào. `exec` giữ
@@ -6047,21 +6079,24 @@ class _MayGia:
             assert so == 1, f"script có {so} dòng đặt {ten}"
         _ghi_tep(self.repo / "scripts" / "rollback-keep-data.sh", script)
 
+    def ma_anh(self, ban: str, dich_vu: str) -> str:
+        return _MA_ANH_8_5[self.anh[ban][dich_vu]]
+
     def dat_kho_anh(self, *ban: str) -> None:
-        _ghi_tep(self.goc / "may" / "anh", "".join(f"{_MA_ANH_8_5[f'{b}-{s}']}\n" for b in ban for s in _NAM_DICH_VU))
+        _ghi_tep(self.goc / "may" / "anh", "".join(f"{self.ma_anh(b, s)}\n" for b in ban for s in _NAM_DICH_VU))
 
     def dat_container(self, ban: str, *dich_vu: str, trang_thai: str = "running") -> None:
         for s in dich_vu:
-            _ghi_tep(self.goc / "may" / s, f"{trang_thai} {_MA_ANH_8_5[f'{ban}-{s}']}\n")
+            _ghi_tep(self.goc / "may" / s, f"{trang_thai} {self.ma_anh(ban, s)}\n")
 
     def dat_co(self, gia_tri: str) -> None:
         """Cờ migration nướng trong container backend đang chạy."""
         _ghi_tep(self.goc / "may" / "co", f"{gia_tri}\n")
 
-    def ghi_marker(self, ban: str, duoi: str = "", luc: str = "2026-01-01T00:00:00Z") -> Path:
+    def ghi_marker(self, ban: str, duoi: str = "", luc: str = "2026-01-01T21:00:00Z") -> Path:
         tep = self.goc / "ops" / f"last-deploy.marker{'.' if duoi else ''}{duoi}"
         _ghi_tep(tep, f"# marker-version\t2\n# deployed-sha\t{self.sha['moi' if ban == 'xua' else ban]}\n# deployed-at\t{luc}\n"
-                      "# asset-tag\tpre-gia\n" + "".join(f"{s}\t{_MA_ANH_8_5[f'{ban}-{s}']}\tcid-{s}\n" for s in _NAM_DICH_VU))
+                      "# asset-tag\tpre-gia\n" + "".join(f"{s}\t{self.ma_anh(ban, s)}\tcid-{s}\n" for s in _NAM_DICH_VU))
         return tep
 
     def hong(self, cho: str, cach: str = "") -> None:
@@ -6099,6 +6134,9 @@ class _MayGia:
     def khoa_ranh(self) -> bool:
         return subprocess.run(["flock", "-n", str(self.goc / "khoa"), "true"], timeout=10).returncode == 0
 
+    def con_khoa_index(self) -> bool:
+        return (self.repo / ".git" / "index.lock").exists()
+
     def trang_thai(self) -> dict:
         return {
             "container": {s: re.sub(r"sha256:\w+", lambda m: _ANH_8_5[m[0]], _doc(self.goc / "may" / s).strip()) for s in _NAM_DICH_VU},
@@ -6109,22 +6147,23 @@ class _MayGia:
             "env": _doc(self.env),
             "web": (self.goc / "may" / "nginx-biet-dia-chi").is_file(),
             "do_dang": _doc(self.goc / "may" / "do-dang").split(),
+            "khoa_index": self.con_khoa_index(),
         }
 
     def tron_ban(self, ban: str) -> dict:
         """Trạng thái phải thấy khi máy ở TRỌN một bản."""
-        cay = {"nginx.conf": ban} | ({"templates/chi-ban-moi.template": "moi"} if ban == "moi" else {})
         index = _git_8_5(self.repo, "ls-tree", "-r", self.sha[ban], "--", "nginx/")
         co = "true" if ban == "moi" else "false"
         return {
-            "container": {s: f"running {ban}-{s}" for s in _NAM_DICH_VU},
+            "container": {s: f"running {self.anh[ban][s]}" for s in _NAM_DICH_VU},
             "co_trong_backend": co,
             "marker": [self.sha[ban]],
-            "cay": cay,
+            "cay": self.cay[ban],
             "index": re.sub(r"^(\d+) blob (\w+)\t", r"\1 \2 0\t", index, flags=re.M),
             "env": f"RUN_MIGRATIONS_ON_STARTUP={co}\nDOMAIN=nginx-test.local\n",
             "web": True,
             "do_dang": [],
+            "khoa_index": False,
         }
 
 
@@ -6136,10 +6175,10 @@ def _ra(kq: subprocess.CompletedProcess) -> str:
 
 
 def _phai_dat(may: _MayGia, lenh: str, **cua_so: str) -> subprocess.CompletedProcess:
-    """Chạy `to-old` / `to-new`: thoát 0, báo ĐẠT, và máy ở TRỌN bản ấy."""
+    """Chạy `to-old` / `to-new`: thoát 0, báo HOÀN TẤT, và máy ở TRỌN bản ấy."""
     ban = _BAN_CUA_LENH[lenh]
     kq = may.chay(lenh, **cua_so)
-    assert kq.returncode == 0 and f"ĐẠT: trang web đang chạy trọn bản {may.sha[ban]}" in kq.stdout, _ra(kq)
+    assert kq.returncode == 0 and kq.stdout.endswith(f"HOÀN TẤT: trang web đang chạy trọn bản {may.sha[ban]}\n"), _ra(kq)
     assert may.trang_thai() == may.tron_ban(ban), _ra(kq)
     return kq
 
@@ -6159,17 +6198,27 @@ _can_bash_va_git = pytest.mark.skipif(
 )
 
 
+def test_doi_ban_chu_bao_xong_khong_trung_loi_script_con_nao():
+    """Người trực tìm đúng MỘT chữ để biết đã xong, trong khi script con in `ĐẠT` ngay giữa chừng."""
+    for ten in ("rollback-preflight.sh", "rollback-up.sh", "nginx-apply.sh", "nginx-verify.sh", "nginx-anh-nen.sh"):
+        than = _doc(_GOC / "scripts" / ten)
+        assert "HOÀN TẤT" not in than, ten
+        assert _LOI_DAT_GIUA_CHUNG.get(ten, "") in than, f"bản giả của {ten} không còn nói đúng lời bản thật"
+
+
 @_can_bash_va_git
-def test_doi_ban_ve_tron_ban_cu_roi_ve_tron_ban_moi(tmp_path):
-    may = _MayGia(tmp_path)
+@pytest.mark.parametrize("chung_nginx", [False, True], ids=["hai-anh-nginx", "chung-anh-nginx"])
+def test_doi_ban_ve_tron_ban_cu_roi_ve_tron_ban_moi(tmp_path, chung_nginx):
+    may = _MayGia(tmp_path, chung_nginx=chung_nginx)
     for lenh, ban, ban_kia in (("to-old", "cu", "moi"), ("to-new", "moi", "cu")):
         kq = _phai_dat(may, lenh)
         assert "hỏng khuôn" not in kq.stderr, f"marker của bản khác không phải marker hỏng:\n{_ra(kq)}"
         # Kế hoạch lập khi CHƯA đổi đĩa; `nginx/` phải đúng bản trước khi thay ứng dụng: đổi muộn hơn mà đỏ thì trang web
         # đã mất. nginx được khởi động lại ngay sau khi ứng dụng đổi địa chỉ, không đợi tới bước nginx.
+        tep = {b: may.cay[b]["nginx.conf"] for b in (ban, ban_kia)}
         assert may.goi == [
-            "preflight", f"rollback-up plan nginx={ban_kia}", f"rollback-up apply nginx={ban}", "docker restart cid-nginx",
-            f"nginx-apply nginx-test.local ghim={ban}-nginx", f"rollback-up apply --no-deps nginx={ban}"]
+            "preflight", f"rollback-up plan nginx={tep[ban_kia]}", f"rollback-up apply nginx={tep[ban]}", "docker restart cid-nginx",
+            f"nginx-apply nginx-test.local ghim={may.anh[ban]['nginx']}", f"rollback-up apply --no-deps nginx={tep[ban]}"]
         _phai_dat(may, lenh)
         assert may.goi == [], "máy đã ở đúng bản ấy thì chạy lại không được đụng container nào"
     assert _doc(may.repo / "ngoai-nginx.txt") == "moi", "đổi cả tệp ngoài `nginx/`"
@@ -6209,36 +6258,75 @@ def test_doi_ban_them_co_khi_tep_env_chua_co_dong_nao(tmp_path, env_dau):
 
 
 _CHO_DUNG_DO = [
-    pytest.param("chua-restore", "chet", id="tat-may-khi-vua-doi-nginx-di"),
-    pytest.param("chua-restore", "do", id="git-khong-lay-ra-duoc-nginx"),
-    pytest.param("restore", "chet", id="tat-may-khi-moi-doi-nginx-chua-doi-co"),
-    pytest.param("tao-backend", "chet", id="tat-may-khi-backend-moi-tao-chua-chay"),
-    pytest.param("tao-nginx", "chet", id="tat-may-khi-nginx-moi-tao-chua-chay"),
-    pytest.param("thay-backend", "chet", id="tat-may-khi-moi-thay-backend"),
-    pytest.param("thay-backend", "do", id="do-khi-moi-thay-backend"),
-    pytest.param("thay-frontend", "chet", id="tat-may-khi-vua-thay-xong-ung-dung"),
-    pytest.param("nginx-truoc", "do", id="do-truoc-khi-thay-nginx"),
-    pytest.param("nginx-sau", "chet", id="tat-may-khi-vua-thay-nginx"),
-    pytest.param("ghi-marker--no-deps", "do", id="do-khi-ghi-marker"),
-    pytest.param("marker-chua-ghi", "", id="ghi-marker-tra-0-ma-khong-ghi"),
-    *(pytest.param(f"{loi}-{trang}", "", id=f"trang-{trang}-{loi}") for loi in ("502", "dut") for trang in ("health", "login")),
+    pytest.param("vua-doi-nginx", "chet", False, id="tat-may-khi-vua-doi-nginx-di"),
+    pytest.param("chua-restore", "do", False, id="git-khong-lay-ra-duoc-nginx"),
+    pytest.param("restore", "chet", False, id="tat-may-khi-moi-doi-nginx-chua-doi-index"),
+    pytest.param("tao-backend", "chet", False, id="tat-may-khi-backend-moi-tao-chua-chay"),
+    pytest.param("tao-nginx", "chet", False, id="tat-may-khi-nginx-moi-tao-chua-chay"),
+    pytest.param("thay-backend", "chet", False, id="tat-may-khi-moi-thay-backend"),
+    pytest.param("thay-backend", "do", False, id="do-khi-moi-thay-backend"),
+    pytest.param("thay-frontend", "chet", False, id="tat-may-khi-vua-thay-xong-ung-dung"),
+    pytest.param("nginx-truoc", "do", False, id="do-truoc-khi-thay-nginx"),
+    pytest.param("nginx-sau", "chet", False, id="tat-may-khi-vua-thay-nginx"),
+    pytest.param("ghi-marker--no-deps", "do", False, id="do-khi-ghi-marker"),
+    pytest.param("marker-chua-ghi", "", False, id="ghi-marker-tra-0-ma-khong-ghi"),
+    *(pytest.param(f"{loi}-{trang}", "", False, id=f"trang-{trang}-{loi}") for loi in ("502", "dut") for trang in ("health", "login")),
+    # Hai bản chung một ảnh nginx: ngay lần `apply` đầu cả năm ảnh đã khớp bản đích, marker của bản đang rời bị ghi đè.
+    pytest.param("ghi-marker", "chet", True, id="chung-anh-nginx-tat-may-khi-sap-de-marker"),
+    pytest.param("nginx-truoc", "do", True, id="chung-anh-nginx-do-khi-marker-da-bi-de"),
+    pytest.param("502-login", "", True, id="chung-anh-nginx-trang-login-502"),
 ]
 
 
 @_can_bash_va_git
 @pytest.mark.parametrize("tiep", ["to-old", "to-new"])
 @pytest.mark.parametrize("dang_lam", ["to-old", "to-new"])
-@pytest.mark.parametrize("cho, cach", _CHO_DUNG_DO)
-def test_doi_ban_dung_do_o_dau_cung_chay_lai_duoc_ve_tron_mot_ban(tmp_path, cho, cach, dang_lam, tiep):
-    may = _MayGia(tmp_path)
+@pytest.mark.parametrize("cho, cach, chung_nginx", _CHO_DUNG_DO)
+def test_doi_ban_dung_do_o_dau_cung_chay_lai_duoc_ve_tron_mot_ban(tmp_path, cho, cach, chung_nginx, dang_lam, tiep):
+    may = _MayGia(tmp_path, chung_nginx=chung_nginx)
     if dang_lam == "to-new":
         _phai_dat(may, "to-old")
     may.hong(cho, cach)
     kq = may.chay(dang_lam)
-    assert kq.returncode != 0 and "ĐẠT" not in kq.stdout, f"chưa xong mà báo xong:\n{_ra(kq)}"
-    assert cach == "chet" or "CHƯA XONG" in kq.stderr, _ra(kq)
+    assert kq.returncode != 0 and "HOÀN TẤT" not in kq.stdout, f"chưa xong mà báo xong:\n{_ra(kq)}"
+    assert cach == "chet" or ("CHƯA XONG" in kq.stderr and not may.con_khoa_index()), _ra(kq)
     may.het_hong()
     _phai_dat(may, tiep)
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("cho, cach, vi", [
+    ("nginx-sau", "sua-nginx", "nginx/ còn khác {cu}"),
+    ("nginx-sau", "stage-nginx", "nginx/ còn khác {cu}"),
+    ("ghi-marker--no-deps", "doi-co", "RUN_MIGRATIONS_ON_STARTUP trong .env.production còn khác false"),
+], ids=["sua-nginx", "chi-sua-trong-index", "doi-co"])
+def test_doi_ban_co_nguoi_doi_tep_sau_khi_script_da_sua_xong_thi_khong_bao_xong(tmp_path, cho, cach, vi):
+    """Trang web, container, marker đều đúng, nhưng tệp trên đĩa thì không: lần `up` hay lượt áp nginx sau sẽ ra khác."""
+    may = _MayGia(tmp_path)
+    may.hong(cho, cach)
+    kq = may.chay("to-old")
+    assert kq.returncode != 0 and vi.format(**may.sha) in kq.stderr and "HOÀN TẤT" not in kq.stdout, _ra(kq)
+
+
+@_can_bash_va_git
+def test_doi_ban_tat_may_ngay_khi_vua_doi_nginx_di_thi_da_noi_cat_o_dau(tmp_path):
+    may = _MayGia(tmp_path)
+    may.hong("vua-doi-nginx", "chet")
+    kq = may.chay("to-old")
+    (noi_cat,) = (tmp_path / "ops").glob("nginx-*")
+    assert kq.returncode != 0 and not (may.repo / "nginx").exists() and _cay(noi_cat / "nginx") == may.cay["moi"], _ra(kq)
+    assert noi_cat.as_posix() in kq.stdout, _ra(kq)
+
+
+@_can_bash_va_git
+def test_doi_ban_marker_giu_ma_container_cu_van_la_tron_ban(tmp_path):
+    """Gạt cần đóng băng tuyển sinh là dựng lại backend bằng chính ảnh ấy: marker giữ mã container cũ. Step 3b của deploy.sh vẫn
+    nhận marker ấy (test_deploy_startup_gates.py, bảng `_MARKER_DOI_CHIEU`), nên ở đây cũng không được từ chối."""
+    may = _MayGia(tmp_path)
+    _ghi_tep(may.marker, _doc(may.marker).replace("\tcid-backend\n", "\tcid-da-bi-thay\n"))
+    for lenh in ("before-deploy", "to-new"):
+        kq = may.chay(lenh)
+        assert kq.returncode == 0 and may.goi == [], f"{may.goi}\n{_ra(kq)}"
 
 
 @_can_bash_va_git
@@ -6249,7 +6337,7 @@ def test_doi_ban_buoc_nao_treo_cung_tu_dung_roi_chay_lai_duoc(tmp_path, cho, cac
     may = _MayGia(tmp_path, STEP_LIMIT=3, STEP_GRACE=2)
     may.hong(cho, cach)
     kq = may.chay("to-old")
-    assert kq.returncode != 0 and "Quá 3 giây mà chưa xong" in kq.stderr and "ĐẠT" not in kq.stdout, _ra(kq)
+    assert kq.returncode != 0 and "Quá 3 giây mà chưa xong" in kq.stderr and "HOÀN TẤT" not in kq.stdout, _ra(kq)
     may.het_hong()
     may.dat_script()
     _phai_dat(may, "to-old")
@@ -6311,66 +6399,69 @@ def _chay_toi_luc_treo(may: _MayGia, cach: str = "treo") -> tuple[subprocess.Pop
     thành "không chịu dừng"."""
     may.hong("thay-backend", cach)
     tien_trinh, ban_phim = may.chay_trong_cua_so("to-old")
-    _doi(lambda: ["300"] in [lenh[1:2] for lenh in _dang_giu_khoa(may)], 40)
+    ngu = "3" if cach == "cham" else "300"
+    _doi(lambda: [ngu] in [lenh[1:2] for lenh in _dang_giu_khoa(may)], 40)
     return tien_trinh, ban_phim
 
 
 @_can_khoa_that
-@pytest.mark.parametrize("cach", ["cho-no-tu-dung", "kill-dung-dong-huong-dan", "rot-mang"])
-def test_doi_ban_script_chet_ma_buoc_cuoi_con_treo_thi_van_chay_lai_duoc(tmp_path, cach):
-    """Chỉ script chết; bước cuối của nó treo và giữ khoá qua fd 9. Không có hạn thì cả ba lệnh dừng mãi ở báo bận."""
-    may = _MayGia(tmp_path, khoa_that=True, STEP_LIMIT=50 if cach == "kill-dung-dong-huong-dan" else 8, STEP_GRACE=2)
-    luot_truoc, ban_phim = _chay_toi_luc_treo(may)
-    if cach == "rot-mang":
+@pytest.mark.parametrize("cach, rot_mang", [
+    ("cham", False), ("treo", False), ("treo", True), ("li", False), ("chau-li", False), ("chau-li-nhom-rieng", False)],
+    ids=["dang-lam-do", "treo", "treo-rot-mang", "khong-chiu-dung", "docker-khong-chiu-dung", "docker-khong-chiu-dung-nhom-rieng"])
+def test_doi_ban_script_chet_ma_buoc_cuoi_con_giu_khoa_thi_luot_sau_tu_don_roi_di_tiep(tmp_path, cach, rot_mang):
+    """Chỉ script chết; bước cuối của nó còn giữ khoá qua fd 9. Đang làm dở thì đợi, treo thì bảo dừng, không chịu dừng thì giết;
+    và chỉ đụng tới tiến trình của lượt đã chết."""
+    may = _MayGia(tmp_path, khoa_that=True, STEP_LIMIT=50, STEP_GRACE=6)
+    luot_truoc, ban_phim = _chay_toi_luc_treo(may, cach)
+    if rot_mang:
         os.close(ban_phim)
     else:
         luot_truoc.kill()
-    assert luot_truoc.wait(10) == -(signal.SIGHUP if cach == "rot-mang" else signal.SIGKILL)
-    kq = _phai_dung_khi_chua_doi_gi(may, "lượt đổi bản trước đã chết", "to-new")
-    assert re.search(r"^ *\d+ +[\d:]+ timeout .* bash scripts/rollback-up\.sh apply$", kq.stderr, re.M), _ra(kq)
-    lenh = re.search(r"gõ: kill((?: \d+)+);", kq.stderr)
-    assert lenh, _ra(kq)
-    if cach == "kill-dung-dong-huong-dan":
-        for pid in lenh[1].split():
-            os.kill(int(pid), signal.SIGTERM)
-    _doi(may.khoa_ranh, 15)
-    if cach != "rot-mang":
+    assert luot_truoc.wait(10) == -(signal.SIGHUP if rot_mang else signal.SIGKILL)
+    may.het_hong()
+    with subprocess.Popen(["timeout", "90", "sleep", "90"]) as nguoi_la, \
+            subprocess.Popen(["timeout", "90", "sleep", "90"], env={**os.environ, "QLTS_KEEP_DATA_PID": "999999999"}) as luot_khac:
+        _phai_dung_khi_chua_doi_gi(may, "Chạy to-old hoặc to-new tới dòng HOÀN TẤT trước", "before-deploy")
+        assert not may.khoa_ranh(), "before-deploy đã từ chối mà còn dừng bước cuối của lượt trước"
+        kq = _phai_dat(may, "to-new")
+        assert re.search(r"^ *\d+ +[\d:]+ timeout .* bash scripts/rollback-up\.sh apply$", kq.stderr, re.M), _ra(kq)
+        song = [p.poll() is None for p in (nguoi_la, luot_khac)]
+        for p in (nguoi_la, luot_khac):
+            p.terminate()
+    assert song == [True, True], "dừng nhầm tiến trình không thuộc lượt đã chết"
+    dau_vet = {ten for ten in ("tu-xong", "da-don-dep") if (tmp_path / "may" / ten).exists()}
+    assert dau_vet == {"cham": {"tu-xong"}, "treo": {"da-don-dep"}}.get(cach, set()), _ra(kq)
+    if not rot_mang:
         os.close(ban_phim)
-    may.het_hong()
-    may.dat_script()
-    _phai_dat(may, "to-old")
 
 
 @_can_khoa_that
-def test_doi_ban_lenh_docker_khong_chiu_dung_thi_dua_lenh_kill_dut_diem(tmp_path):
-    """Script con chết ngay khi được bảo dừng, `timeout` thoát theo, còn lệnh Docker nó gọi vẫn sống và giữ khoá. Đưa lại lệnh
-    `kill` thường thì người trực gõ bao nhiêu lần cũng vẫn thấy báo bận."""
-    may = _MayGia(tmp_path, khoa_that=True, STEP_LIMIT=50, STEP_GRACE=2)
-    luot_truoc, ban_phim = _chay_toi_luc_treo(may, "chau-li")
-    luot_truoc.kill()
-    luot_truoc.wait(10)
-    kq = _phai_dung_khi_chua_doi_gi(may, "lượt đổi bản trước đã chết", "to-new")
-    timeout = re.search(r"gõ: kill (\d+);", kq.stderr)
-    assert timeout, _ra(kq)
-    os.kill(int(timeout[1]), signal.SIGTERM)
-    time.sleep(4)  # quá STEP_GRACE: `timeout` đã thoát cùng script con nên không còn ai dừng hẳn lệnh Docker ấy
-    kq = _phai_dung_khi_chua_doi_gi(may, "đã được bảo dừng mà không dừng", "to-new")
-    dut_diem = re.search(r"Gõ: kill -KILL((?: \d+)+);", kq.stderr)
-    assert dut_diem, _ra(kq)
-    for pid in dut_diem[1].split():
-        os.kill(int(pid), signal.SIGKILL)
-    _doi(may.khoa_ranh, 5)
-    os.close(ban_phim)
-    may.het_hong()
-    _phai_dat(may, "to-old")
+def test_doi_ban_khong_gui_tin_hieu_theo_so_tien_trinh_da_cu(tmp_path):
+    """Giữa lúc liệt kê và lúc gửi, tiến trình thoát và số của nó được cấp cho một lệnh khác."""
+    ham = re.search(r"^signal_run\(\) \{\n.*?^\}\n", _doc(_GOC / "scripts" / "rollback-keep-data.sh"), re.M | re.S)
+    assert ham, "script không còn hàm signal_run"
+    with subprocess.Popen(["sleep", "60"]) as nguoi_la:
+        _ghi_tep(tmp_path / "gui.sh", f"""set -euo pipefail
+{ham[0]}
+da_liet_ke=""
+grep() {{ if [ "$1" = -lszxE ]; then echo /proc/{nguoi_la.pid}/environ; else command grep "$@"; fi; }}
+signal_run 999999999 KILL
+echo da-gui
+""")
+        kq = subprocess.run([_BASH, (tmp_path / "gui.sh").as_posix()], capture_output=True, text=True, timeout=30)
+        time.sleep(0.5)
+        song = nguoi_la.poll() is None
+        nguoi_la.kill()
+    assert kq.stdout == "da-gui\n" and song, _ra(kq)
 
 
 @_can_khoa_that
+@pytest.mark.parametrize("chau", ["chau-li", "chau-li-nhom-rieng"])
 @pytest.mark.parametrize("cach", ["ctrl-c", "het-han"])
-def test_doi_ban_lenh_docker_khong_chiu_dung_ma_script_con_song_thi_no_tu_don(tmp_path, cach):
-    """Dấu nhắc đã trở lại thì chạy lại được ngay, không bắt người trực đi gõ `kill`."""
+def test_doi_ban_lenh_docker_khong_chiu_dung_ma_script_con_song_thi_no_tu_don(tmp_path, cach, chau):
+    """Dấu nhắc đã trở lại thì không còn gì của lượt ấy giữ khoá, kể cả lệnh nằm trong một nhóm tiến trình riêng."""
     may = _MayGia(tmp_path, khoa_that=True, STEP_LIMIT=50 if cach == "ctrl-c" else 3, STEP_GRACE=5)
-    dang_chay, ban_phim = _chay_toi_luc_treo(may, "chau-li")
+    dang_chay, ban_phim = _chay_toi_luc_treo(may, chau)
     if cach == "ctrl-c":
         os.write(ban_phim, b"\x03")
     assert dang_chay.wait(15) == (130 if cach == "ctrl-c" else 1)
@@ -6402,14 +6493,15 @@ def test_doi_ban_dang_chay_thi_luot_khac_phai_cho_con_ctrl_c_thi_dung_ngay(tmp_p
 
 @_can_khoa_that
 def test_doi_ban_khoa_do_lenh_khac_giu_thi_chi_bao_cho(tmp_path):
-    """Lượt deploy cũng có tiến trình `timeout`. Đưa lệnh `kill` ở đây là xui người trực cắt ngang một lượt deploy."""
-    may = _MayGia(tmp_path, khoa_that=True)
+    """Lượt deploy cũng có tiến trình `timeout`. Coi nó là bước cuối của một lượt đã chết thì script tự cắt ngang một lượt deploy."""
+    may = _MayGia(tmp_path, khoa_that=True, STEP_GRACE=1)
     with subprocess.Popen(["flock", str(tmp_path / "khoa"), "timeout", "50", "sleep", "50"], start_new_session=True) as deploy:
         _doi(lambda: not may.khoa_ranh(), 10)
         kq = _phai_dung_khi_chua_doi_gi(may, "đang có lượt deploy hoặc một lệnh vận hành khác", "to-old")
+        con_song = deploy.poll() is None and not may.khoa_ranh()
         os.killpg(deploy.pid, signal.SIGKILL)
         subprocess.run(["pkill", "-KILL", "-s", str(deploy.pid)], check=False)
-    assert "timeout 50 sleep 50" in kq.stderr and "gõ: kill" not in kq.stderr, _ra(kq)
+    assert "timeout 50 sleep 50" in kq.stderr and "kill" not in kq.stderr and con_song, _ra(kq)
 
 
 @_can_bash_va_git
@@ -6503,24 +6595,30 @@ def _hong_mot_dong(noi_dung: str) -> str:
     return noi_dung.replace("# marker-version\t2\n", "")
 
 
+_NGAY_TRUOC, _CUNG_NGAY = "2025-12-31T23:00:00Z", "2026-01-01T09:00:00Z"
+
+
 @_can_bash_va_git
-@pytest.mark.parametrize("duoi_xua, duoi_hong, luc_hong", [
+@pytest.mark.parametrize("duoi_xua, luc_xua, duoi_hong", [
     # `ls -r` xếp `.stale-tay` trước mọi `.stale-<giờ>`. `rollback-up.sh` bảo người trực đổi tên đúng như thế.
-    pytest.param("stale-tay", None, None, id="doi-truoc-doi-ten-bang-tay"),
+    pytest.param("stale-tay", _NGAY_TRUOC, None, id="doi-truoc-doi-ten-bang-tay"),
     # Đổi tên vào lúc nào không nói marker được ghi lúc nào.
-    pytest.param("stale-20991231T235959Z-9", None, None, id="doi-truoc-mang-ten-moi-hon"),
-    pytest.param("stale-20000101T000000Z-9", None, None, id="doi-truoc-mang-ten-cu-hon"),
-    pytest.param("stale-tay", "stale-20991231T235959Z-9", "2099-12-31T23:59:59Z", id="ban-hong-khuon-khong-che-ban-tot"),
-    pytest.param("stale-tay", None, "khong-phai-gio", id="gio-ghi-hong-thi-coi-la-cu-nhat"),
+    pytest.param("stale-20991231T235959Z-9", _NGAY_TRUOC, None, id="doi-truoc-mang-ten-moi-hon"),
+    pytest.param("stale-20000101T000000Z-9", _NGAY_TRUOC, None, id="doi-truoc-mang-ten-cu-hon"),
+    # Dựng hai lần trong một ngày: so riêng ngày thì bộ nào được chọn là do thứ tự tên.
+    pytest.param("stale-tay", _CUNG_NGAY, None, id="cung-ngay-ten-xep-sau"),
+    pytest.param("stale-20000101T000000Z-9", _CUNG_NGAY, None, id="cung-ngay-ten-xep-truoc"),
+    pytest.param("stale-tay", _NGAY_TRUOC, "stale-20991231T235959Z-9", id="ban-hong-khuon-khong-che-ban-tot"),
+    pytest.param("stale-tay", "khong-phai-gio", None, id="gio-ghi-hong-thi-coi-la-cu-nhat"),
 ])
-def test_doi_ban_to_new_lay_dung_bo_anh_moi_nhat(tmp_path, duoi_xua, duoi_hong, luc_hong):
+def test_doi_ban_to_new_lay_dung_bo_anh_moi_nhat(tmp_path, duoi_xua, luc_xua, duoi_hong):
     """Hai lượt dựng của CÙNG một commit, còn đủ ảnh cả hai: phải về bộ ảnh vừa rời, không phải bộ đời trước."""
     may = _MayGia(tmp_path)
     may.dat_kho_anh("cu", "moi", "xua")
     may.marker_xua.unlink()
-    may.ghi_marker("xua", duoi_xua, "2025-01-01T00:00:00Z" if duoi_hong or not luc_hong else luc_hong)
+    may.ghi_marker("xua", duoi_xua, luc_xua)
     if duoi_hong:
-        tep = may.ghi_marker("xua", duoi_hong, luc_hong)
+        tep = may.ghi_marker("xua", duoi_hong, "2099-12-31T23:59:59Z")
         _ghi_tep(tep, _hong_mot_dong(_doc(tep)))
     _phai_dat(may, "to-old")
     _phai_dat(may, "to-new")
@@ -6682,17 +6780,44 @@ def test_doi_ban_co_nguoi_sua_nginx_trong_luc_lap_ke_hoach(tmp_path, cach, vi):
 @_can_bash_va_git
 @pytest.mark.parametrize("cach", ["sua-nginx", "stage-nginx"])
 def test_doi_ban_co_nguoi_sua_nginx_ngay_sau_lan_kiem_cuoi(tmp_path, cach):
-    """Không phép kiểm nào sát được tới mức ấy. Phần sửa còn nhờ cả thư mục, cả index được cất đi thay vì bị ghi đè."""
+    """Không phép kiểm nào sát được tới mức ấy. Phần sửa còn nhờ cả thư mục được dời đi thay vì bị ghi đè, còn `git add` thì bị từ
+    chối nên người sửa không trả tệp trên đĩa về như cũ."""
     may = _MayGia(tmp_path)
     may.hong("sau-kiem", cach)
     kq = _phai_dat(may, "to-old")
     (noi_cat,) = (tmp_path / "ops").glob("nginx-*")
     assert noi_cat.as_posix() in kq.stdout, f"không nói cất ở đâu:\n{_ra(kq)}"
-    if cach == "sua-nginx":
-        assert _cay(noi_cat / "nginx") == {"nginx.conf": "sua giua chung", "templates/chi-ban-moi.template": "moi"}
-    else:
-        noi = _git_8_5(may.repo, "show", ":nginx/nginx.conf", GIT_INDEX_FILE=str(noi_cat / "git-index"))
-        assert noi == "sua giua chung"
+    assert _cay(noi_cat / "nginx") == {**may.cay["moi"], "nginx.conf": "sua giua chung"}, _ra(kq)
+
+
+@_can_bash_va_git
+def test_doi_ban_git_add_chen_ngay_truoc_khi_doi_index_thi_bi_tu_choi(tmp_path):
+    """Git nhận rồi thì index mới của script đè mất phần ấy mà không ai biết."""
+    may = _MayGia(tmp_path)
+    may.hong("chua-restore", "stage-thang")
+    kq = _phai_dat(may, "to-old")
+    assert not (tmp_path / "may" / "da-stage").exists(), _ra(kq)
+
+
+@_can_bash_va_git
+def test_lam_dung_theo_so_thi_khong_mat_phan_sua_tay_nao(tmp_path):
+    """Khó nhất là phần đã `git add` KHÁC tệp trên đĩa: chỉ chép tệp trên đĩa rồi trả `nginx/` về HEAD thì mất nó."""
+    may = _MayGia(tmp_path)
+    _ghi_tep(may.repo / "nginx" / "nginx.conf", "phan da git add")
+    _git_8_5(may.repo, "add", "--", "nginx/nginx.conf")
+    _ghi_tep(may.repo / "nginx" / "nginx.conf", "phan tren dia")
+    _phai_dung_khi_chua_doi_gi(may, "sửa tay chưa commit", "to-old")
+    khoi = re.search(r"^  ```bash\n(  d=.*?)^  ```\n", _muc_8_5(), re.M | re.S)
+    assert khoi and "d=/root/" in khoi[1], "§8.5 không còn khối lệnh cất phần sửa tay"
+    _ghi_tep(tmp_path / "cat.sh", khoi[1].replace("d=/root/", f"d={tmp_path.as_posix()}/"))
+    kq = subprocess.run([_BASH, (tmp_path / "cat.sh").as_posix()], cwd=str(may.repo), capture_output=True, text=True, timeout=60)
+    assert kq.returncode == 0, _ra(kq)
+    _phai_dat(may, "to-old")
+    (noi_cat,) = tmp_path.glob("nginx-sua-tay-*")
+    assert _doc(noi_cat / "nginx" / "nginx.conf") == "phan tren dia"
+    _phai_dat(may, "to-new")
+    _git_8_5(may.repo, "apply", "--cached", (noi_cat / "da-git-add.diff").as_posix())
+    assert _git_8_5(may.repo, "show", ":nginx/nginx.conf") == "phan da git add"
 
 
 @_can_bash_va_git
@@ -6734,7 +6859,8 @@ def test_doi_ban_truoc_deploy_chi_tra_tep_tren_dia(tmp_path):
     may = _MayGia(tmp_path)
     _phai_dat(may, "to-old")
     kq = may.chay("before-deploy")
-    assert kq.returncode == 0 and "ĐẠT: deploy được rồi" in kq.stdout and may.goi == [], f"{may.goi}\n{_ra(kq)}"
+    assert kq.returncode == 0 and "HOÀN TẤT: deploy được rồi" in kq.stdout and may.goi == [], f"{may.goi}\n{_ra(kq)}"
+    assert kq.stdout.endswith(f"đang ở trọn bản {may.sha['cu']}, trang web vào được\n"), _ra(kq)
     cu, moi = may.tron_ban("cu"), may.tron_ban("moi")
     chua_dung_toi = {k: cu[k] for k in ("container", "marker", "co_trong_backend")}
     assert may.trang_thai() == {**moi, **chua_dung_toi}, _ra(kq)
@@ -6745,6 +6871,18 @@ def test_doi_ban_truoc_deploy_chi_tra_tep_tren_dia(tmp_path):
     may.hong("restore", "chet")
     assert may.chay("before-deploy").returncode != 0
     assert may.trang_thai() == {**moi, **chua_dung_toi, "env": cu["env"]}
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("hong, trang", [("502-login", "/login"), ("dut-health", "/health")])
+def test_doi_ban_truoc_deploy_noi_ra_khi_trang_web_dang_hong(tmp_path, hong, trang):
+    """Bản cũ lên trọn mà trang web vẫn hỏng: deploy bản đã sửa là cách chữa, nên không chặn, nhưng không được báo như đã ổn."""
+    may = _MayGia(tmp_path)
+    _phai_dat(may, "to-old")
+    may.hong(hong)
+    kq = may.chay("before-deploy")
+    assert kq.returncode == 0 and f"nhưng TRANG WEB ĐANG HỎNG: {trang} ra " in kq.stdout.splitlines()[-1], _ra(kq)
+    assert "trang web vào được" not in kq.stdout and may.trang_thai()["cay"] == may.cay["moi"], _ra(kq)
 
 
 @_can_bash_va_git
@@ -6774,28 +6912,33 @@ def test_doi_ban_truoc_deploy_tu_choi_marker_ma_step_3b_se_tu_choi(tmp_path, sua
     _phai_dung_khi_chua_doi_gi(may, "chưa ở trọn một bản", "before-deploy")
 
 
-def _deploy_dung_anh_nginx_duoc(may: _MayGia) -> bool:
-    """Chạy đoạn THẬT của deploy.sh: từ chối dựng ảnh từ một cây `nginx/` khác HEAD."""
-    khoi = re.search(r"^if ! _NGINX_LECH=.*?^fi\n.*?^fi\n", _doc(_GOC / "scripts" / "deploy.sh"), re.M | re.S)
-    assert khoi, "deploy.sh không còn chốt so `nginx/` với HEAD"
-    _ghi_tep(may.goc / "chot.sh", f'error() {{ printf "%s\\n" "$1" >&2; exit 1; }}\n{khoi[0]}echo DUNG-DUOC\n')
+def _deploy_dung_anh_nginx_duoc(may: _MayGia, trong_luc_dung: str = "true", vi: str = "nginx/ trên đĩa KHÁC HEAD") -> bool:
+    """Chạy hai chốt THẬT của deploy.sh quanh lệnh dựng ảnh: trước đó `nginx/` phải đúng HEAD, xong rồi thì chưa ai được chạm vào
+    nó. `trong_luc_dung`: lệnh chạy ở đúng chỗ của lệnh dựng. Từ chối thì phải vì `vi`."""
+    than = _doc(_GOC / "scripts" / "deploy.sh")
+    truoc = re.search(r"^_NGINX_MOC=.*\nif ! _NGINX_LECH=.*?^fi\n.*?^fi\n", than, re.M | re.S)
+    sau = re.search(r"^if ! _NGINX_CHAM=.*?^fi\n.*?^fi\n", than, re.M | re.S)
+    assert truoc and sau, "deploy.sh không còn đủ hai chốt canh `nginx/` quanh lệnh dựng ảnh"
+    assert truoc.end() < than.index("build --parallel", truoc.end()) < sau.start() < than.index("Step 4b/8"), "chốt sai chỗ"
+    _ghi_tep(may.goc / "chot.sh", 'error() { printf "%s\\n" "$1" >&2; exit 1; }\n'
+                                  f"{truoc[0]}{trong_luc_dung}\n{sau[0]}echo DUNG-DUOC\n")
     kq = subprocess.run([_BASH, (may.goc / "chot.sh").as_posix()], cwd=str(may.repo), capture_output=True, text=True,
                         encoding="utf-8", errors="replace", timeout=60)
     assert (kq.returncode, "DUNG-DUOC" in kq.stdout) in ((0, True), (1, False)), _ra(kq)
-    assert kq.returncode == 0 or "nginx/ trên đĩa KHÁC HEAD" in kq.stderr, _ra(kq)
+    assert kq.returncode == 0 or vi in kq.stderr, _ra(kq)
     return kq.returncode == 0
 
 
 @_can_bash_va_git
 def test_deploy_khong_dung_anh_nginx_tu_cay_ban_cu(tmp_path):
-    """Hai lệnh giữ khoá riêng: `before-deploy` đã ĐẠT, rồi một lượt `to-old` xen vào trước lượt deploy."""
+    """Hai lệnh giữ khoá riêng: `before-deploy` đã xong, rồi một lượt `to-old` xen vào trước lượt deploy."""
     may = _MayGia(tmp_path)
     assert _deploy_dung_anh_nginx_duoc(may)
     for _lan in range(2):
         _phai_dat(may, "to-old")
         assert not _deploy_dung_anh_nginx_duoc(may), "deploy dựng ảnh nginx từ cây bản cũ mà không báo gì"
         assert may.chay("before-deploy").returncode == 0
-        assert _deploy_dung_anh_nginx_duoc(may), "before-deploy báo ĐẠT mà deploy vẫn từ chối"
+        assert _deploy_dung_anh_nginx_duoc(may), "before-deploy báo xong mà deploy vẫn từ chối"
 
 
 @_can_bash_va_git
@@ -6807,9 +6950,31 @@ def test_deploy_khong_dung_anh_nginx_tu_cay_bi_sua(tmp_path, sua):
     assert not _deploy_dung_anh_nginx_duoc(may)
 
 
+# Khoá deploy không khoá trình soạn thảo. Ba cách giữa: lúc dựng xong thì cây lại đúng y HEAD, mà ảnh có thể đã mang phần sửa.
+_CHAM_NGINX_KHI_DUNG = {
+    "sua-roi-de-nguyen": "printf sua > nginx/nginx.conf",
+    "sua-roi-tra-lai": "printf sua > nginx/nginx.conf; printf moi > nginx/nginx.conf",
+    "sua-roi-tra-lai-dat-lui-gio": "printf sua > nginx/nginx.conf; printf moi > nginx/nginx.conf; touch -d 2020-01-01 nginx/nginx.conf nginx",
+    "them-tep-roi-xoa": "printf la > nginx/templates/la.template; rm nginx/templates/la.template",
+    "tep-bi-gitignore-che": "printf la > nginx/nginx-test.env",
+}
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("cham", list(_CHAM_NGINX_KHI_DUNG.values()), ids=list(_CHAM_NGINX_KHI_DUNG))
+def test_deploy_khong_dung_tiep_khi_nginx_bi_cham_vao_trong_luc_dung_anh(tmp_path, cham):
+    may = _MayGia(tmp_path)
+    assert _deploy_dung_anh_nginx_duoc(may, "cat nginx/nginx.conf nginx/templates/*; git status >/dev/null"), "đỏ oan khi chỉ đọc"
+    assert not _deploy_dung_anh_nginx_duoc(may, cham, vi="bị chạm vào trong lúc dựng ảnh")
+
+
+def _muc_8_5() -> str:
+    return _doc(_GOC / _TAI_LIEU_CHAM_PRODUCTION[0]).split("\n### 8.5. ", 1)[1].split("\n## ", 1)[0]
+
+
 def test_muc_8_5_chi_dung_lenh_ma_script_nhan():
     """Người trực chép lệnh từ sổ: sổ nhắc lệnh mà script không nhận, hay thiếu một lệnh, là hỏng đúng lúc cần."""
-    muc = _doc(_GOC / _TAI_LIEU_CHAM_PRODUCTION[0]).split("\n### 8.5. ", 1)[1].split("\n## ", 1)[0]
+    muc = _muc_8_5()
     nhan = re.search(r"^case \"\$ACTION\" in\n    ([a-z| -]+)\) ;;$", _doc(_GOC / "scripts" / "rollback-keep-data.sh"), re.M)
     assert nhan, "không đọc được danh sách lệnh trong script"
     assert set(re.findall(r"scripts/rollback-keep-data\.sh ([\w-]+)", muc)) == set(nhan[1].split(" | "))
