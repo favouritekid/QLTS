@@ -2677,13 +2677,14 @@ _dcg_huong_dan() {
         _dcg_so_van_tay >/dev/null 2>&1
         case $? in
             0) warn "  vân tay lược đồ BÂY GIỜ: KHỚP bản 4c" ;;
-            3) warn "  vân tay lược đồ BÂY GIỜ: LỆCH bản 4c — KHÔNG được bật mã cũ" ;;
+            3) warn "  vân tay lược đồ BÂY GIỜ: LỆCH bản 4c — KHÔNG được bật mã cũ bằng bước 4" ;;
             *) warn "  vân tay lược đồ BÂY GIỜ: KHÔNG đo được" ;;
         esac
     fi
     [ "$_DCG_TT_HONG" = "1" ] && warn "  ⚠ tệp trạng thái đã có lần KHÔNG ghi được — đọc pha ở log deploy này"
     warn "  bản sao Step 5 (chụp khi cửa ghi ĐÃ đóng, mốc T0 ${_DCG_GIO_T0:-?}): ${_BAN_SAO:-CHƯA tạo} · vân tay 4c: $_DCG_VT_4C · câu SQL vân tay: $_DCG_VT_SQL"
     warn "  bộ đếm T0/T1/T2: $_DCG_DEM_T0 · $_DCG_DEM_T1 · $_DCG_DEM_T2 · tệp trạng thái: $_DCG_TT"
+    [ "${_DCG_DI_TIEP:-0}" = "1" ] && warn "  ⚠ lượt này ĐI TIẾP từ ${_DT_TT_CU:-?}: vân tay 4c, T0, bộ đếm và bản sao ở trên chụp khi migration đỏ lần trước có thể đã đổi CSDL, nên KHỚP 4c KHÔNG có nghĩa là lược đồ của mã cũ. Ở các bước dưới, lấy tệp cùng tên của lượt đỏ ĐẦU TIÊN (deploy_<giờ lượt ấy>.*, pre_deploy_<giờ lượt ấy>.sql)."
     warn "  PHỤC HỒI CÓ ĐỐI SOÁT — theo thứ tự, KHÔNG bỏ bước. CSDL đang giữ MỌI ghi đã commit; đừng phá nó trước khi đối chiếu:"
     warn "   1. Chắc chắn KHÔNG còn migration nào chạy. One-off của lượt này: docker inspect -f '{{.State.Status}}' <CID ghi nhận ở trên>; CHỈ khi 'exited' mới docker rm <CID ấy>. KHÔNG dọn one-off nào khác (lượt khác / đang chạy)."
     warn "   2. So vân tay lược đồ với bản 4c (rỗng = KHỚP): docker compose -f docker-compose.yml --profile production --env-file .env.production exec -T postgres psql -X -A -t -q -U ${POSTGRES_USER:-qlts} -d ${POSTGRES_DB:-qlts_production} < $_DCG_VT_SQL | diff $_DCG_VT_4C -"
@@ -2698,8 +2699,8 @@ _dcg_huong_dan() {
     else
         warn "   3. Đường ĐI TIẾP KHÔNG áp dụng ở pha '$_DCG_PHA' (migration chưa chạy): điều tra theo trạng thái đo ở trên."
     fi
-    warn "   4. Vân tay KHỚP chỉ nói về LƯỢC ĐỒ: migration dữ liệu đã AUTOCOMMIT vẫn có thể đã sửa hàng — đọc migration hỏng trước. Chỉ khi chắc mã cũ chạy đúng trên dữ liệu hiện tại: docker start đủ ba CID ở trên (backend trước; KHÔNG up -d — nó dựng ảnh MỚI)."
-    warn "      Sau đó: IP backend đổi thì khởi động lại ĐÚNG CID nginx ở trên, rồi đo dịch vụ qua SNI thật (curl --resolve $DOMAIN:443:<IP nginx> https://$DOMAIN/health và /login)."
+    warn "   4. Vân tay KHỚP chỉ nói về LƯỢC ĐỒ: migration dữ liệu đã AUTOCOMMIT vẫn có thể đã sửa hàng — đọc migration hỏng trước. Mốc trong bảng alembic_version phải có trong mã cũ (git grep -l '<mốc>' <SHA bản cũ> -- Backend_FastAPI/alembic/versions ra tệp); không có thì backend cũ chết lặp lúc khởi động, coi như LỆCH và làm bước 5. Chỉ khi chắc mã cũ chạy đúng trên dữ liệu hiện tại: docker start đủ ba CID ở trên (backend trước; KHÔNG up -d — nó dựng ảnh MỚI)."
+    warn "      Sau đó: khởi động lại ĐÚNG CID nginx ở trên (IP backend có thể đã đổi), rồi đo dịch vụ qua SNI thật (curl --resolve $DOMAIN:443:<IP nginx> https://$DOMAIN/health và /login)."
     warn "   5. Vân tay LỆCH: KHÔNG mở mã cũ bằng bước 4. Đủ ba điều kiện của RUNBOOK §8.5 thì lùi theo mục ấy, CSDL giữ nguyên. Buộc phải LÙI bằng bản sao thì ĐỐI SOÁT TRƯỚC: (a) mọi ghi commit SAU mốc T0 sẽ MẤT — so bộ đếm T0/T1/T2, xem phiên đã/đang nối (pg_stat_activity), tra các bảng có cột thời gian (created_at/updated_at > T0) để liệt kê TỪNG khoá; (b) có ghi ⇒ trích chúng ra TRƯỚC để nhập lại; (c) phát lại bằng ĐÚNG khối lệnh ở RUNBOOK §8.1 Step 3, ở đó ghi rõ lấy bản sao nào: nó dọn cả lược đồ, kể cả object migration hỏng tạo thêm (dòng '>' ở bước 2), rồi khôi phục trong một giao dịch, đỏ ở đâu CSDL cũng nguyên như trước. ĐỪNG psql < bản sao: migration đã kịp thêm bảng trỏ vào bảng cũ thì lệnh ấy gỡ khoá ngoại và chỉ mục rồi dừng giữa chừng; (d) khối ấy in KHÔI PHỤC XONG là CSDL đã đúng như bản sao: làm bước 4. ĐỪNG so lại vân tay: khôi phục xong PostgreSQL viết lại chữ của điều kiện IN, nên lược đồ đúng vẫn báo lệch."
 }
 

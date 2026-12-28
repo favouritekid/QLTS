@@ -1365,10 +1365,10 @@ Trang web gián đoạn khoảng nửa phút (đo trên máy thử) và không m
 
 Thiếu một điều ⇒ §8.1. Đã khôi phục CSDL theo §8.1 rồi thì ở đây chỉ còn dùng được `to-old`; lên lại bản mới thì phải deploy.
 
-Lượt deploy đỏ thì xem nó đỏ ở bước nào:
+Lượt deploy đỏ thì xem nó đỏ ở bước nào (lượt gõ tay với `QLTS_SKIP_ROLLBACK_ASSET=1` không để lại tag: báo owner, đừng làm theo ba gạch dưới):
 
-- Trước Step 6: CSDL chưa bị đụng, và `deploy.sh` tự mở lại bản cũ nếu đã dừng nó. Không có gì để lùi, trừ khi nó in `mở lại container cũ KHÔNG đạt` hay `mở lại container cũ CHƯA XÁC ĐỊNH`, hoặc nó chết mà chưa kịp in gì: lúc ấy chạy `to-old` bằng tag của chính lượt ấy, tức tag mang giờ nó chạy (giờ UTC). Không có tag nào như vậy thì đừng lùi: nó chưa dừng gì, tag mới nhất lúc ấy là của một lượt trước (riêng lượt gõ tay `QLTS_SKIP_ROLLBACK_ASSET=1` thì báo owner). Lượt đi tiếp sau một migration đỏ (`QLTS_DI_TIEP_SAU_MIGRATE_DO=1`) thì xem như đỏ ở Step 6.
-- Step 6 hay Step 7: migration có thể đã chạy. Đọc lời `deploy.sh` in ra trước đã: nó báo `ĐÃ mở lại container CŨ` thì thôi, còn ứng dụng đang dừng thì nó ưu tiên đi tiếp bằng bản đã sửa. Đủ ba điều kiện trên mới chạy `to-old`, và chạy rồi thì không đi tiếp cách ấy được nữa, lên lại bằng deploy thường.
+- Trước Step 6: CSDL chưa bị đụng, và `deploy.sh` tự mở lại bản cũ nếu đã dừng nó. Không có gì để lùi, trừ khi nó in `mở lại container cũ KHÔNG đạt` hay `mở lại container cũ CHƯA XÁC ĐỊNH`, hoặc nó chết mà chưa kịp in gì: lúc ấy chạy `to-old` bằng tag của chính lượt ấy, tức tag mang giờ nó chạy (giờ UTC). Không có tag nào như vậy thì đừng lùi: nó chưa dừng gì, tag mới nhất lúc ấy là của một lượt trước. Lượt đi tiếp sau một migration đỏ (`QLTS_DI_TIEP_SAU_MIGRATE_DO=1`) thì xem như đỏ ở Step 6.
+- Step 6 hay Step 7: migration có thể đã chạy. Đọc lời `deploy.sh` in ra trước đã: nó báo `ĐÃ mở lại container CŨ` thì thôi, còn ứng dụng đang dừng thì nó ưu tiên đi tiếp bằng bản đã sửa. Đủ ba điều kiện trên, xét cả phần migration đã kịp chạy, mới chạy `to-old`, và chạy rồi thì không đi tiếp cách ấy được nữa, lên lại bằng deploy thường.
 - Từ Step 8: cái đang chạy đã là bản mới. Đăng nhập được cũng phải `to-old` trước rồi mới deploy lại.
 
 Mục này không khôi phục CSDL, không `alembic downgrade`, không dựng lại postgres hay redis (đang dừng thì chỉ bật lại). Nó vẫn có ghi CSDL: backend cũ lúc khởi động chạy `sync_notification_rules`, thêm quy tắc thông báo và kênh gửi mặc định mà danh mục của nó có còn CSDL thiếu; hàng đang có giữ nguyên.
