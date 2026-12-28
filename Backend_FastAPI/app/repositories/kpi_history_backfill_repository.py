@@ -182,20 +182,10 @@ async def current_database(db: AsyncSession) -> str:
     return (await db.execute(text("select current_database()"))).scalar_one()
 
 
-#: Mọi cột mà lượt nạp ghi.
-LOADED_COLUMNS = (
-    "source_row_key", "source", "lead_id", "officer_id", "unit_id", "prev_officer_id", "prev_unit_id",
-    "effective_at", "txid", "is_trusted",
-)
-
-
 async def fetch_loaded_rows(db: AsyncSession) -> list[dict[str, Any]]:
-    """Các dòng nạp đang nằm trong sổ, cùng dạng với dòng đưa vào :func:`insert_rows`."""
-    result = await db.execute(
-        select(*(getattr(LeadOfficerHistory, name) for name in LOADED_COLUMNS)).where(
-            LeadOfficerHistory.source.in_(LOADED_SOURCES)
-        )
-    )
+    """Các dòng nạp đang nằm trong sổ, đủ MỌI cột của bảng: các cột của :func:`insert_rows` và mã dòng do CSDL cấp."""
+    table = LeadOfficerHistory.__table__
+    result = await db.execute(select(table).where(table.c.source.in_(LOADED_SOURCES)))
     return [dict(row) for row in result.mappings()]
 
 

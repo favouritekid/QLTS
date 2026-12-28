@@ -565,11 +565,12 @@ async def test_dong_cu_duoc_phuc_hoi_sau_luot_doc_cuoi_thi_lenh_nap_bao_ngay(set
     kiem_that = service._verify
 
     async def kiem_xong_co_nguoi_xen(db, *tham_so):
-        await kiem_that(db, *tham_so)
+        da_ghi = await kiem_that(db, *tham_so)
         async with AsyncSessionLocal() as s:
             s.add(models.EntityAuditLog(entity_type="Lead", entity_id=1, action="assigned", created_at=_gio("07-10"),
                                         changes={"assigned_officer_id": {"old": B, "new": A}}))
             await asyncio.wait_for(s.commit(), 5)
+        return da_ghi
 
     monkeypatch.setattr(service, "_verify", kiem_xong_co_nguoi_xen)
     with pytest.raises(BusinessRuleViolation, match="ĐÃ GHI, nhưng đọc lại ngay sau đó thì khác"):
@@ -579,35 +580,60 @@ async def test_dong_cu_duoc_phuc_hoi_sau_luot_doc_cuoi_thi_lenh_nap_bao_ngay(set
     assert dong and da_nap is not None
 
 
-@pytest.mark.parametrize("ban_sao_da_nap", [pytest.param(False, id="so_trong"), pytest.param(True, id="ban_sao_da_nap")])
-async def test_so_bi_phuc_hoi_de_len_ngay_sau_khi_ghi_thi_lenh_nap_khong_bao_khop(
-    setup_test_database, tmp_path, monkeypatch, capsys, ban_sao_da_nap
-):
-    """Sổ trống, dấu đã nạp trống: đúng cảnh TRƯỚC lượt nạp, lượt đọc lại không có gì để so. Bản sao đã nạp từ lúc em 1 chưa có dòng giao: sổ cũ
-    khớp bằng chứng cũ. Cả hai đều không còn các dòng vừa ghi."""
+async def test_hai_dong_giao_cung_gio_thi_ma_dong_tang_dung_thu_tu_so_giao(setup_test_database, tmp_path, monkeypatch):
+    """Đổi ngành gỡ người rồi chia lại trong MỘT giao dịch: hai dòng sổ giao mang cùng giờ. Sổ xếp theo giờ rồi theo mã dòng, nên chèn sai thứ
+    tự là em đang có người đọc ra thành trống người."""
     await dung_canh(appsheet=True)
+    async with AsyncSessionLocal() as s:
+        for nguoi, cach in ((QT, "system_auto_reassign"), (A, "automatic")):
+            await _chay(s, "insert into assignment_log(lead_id,officer_id,method,timestamp) "
+                           f"values (1,{nguoi},'{cach}','2025-07-20 09:00+07')")
+        await s.commit()
+    await _chay_script(tmp_path, monkeypatch, ghi=True)
+    async with AsyncSessionLocal() as s:
+        doc_ra = await s.scalars(text(
+            "select officer_id from lead_officer_history where lead_id=1 and source='backfill' order by effective_at, id"))
+        assert list(doc_ra) == [A, None, A]
+
+
+CUA_EM_1 = "lead_id=1 and source_row_key is not null"
+
+
+@pytest.mark.parametrize("phuc_hoi, em_khac", [
+    pytest.param(["delete from lead_officer_history where source_row_key is not null",
+                  "update kpi_history_control set history_loaded_at=null"], r"\d+ em có dòng khác, ví dụ \[1, 2, 3, ", id="so_trong"),
+    pytest.param(["insert into assignment_log(lead_id,officer_id,method,timestamp) values (1,1,'manual','2025-07-20 09:00+07')",
+                  "insert into lead_officer_history(lead_id,officer_id,unit_id,effective_at,source,source_row_key) "
+                  "select 1,1,14,timestamp,'backfill','assignment_log'||chr(58)||id from assignment_log where lead_id=1 and timestamp>'2025-07-02'"],
+                 r"1 em có dòng khác, ví dụ \[1\]", id="thua_mot_dong"),
+    pytest.param(["delete from consultation where lead_id=1", f"update lead_officer_history set is_trusted=true where {CUA_EM_1}"],
+                 r"1 em có dòng khác, ví dụ \[1\]", id="khac_mot_o"),
+    pytest.param([f"update lead_officer_history set id=nextval('lead_officer_history_id_seq') where {CUA_EM_1}"],
+                 r"1 em có dòng khác, ví dụ \[1\]", id="khac_ma_dong"),
+])
+async def test_so_bi_phuc_hoi_de_len_ngay_sau_khi_ghi_thi_lenh_nap_khong_bao_khop(
+    setup_test_database, tmp_path, monkeypatch, capsys, phuc_hoi, em_khac
+):
+    """Phục hồi đè một bản sao: sổ trong đó vẫn khớp bằng chứng trong đó, nên chỉ phép so với các dòng vừa ghi thấy được. Mỗi cảnh khác đúng
+    MỘT điều: bản sao chưa nạp; nạp khi em 1 còn thêm một dòng giao; nạp khi chưa có cuộc gọi của B; cùng nội dung mà dòng của em 1 mang mã
+    khác."""
+    await dung_canh(appsheet=True)
+    await _phuc_hoi_cuoc_goi_cu()
     nap_that = service.load_history
 
-    async def phuc_hoi_so_truoc_luot_doc_lai(db, *, apply, **tham_so):
+    async def phuc_hoi_roi_doc_lai(db, **tham_so):
         async with AsyncSessionLocal() as s:
-            await _chay(s, "delete from lead_officer_history where source_row_key is not null",
-                        "update kpi_history_control set history_loaded_at=null")
-            if ban_sao_da_nap:
-                await _chay(s, "delete from assignment_log where lead_id=1")
+            await _chay(s, *phuc_hoi)
             await s.commit()
-            if ban_sao_da_nap:
-                assert (await nap_that(s, apply=True, **tham_so)).applied
-                await s.commit()
-                assert not (await nap_that(s, apply=False, **tham_so)).blockers, "tiền đề: sổ cũ khớp bằng chứng cũ"
-        return await nap_that(db, apply=apply, **tham_so)
+        ket = await nap_that(db, **tham_so)
+        assert not ket.blockers, "tiền đề: sổ khớp bằng chứng đang có"
+        return ket
 
-    monkeypatch.setattr(service, "load_history", phuc_hoi_so_truoc_luot_doc_lai)
-    em_khac = r"1 em có dòng khác, ví dụ \[1\]" if ban_sao_da_nap else r"\d+ em có dòng khác, ví dụ \[1, 2, 3, "
+    monkeypatch.setattr(service, "load_history", phuc_hoi_roi_doc_lai)
     with pytest.raises(BusinessRuleViolation, match=rf"ĐÃ GHI, nhưng đọc lại ngay sau đó thì khác: Sổ không còn đúng các dòng vừa ghi \({em_khac}"):
         await _chay_script(tmp_path, monkeypatch, ghi=True)
     in_ra = capsys.readouterr().out
     assert "ĐÃ GHI" in in_ra and "khớp bằng chứng" not in in_ra
-    assert (await _dong_nap() != ([], None)) is ban_sao_da_nap
 
 
 async def test_luot_nap_da_giu_em_thi_khong_khoa_them_bang_nao(setup_test_database, tmp_path, monkeypatch):
@@ -620,8 +646,9 @@ async def test_luot_nap_da_giu_em_thi_khong_khoa_them_bang_nao(setup_test_databa
         thay.append(await bang_dang_khoa(db))
 
     async def kiem_roi_ghi_lai(db, *tham_so):
-        await kiem_that(db, *tham_so)
+        da_ghi = await kiem_that(db, *tham_so)
         thay.append(await bang_dang_khoa(db))
+        return da_ghi
 
     monkeypatch.setattr(service, "lock_leads", khoa_roi_ghi_lai)
     monkeypatch.setattr(service, "_verify", kiem_roi_ghi_lai)

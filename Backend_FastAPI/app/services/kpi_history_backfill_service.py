@@ -64,7 +64,7 @@ class BackfillReport:
     unknown_leads: list[int] = field(default_factory=list)
     plain_import_leads: list[int] = field(default_factory=list)
     rows_written: int = 0
-    #: Mọi dòng nạp nằm trong sổ khi lượt chạy này xong.
+    #: Mọi dòng nạp nằm trong sổ khi lượt chạy này xong, đủ mọi cột, đọc ra từ sổ chứ không lấy lại dòng đã đưa vào câu chèn.
     loaded_rows: list[dict[str, Any]] = field(default_factory=list, repr=False)
 
     @property
@@ -193,6 +193,11 @@ def _leads_that_differ(expected: list[dict[str, Any]], loaded: list[dict[str, An
     )
 
 
+def _leads_unlike_evidence(evidence: list[dict[str, Any]], loaded: list[dict[str, Any]]) -> list[int]:
+    """Như trên, bỏ mã dòng: CSDL cấp mã lúc chèn nên bằng chứng không nói gì về nó."""
+    return _leads_that_differ(evidence, [{name: row[name] for name in row if name != "id"} for row in loaded])
+
+
 def _summarise(report: BackfillReport, rows: list[Any]) -> None:
     report.chain_rows = len(rows)
     report.chain_leads = len({r["lead_id"] for r in rows})
@@ -261,7 +266,7 @@ async def load_history(
 
     loaded = report.loaded_rows = await repo.fetch_loaded_rows(db)
     if report.already_loaded_at is not None:
-        report.outdated_leads = _leads_that_differ(new_rows, loaded)
+        report.outdated_leads = _leads_unlike_evidence(new_rows, loaded)
         if report.outdated_leads:
             report.blockers.append(
                 "Sổ đã nạp khác bằng chứng đọc lại lúc này: có dòng cũ trước T0 được phục hồi, sửa hoặc xoá sau "
@@ -283,9 +288,8 @@ async def load_history(
     await repo.insert_rows(db, new_rows)
     control.history_loaded_at = func.now()
     await db.flush()
-    await _verify(db, basis)
+    report.loaded_rows = await _verify(db, basis)
     report.rows_written = len(new_rows)
-    report.loaded_rows = new_rows
     report.applied = True
     return report
 
@@ -296,7 +300,8 @@ async def recheck_after_commit(
     """Đọc lại bằng giao dịch mới, sau khi lượt ``written`` đã ``commit``. Khác điều gì thì nằm ở ``blockers``.
 
     So sổ với bằng chứng là chưa đủ: xoá sạch sổ thì không còn gì để so, phục hồi đè cả CSDL thì sổ cũ khớp bằng chứng cũ. Cả hai đều không
-    phải lượt vừa ghi, nên so thẳng từng dòng vừa ghi với từng dòng đọc lại.
+    phải lượt vừa ghi, nên so thẳng từng dòng vừa ghi với từng dòng đọc lại, mọi cột. Cả mã dòng: các dòng cùng giờ của một em xếp theo mã,
+    nên cùng nội dung mà khác mã chưa chắc đọc ra cùng một người.
     """
     recheck = await load_history(
         db, appsheet_lead_ids=appsheet_lead_ids, referrer_edit_limit=referrer_edit_limit, apply=False
@@ -310,15 +315,18 @@ async def recheck_after_commit(
     return recheck
 
 
-async def _verify(db: AsyncSession, basis: _Basis) -> None:
-    """Đọc lại sổ và hỏi lại trọn :func:`_examine`, cùng giao dịch, khi đang giữ ``lead``. Sai một điều là ném để hoàn tác trọn."""
+async def _verify(db: AsyncSession, basis: _Basis) -> list[dict[str, Any]]:
+    """Đọc lại sổ và hỏi lại trọn :func:`_examine`, cùng giao dịch, khi đang giữ ``lead``. Sai một điều là ném để hoàn tác trọn; đạt thì trả
+    về đúng các dòng vừa đọc lại."""
     problems = await repo.postconditions(db, t0=basis.t0, lead_ids=basis.appsheet_lead_ids)
     wrong: dict[str, Any] = {name: count for name, count in problems.items() if count}
     again = await _examine(db, basis)
     if again.blockers:
         wrong["bi_chan_khi_hoi_lai"] = (again.blockers, again.missing_snapshot, again.appsheet_mismatch)
-    differ = _leads_that_differ(again.rows, await repo.fetch_loaded_rows(db))
+    loaded = await repo.fetch_loaded_rows(db)
+    differ = _leads_unlike_evidence(again.rows, loaded)
     if differ:
         wrong["em_khac_bang_chung_doc_lai"] = differ
     if wrong:
         raise BusinessRuleViolation(f"Hậu điều kiện của lượt nạp không đạt, hoàn tác: {wrong}")
+    return loaded

@@ -6,14 +6,13 @@ Hai đường dùng CHUNG một phép hỏi (:func:`_find_problem`) và cùng m�
 * kiểm đêm chỉ được MỞ khoảng ngừng ghi, không bao giờ tự nhận bộ ghi mới là đúng;
 * đối soát là cách DUY NHẤT đóng khoảng, vì chỉ nó khoá ``lead``, kiểm lại định nghĩa bộ ghi và chụp lại mọi em trước khi đóng.
 
-Dịch vụ chỉ ``flush``; tác vụ Celery và script mới ``commit``.
+Dịch vụ chỉ ``flush``; tác vụ Celery và script mới ``commit``, nên cũng chỉ hai nơi ấy được báo là đã xong.
 """
 import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import List, Optional
 
-import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.kpi_history import KpiHistoryControl, KpiHistoryGap
@@ -21,8 +20,6 @@ from app.repositories import kpi_history_repository as repo
 from app.repositories.kpi_history_repository import AssignmentInGap
 from app.utils.datetime_helpers import format_vn_datetime
 from app.utils.exceptions import BusinessRuleViolation
-
-log = structlog.get_logger(__name__)
 
 #: Dấu hiệu bộ ghi khác lần đạt gần nhất: từng bị tắt, thay, hoặc xoá rồi tạo lại.
 REASON_WRITER_CHANGED = "writer_changed"
@@ -153,8 +150,8 @@ async def reconcile(db: AsyncSession, *, closed_by: str, apply: bool) -> Reconci
     ``apply=True`` mới khoá và hỏi lại dưới khoá; ``apply=False`` trả về những gì sẽ ghi nếu ghi ngay lúc ấy, không chạy câu ghi nào và không
     khoá ``lead``. Ghi rồi hoàn tác không thay được: dãy số của hai bảng vẫn tiến, và người đang lưu em phải chờ.
 
-    Đồng hồ lùi trong lúc đang ghi thì câu cuối cùng ném lỗi. Lùi SAU khi đã ghi xong thì không ai chặn được: lần giao kế tiếp nằm trước dòng
-    chụp, kiểm đêm đỏ và mở khoảng mới.
+    Đồng hồ lùi trong lúc đang ghi thì câu cuối cùng ném lỗi. Lùi SAU câu ấy, dù trước hay sau lúc ``commit``, thì không ai chặn được: lần giao
+    kế tiếp nằm trước dòng chụp, kiểm đêm đỏ và mở khoảng mới.
     """
     closed_by = closed_by.strip()
     if not closed_by:
@@ -179,7 +176,6 @@ async def reconcile(db: AsyncSession, *, closed_by: str, apply: bool) -> Reconci
         control.trigger_mark = task.trigger_mark
         control.last_ok_at = to_at
         await db.flush()
-        log.info("lead_officer_history.reconciled", gap_id=gap.id, reason=reason, snapshot_rows=snapshot_rows)
     else:
         snapshot_rows = await repo.count_leads(db)
     result = ReconcileResult(

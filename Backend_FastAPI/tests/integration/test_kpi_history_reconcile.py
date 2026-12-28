@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 import pytest_asyncio
+import structlog
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 
@@ -392,9 +393,9 @@ async def test_dong_ho_vua_lui_thi_doi_soat_doi_toi_khi_duoi_kip(db, so, lui, du
         assert await kiem_dem() == "dat", "em khác được giao ngay sau lượt đối soát"
 
 
-async def test_dong_ho_lui_trong_luc_dang_doi_soat_thi_khong_dong(db, so, monkeypatch):
+async def test_dong_ho_lui_trong_luc_dang_doi_soat_thi_khong_dong(db, so, monkeypatch, capsys):
     """Giờ đóng khoảng đã chốt, chụp lại xong thì đồng hồ mới lùi: ghi xong mà đồng hồ còn đứng trước giờ ấy thì lần giao kế tiếp nằm trước
-    dòng chụp."""
+    dòng chụp. Đã hoàn tác thì cũng không được để lại lời nào nói là đã đối soát."""
     await mat_dong(db, so.em[0], so.b)
     gio_that, chup_that, lech = repo.clock_now, repo.insert_snapshot_of_every_lead, [timedelta(0)]
 
@@ -409,10 +410,12 @@ async def test_dong_ho_lui_trong_luc_dang_doi_soat_thi_khong_dong(db, so, monkey
     monkeypatch.setattr(repo, "clock_now", dong_ho)
     monkeypatch.setattr(repo, "insert_snapshot_of_every_lead", chup_xong_thi_lui)
     truoc = (await dem_so(db), await dieu_khien(db), await khoang(db))
-    with pytest.raises(BusinessRuleViolation, match=r"Đồng hồ CSDL đang chậm \d+ giây so với mốc muộn nhất của sổ"):
-        await doi_soat()
+    with structlog.testing.capture_logs() as nhat_ky:
+        with pytest.raises(BusinessRuleViolation, match=r"Đồng hồ CSDL đang chậm \d+ giây so với mốc muộn nhất của sổ"):
+            await doi_soat()
     assert lech[0], "tiền đề: đã chụp lại rồi mới lùi"
     assert (await dem_so(db), await dieu_khien(db), await khoang(db)) == truoc
+    assert nhat_ky == [] and "ĐÃ GHI" not in capsys.readouterr().out
 
 
 async def test_dong_ho_lui_sau_khi_doi_soat_xong_thi_kiem_dem_do_va_dong_lai_duoc(db, so):
