@@ -209,7 +209,7 @@ PROJECT=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"
 # containers <-q|-aq|--format=…> <True|False> <dịch vụ>: container của dịch vụ ấy trong cụm này, True là do `compose run` tạo, False
 # là do `up`. `compose ps -a` thì trộn cả hai loại.
 containers() {
-    docker ps "$1" --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.oneoff=$2" \
+    docker ps "$1" --no-trunc --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.oneoff=$2" \
         --filter "label=com.docker.compose.service=$3"
 }
 
@@ -324,8 +324,22 @@ latest_tag() {
     } | sort | tail -n 1 | cut -d ' ' -f 2
 }
 
-# Đang dừng thì bật lại đúng container ấy, đang chạy thì để yên. `rollback-up.sh apply` mang `--no-deps` nên không tự làm việc này.
-databases_up() { step "${COMPOSE[@]}" up -d --no-recreate --no-build --wait postgres redis || exit 1; }
+# postgres, redis: đang dừng thì bật lại đúng container ấy, đang chạy thì để yên. `rollback-up.sh apply` mang `--no-deps` nên không tự
+# làm việc này. Rồi hỏi CSDL có đủ migration của bản đích không. Thiếu là nó đã được khôi phục từ một bản sao cũ hơn (RUNBOOK §8.1): đưa
+# bản đích lên lúc ấy là chạy mã mới trên lược đồ cũ, mà nhìn container và marker thì không thấy.
+databases_ready() {
+    local at parents
+    step "${COMPOSE[@]}" up -d --no-recreate --no-build --wait postgres redis || exit 1
+    # Hỏi kèm có khoá ngoại nào không, vì `pg_restore` dựng chúng sau cùng: đứt giữa chừng thì mốc đã có mà nhiều bảng còn trống.
+    # shellcheck disable=SC2016 # hai biến là của container postgres
+    at=$("${COMPOSE[@]}" exec -T postgres sh -c 'psql -X -A -t -U "${POSTGRES_USER:-qlts}" -d "${POSTGRES_DB:-qlts_production}" \
+        -c "SELECT version_num FROM alembic_version WHERE EXISTS (SELECT FROM pg_constraint WHERE confrelid <> 0)"') && [ -n "$at" ] \
+        || stop "không đọc được mốc lược đồ của CSDL, hoặc nó mới khôi phục dở dang. Làm lại lệnh khôi phục cho xong đã: RUNBOOK §8.1, Step 3"
+    parents=$(git grep -hEA3 '^down_revision *[:=]' "$TARGET" -- Backend_FastAPI/alembic/versions) || stop "không đọc được các migration của bản $TARGET từ git"
+    # Mốc ấy là cha của một migration có trong bản đích, tức là migration đó chưa chạy. `-A3`: danh sách cha có khi trải nhiều dòng.
+    ! grep -qE "['\"](${at//$'\n'/|})['\"]" <<< "$parents" \
+        || stop "CSDL đang ở mốc ${at//$'\n'/, }, còn thiếu migration của bản $TARGET. Muốn ở bản cũ hơn thì chạy to-old bằng tag của lượt đã đưa bản ấy lên, pre-${TARGET:0:8}-from-…; muốn lên bản ấy thì phải deploy"
+}
 
 # Giữ bản MỚI trước khi rời nó, như deploy.sh Step 3b giữ bản cũ: gắn tag riêng cho cả năm ảnh rồi ghi bản kê cùng khuôn. Tới lúc
 # cần mới đi tìm thì có thể không còn: ảnh hết tên, hết container là Docker gỡ ngay.
@@ -361,7 +375,7 @@ switch_to() {
     [ -n "$nginx_image" ] || stop "bản kê $2 không có ảnh nginx"
     # Đợi tới Step 3 mới biết thiếu ảnh nền của bản đích thì bốn dịch vụ ứng dụng đã bị thay.
     step bash scripts/nginx-anh-nen.sh chuan-bi || exit 1
-    databases_up
+    databases_ready
 
     # Step 2: bốn dịch vụ ứng dụng. Từ đây tới hết Step 3 có lúc trang web chưa vào được.
     echo "$(date -u +%Y%m%dT%H%M%SZ) $OLD_TAG" > "$LAST_SWITCH.part" && sync -- "$LAST_SWITCH.part" && mv -T -- "$LAST_SWITCH.part" "$LAST_SWITCH" \
@@ -386,13 +400,13 @@ switch_to() {
 }
 
 if at_target; then
-    databases_up
+    databases_ready
     remove_created
 else
     # Phiên deploy đứt giữa migration thì lệnh alembic của nó vẫn chạy tiếp. Đưa ứng dụng lên lúc này là cho mã cũ ghi vào lược đồ
     # đang đổi dở.
     oneoff=$(containers '--format={{.Names}}: {{.Command}}, {{.RunningFor}}' True backend) || stop "không hỏi được Docker có migration nào còn chạy"
-    [ -z "$oneoff" ] || stop "backend còn lệnh chạy một lần: $oneoff. Là alembic thì đó là migration của lượt deploy vừa đứt: chờ nó xong rồi chạy lại, đừng giết nó. Là lệnh khác thì hỏi người mở nó, rồi dừng nó bằng docker stop"
+    [ -z "$oneoff" ] || stop "backend còn lệnh chạy một lần: $oneoff. Có chữ alembic hay docker-entrypoint.sh thì nó có thể đang chạy migration: chờ nó xong rồi chạy lại, đừng giết nó, cách nhận ra ở RUNBOOK §8.5. Là lệnh khác thì hỏi người mở nó, rồi dừng nó bằng docker stop"
 
     at=""
     [ ! -f "$MARKER" ] || at=$(marker_sha "$MARKER")
@@ -404,9 +418,12 @@ else
     # Marker chưa nói hết: một lượt deploy sau tag này có thể đã chạy migration hay đã thay container rồi mới đỏ, mà marker vẫn ghi
     # bản trước nó. Lúc ấy dùng tag này là lùi hai bản một lúc.
     latest=$(latest_tag)
-    [ "$OLD_TAG" = "$latest" ] || { [ -n "$at" ] && intact; } \
-        || stop "máy không còn nguyên như marker ghi, nên chỉ nhận tag của lượt gần nhất: $latest. Chạy to-old bằng tag ấy là lùi xong lượt vừa dở; chỉ dùng $OLD_TAG khi còn muốn lùi xa hơn nữa"
-    [ "$OLD_TAG" = "$latest" ] || echo "Sau tag này còn lượt $latest: nó đã kịp chạy migration thì ba điều kiện của §8.5 phải đúng cho cả phần ấy" >&2
+    # So hai bản, bỏ phần giờ: lượt deploy đầu đỏ, lượt sau đạt thì tag nào cũng đưa về đúng hai bản ấy.
+    if [ "${OLD_TAG%-*}" != "${latest%-*}" ]; then
+        [ -n "$at" ] && intact \
+            || stop "máy không còn nguyên như marker ghi, nên chỉ nhận tag của lượt gần nhất: $latest. Chạy to-old bằng tag ấy là lùi xong lượt vừa dở; chỉ dùng $OLD_TAG khi còn muốn lùi xa hơn nữa"
+        echo "Sau tag này còn lượt $latest: nó đã kịp chạy migration thì ba điều kiện của §8.5 phải đúng cho cả phần ấy" >&2
+    fi
     if [ "$at" = "$NEW_SHA" ]; then
         keep_new
     elif [ "$ACTION" = to-old ] && [ ! -f "$NEW_MANIFEST" ]; then
