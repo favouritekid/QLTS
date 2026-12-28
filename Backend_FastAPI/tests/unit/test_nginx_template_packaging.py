@@ -6535,6 +6535,10 @@ def test_doi_ban_ctrl_c_khi_dau_ra_qua_tee_van_dung_han_buoc_dang_chay(tmp_path)
     chạy còn đổi container. Script con cũng ghi vào ống ấy nên có thể chết trước khi kịp đổi tên marker, như lúc tắt máy."""
     may = _MayGia(tmp_path, khoa_that=True, STEP_LIMIT=50, STEP_GRACE=5)
     dang_chay, ban_phim = _chay_toi_luc_treo(may, qua_tee=True)
+    # Ctrl-C tới cả hai cùng lúc, bên nào chết trước là may rủi: cho `tee` chết hẳn trước, là ca khó.
+    tee = ["-s", str(dang_chay.pid), "-x", "tee"]
+    subprocess.run(["pkill", "-KILL", *tee], check=True)
+    _doi(lambda: subprocess.run(["pgrep", *tee], capture_output=True).returncode == 1, 10)
     os.write(ban_phim, b"\x03")
     dang_chay.wait(15)
     assert may.khoa_ranh(), "dấu nhắc đã trở lại mà bước đang chạy còn giữ khoá"
