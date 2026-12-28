@@ -5932,7 +5932,7 @@ esac
     *"--resolve nginx-test.local:443:127.0.0.1 https://nginx-test.local/"*) ;;
     *) printf 000; exit 6 ;;
 esac
-trang="${*##*/}"
+trang="${!#}"; trang="${trang##*/}"
 [ ! -e "$GOC/hong/dut-$trang" ] || { printf 200; exit 18; }
 grep -q '^running ' "$MAY/nginx" || { printf 000; exit 7; }
 if [ ! -e "$GOC/hong/502-$trang" ] && [ -e "$MAY/nginx-biet-dia-chi" ]; then printf 200; else printf 502; fi
