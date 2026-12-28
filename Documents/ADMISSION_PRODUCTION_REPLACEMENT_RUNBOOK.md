@@ -1348,7 +1348,9 @@ Thiếu một điều ⇒ §8.1. Mục này không khôi phục CSDL và không 
 
 ```bash
 cd /opt/qlts || exit 1
-export QLTS_ROLLBACK_TAG="<tên thư mục trong /opt/qlts-ops/rollback, do deploy.sh Step 3b in ra>"
+# Tag của CHÍNH lượt deploy muốn lùi, dạng pre-<bản mới>-from-<bản cũ>-<giờ>: Step 3b của lượt ấy in ra, cũng là tên thư mục
+# trong /opt/qlts-ops/rollback.
+export QLTS_ROLLBACK_TAG="<tag ấy>"
 bash scripts/rollback-keep-data.sh to-old
 ```
 
@@ -1356,8 +1358,10 @@ bash scripts/rollback-keep-data.sh to-old
 
 | Muốn | Lệnh |
 |---|---|
-| Về bản cũ | `bash scripts/rollback-keep-data.sh to-old` |
-| Thôi không lùi, hoặc bản cũ không lên nổi: về lại bản mới vừa rời, bằng ảnh còn trên máy | `bash scripts/rollback-keep-data.sh to-new` |
+| Về bản cũ: bản đang chạy trước lượt deploy ấy | `bash scripts/rollback-keep-data.sh to-old` |
+| Thôi không lùi, hoặc bản cũ không lên nổi: về lại bản mới mà lượt deploy ấy đưa lên | `bash scripts/rollback-keep-data.sh to-new` |
+
+Trước khi rời bản mới, `to-old` giữ năm ảnh của nó dưới tag `kept-<SHA bản mới>`, bản kê nằm trong thư mục cùng tên; `to-new` dùng đúng bộ ảnh ấy, không dựng lại và không phụ thuộc HEAD đang ở đâu. Lùi xa hơn một bản thì lùi từng bản một, mỗi lần bằng tag của đúng lượt deploy ấy, và ba điều kiện trên phải đúng cho cả đoạn. Dọn tag lùi cũ thì dọn cả `kept-…`.
 
 Đang ở trọn bản cũ mà có bản đã sửa ⇒ deploy thẳng theo đường thường. Hai lệnh trên không đổi tệp nào của kho (`nginx/`, index của git, `.env.production`), nên không có gì phải trả lại trước.
 
@@ -1369,8 +1373,11 @@ Dừng dở ở đâu cũng vậy (bước đỏ, Docker treo, rớt mạng, t�
 - Báo Docker lỗi hoặc không trả lời ⇒ `systemctl status docker`; Docker trả lời lại rồi mới chạy lại.
 - Dòng `[NGINX-NEN]` báo đỏ ⇒ máy thiếu ảnh nền nginx của bản đích mà không kéo về được. Chưa có gì bị đổi: nối lại được mạng ngoài rồi chạy lại.
 - Bước nginx đỏ sau khi bốn dịch vụ ứng dụng đã đổi ⇒ trang web vẫn chạy, bằng nginx của bản vừa rời. Báo `candidate KHÔNG mang cấu hình của cây nguồn hiện tại` thì chạy lại vẫn đỏ: ảnh nginx của bản đích từng được dựng từ một `nginx/` có sửa tay. Đừng dựng lại ảnh theo lệnh mà dòng ấy gợi ý, nó dựng từ `nginx/` của HEAD. Chạy lệnh kia để về trọn bản vừa rời, rồi báo owner.
+- Báo `máy đang ở bản … không phải bản nào của tag` ⇒ lấy nhầm tag: dùng tag bắt đầu bằng đúng những chữ mà dòng ấy in ra.
+- Báo `không giữ được ảnh … của bản mới` ⇒ ảnh mà marker ghi không còn trên máy (có người dựng lại hay dọn ảnh). Chưa có gì bị đổi. Vẫn phải lùi thì `mv /opt/qlts-ops/rollback/last-deploy.marker{,.stale-tay}` rồi chạy lại `to-old`: từ đó không còn `to-new`, muốn lên lại thì deploy.
+- Báo một dịch vụ `không chạy liền được 30 giây` ⇒ nó chết rồi được dựng lên, lặp mãi; trang web có thể vẫn vào được nhưng việc nền thì đứng. Xem `docker logs` của nó, không sửa được ngay thì chạy lệnh kia.
 - Backend khởi động lại liên tục, nhật ký có `Can't locate revision` ⇒ bản cũ đang chạy bằng container không mang cờ tắt migration (ví dụ có người gõ tay `docker compose up`). Dữ liệu không mất; chạy lại `to-old`.
-- `to-new` báo không marker nào còn đủ năm ảnh ⇒ bản ở HEAD chưa lên trọn lần nào, hoặc ảnh của nó đã bị dọn: chỉ về được bản cũ. Bản cũ cũng không lên nổi ⇒ deploy bản đã sửa: `deploy.sh` nhận khi backend đang chạy và marker còn khớp cả năm container, dù trang web đang hỏng. Nó dừng ở cổng menu (G2, backend không chạy) hay ở Step 3b (marker không khớp) thì báo owner, đừng gõ tay `docker compose up`.
+- `to-new` báo `chưa lần nào giữ được ảnh của bản mới` ⇒ thường là lượt deploy đỏ giữa chừng, bản mới chưa lên trọn lần nào: chỉ về được bản cũ. Bản cũ cũng không lên nổi ⇒ deploy bản đã sửa: `deploy.sh` nhận khi backend đang chạy và marker còn khớp cả năm container, dù trang web đang hỏng. Nó dừng ở cổng menu (G2, backend không chạy) hay ở Step 3b (marker không khớp) thì báo owner, đừng gõ tay `docker compose up`.
 - Đã làm mục 6b ⇒ sau cùng luôn kiểm `active_queues` (6b, "Sau khi tạo lại"), kể cả khi lệnh báo `CHƯA đổi gì`: celery-worker không bị tạo lại thì vẫn đang ngừng nhận việc, cho nó nghe lại theo "Cách lùi khi bỏ dở".
 - Lùi vẫn dùng tệp Compose của bản mới, nên biến môi trường bản mới thêm vào (ví dụ `TZ` của giao diện) có hiệu lực với cả ảnh cũ.
 

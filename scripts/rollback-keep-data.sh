@@ -4,15 +4,15 @@
 # =============================================================================
 # Ba điều kiện để được dùng nằm ở RUNBOOK §8.5, đọc trước.
 #
-#   export QLTS_ROLLBACK_TAG=<tên thư mục trong /opt/qlts-ops/rollback>
-#   bash scripts/rollback-keep-data.sh to-old   # về bản CŨ mà tag ấy ghi lại
-#   bash scripts/rollback-keep-data.sh to-new   # về bản MỚI vừa rời (bản ở HEAD), bằng ảnh còn trên máy
+#   export QLTS_ROLLBACK_TAG=<tag lùi của một lượt deploy: tên thư mục trong /opt/qlts-ops/rollback>
+#   bash scripts/rollback-keep-data.sh to-old   # về bản CŨ: bản đang chạy trước lượt deploy ấy
+#   bash scripts/rollback-keep-data.sh to-new   # về lại bản MỚI: bản lượt deploy ấy đưa lên, bằng ảnh đã giữ lúc rời nó
 #
 # Cả hai chạy lại được từ MỌI chỗ dừng dở (bước đỏ, Docker treo, rớt mạng, tắt máy): mỗi lệnh tự đưa cả năm dịch vụ về trọn một
 # bản. Chỉ dòng `HOÀN TẤT` mới là xong: `ĐẠT` ở giữa là lời của từng script con.
 #
-# Kho ở nguyên bản HEAD: không lệnh nào đổi `nginx/`, index của git hay `.env.production`. Phần ai đang sửa dở còn nguyên, và lùi
-# xong thì deploy bản đã sửa theo đường thường, không có gì phải trả lại trước.
+# Kho để nguyên, HEAD ở bản nào cũng được: không lệnh nào đổi `nginx/`, index của git hay `.env.production`. Phần ai đang sửa dở
+# còn nguyên, và lùi xong thì deploy bản đã sửa theo đường thường, không có gì phải trả lại trước.
 #
 # Script này chỉ xếp thứ tự và đo. Bốn dịch vụ ứng dụng và marker do `rollback-up.sh` đổi, nginx do `nginx-apply.sh` đổi.
 # Không khôi phục CSDL, không `alembic downgrade`.
@@ -33,6 +33,7 @@ fi
 STEP_LIMIT=900  # giây cho một script con
 STEP_GRACE=60   # từ TERM tới KILL, để script con kịp dọn thứ nó dựng
 DOCKER_LIMIT=60 # giây cho một lệnh Docker gọi thẳng ở đây
+STEADY=30       # giây một dịch vụ phải chạy liền thì mới tính là đã lên
 
 OPS=/opt/qlts-ops/rollback
 LOCK=/run/lock/qlts-deploy.lock
@@ -86,9 +87,9 @@ step() {
 }
 # Rớt mạng thì khác: script này chết còn bước đang chạy thì chưa, lượt sau gặp nó ở `lock_busy`.
 interrupt() {
-    trap '' INT TERM
+    trap '' INT TERM PIPE # Ctrl-C giết cả `tee` đứng sau, nên câu báo dưới đây có thể không còn ai đọc
     if [ -n "$STEP_PID" ]; then
-        echo "Đang dừng bước đang chạy, tối đa $STEP_GRACE giây" >&2
+        echo "Đang dừng bước đang chạy, tối đa $STEP_GRACE giây" >&2 || true
         kill "$STEP_PID" 2>/dev/null || true
         wait "$STEP_PID" || true
     fi
@@ -160,10 +161,18 @@ OLD_MANIFEST="$OPS/$OLD_TAG/rollback_manifest_$OLD_TAG.txt"
 [ -f "$OLD_MANIFEST" ] || stop "không có bản kê $OLD_MANIFEST"
 APP_SERVICES=$(awk -F'\t' '/^#/ || !NF || $1 == "nginx" {next} {printf "%s ", $1}' "$OLD_MANIFEST")
 [ -n "$APP_SERVICES" ] || stop "bản kê $OLD_MANIFEST không có dịch vụ ứng dụng nào"
+# Bản kê deploy.sh lập ghi cả hai bản: bản nó thay và bản nó đưa lên. Không lấy bản mới từ HEAD: một lượt deploy sau đó dù bị từ
+# chối cũng đã kéo HEAD sang bản kế tiếp, là bản chưa từng chạy ở đây.
 OLD_SHA=$(field "# git-rev" 2 "$OLD_MANIFEST")
-NEW_SHA=$(git rev-parse HEAD)
-git cat-file -e "$OLD_SHA^{commit}" || stop "bản kê ghi git-rev '$OLD_SHA', không phải commit nào của kho này"
-[ "$OLD_SHA" != "$NEW_SHA" ] || stop "tag $OLD_TAG ghi đúng bản đang ở HEAD, không phải bản cũ"
+NEW_SHA=$(field "# target-rev" 2 "$OLD_MANIFEST")
+for sha in "$OLD_SHA" "$NEW_SHA"; do
+    git cat-file -e "$sha^{commit}" \
+        || stop "bản kê $OLD_MANIFEST phải ghi hai commit của kho này, mà git-rev là '$OLD_SHA', target-rev là '$NEW_SHA'. Lấy đúng tag deploy.sh Step 3b đã in ra"
+done
+[ "$OLD_SHA" != "$NEW_SHA" ] || stop "tag $OLD_TAG là của một lượt deploy lại đúng bản đang chạy, không có bản cũ nào để về"
+# Nơi giữ bản mới. Đặt tên theo bản chứ không theo tag: lượt deploy đầu đỏ, lượt sau đạt thì cùng một bản có hai tag.
+NEW_TAG="kept-$NEW_SHA"
+NEW_MANIFEST="$OPS/$NEW_TAG/rollback_manifest_$NEW_TAG.txt"
 
 # Đọc tên miền trong một shell con: `source` thẳng vào đây thì biến khác của tệp đổi được cách các script con chạy.
 DOMAIN=$(set +eu; . ./.env.production; printf %s "${DOMAIN:-}")
@@ -230,6 +239,20 @@ at_target() {
     pages_ok
 }
 
+# Bốn dịch vụ ứng dụng đều chạy liền được STEADY giây chưa, chưa đủ thì đợi. Hai dịch vụ celery không có healthcheck: cứ vài giây
+# lại chết rồi được dựng lên thì hỏi lúc nào Docker cũng nói là đang chạy.
+settled() {
+    local service cid state since deadline=$((SECONDS + 3 * STEADY))
+    for service in $APP_SERVICES; do
+        WHY="$service không chạy liền được $STEADY giây, xem \`docker logs\` của nó"
+        until cid=$("${COMPOSE[@]}" ps -q "$service") && [ -n "$cid" ] && state=$(docker inspect -f '{{.State.Status}} {{.State.StartedAt}}' "$cid") \
+            && [ "${state% *}" = running ] && since=$(date -d "${state#* }" +%s) && [ $(($(date +%s) - since)) -ge "$STEADY" ]; do
+            [ "$SECONDS" -lt "$deadline" ] || return 1
+            sleep 2
+        done
+    done
+}
+
 # Container đã tạo mà chưa chạy: Compose bị ngắt giữa lúc thay container thì để lại một cái như thế. Lần sau Compose 5.8.1 giữ
 # nó, không khởi động, rồi báo đỏ, chạy lại bao nhiêu lần cũng vậy, cả lượt deploy sau cũng thế. Container đã DỪNG thì để yên: sau
 # một migration đỏ, deploy.sh cần đúng ba container ấy để đi tiếp.
@@ -243,17 +266,34 @@ remove_created() {
     docker rm $stuck || stop "không bỏ được container tạo dở, xem lỗi Docker ở trên"
 }
 
+# Giữ bản MỚI trước khi rời nó, như deploy.sh Step 3b giữ bản cũ: gắn tag riêng cho cả năm ảnh rồi ghi bản kê cùng khuôn. Tới lúc
+# cần mới đi tìm thì có thể không còn: ảnh hết tên, hết container là Docker gỡ ngay.
+keep_new() {
+    local service image
+    mkdir -p -- "$OPS/$NEW_TAG" || stop "không tạo được $OPS/$NEW_TAG"
+    printf '# schema-version\t2\n# scope\tLOCAL-ONLY\n# git-rev\t%s\n# created\t%s\n# marker\t%s\n' \
+        "$NEW_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$MARKER" > "$NEW_MANIFEST.part"
+    for service in $APP_SERVICES nginx; do
+        image=$(field "$service" 2 "$MARKER")
+        # Gạt cần đóng băng tuyển sinh là dựng lại ảnh nginx: nội dung như cũ mà mã khác, còn marker vẫn ghi mã cũ.
+        [ "$service" != nginx ] || docker image inspect "$image" > /dev/null 2>&1 \
+            || image=$(docker inspect -f '{{.Image}}' "$("${COMPOSE[@]}" ps -q nginx)") || image=""
+        docker tag "$image" "qlts-$service:$NEW_TAG" \
+            || stop "không giữ được ảnh $service của bản mới ('$image'), nên lùi rồi thì không về lại được. Vẫn muốn lùi thì đổi tên $MARKER rồi chạy lại"
+        printf '%s\t%s\t%s\tqlts-%s:%s\tPENDING_DIGEST\n' "$service" "$(field "$service" 3 "$MARKER")" "$image" "$service" "$NEW_TAG" >> "$NEW_MANIFEST.part"
+    done
+    sync -- "$NEW_MANIFEST.part" && mv -- "$NEW_MANIFEST.part" "$NEW_MANIFEST" || stop "không ghi được $NEW_MANIFEST"
+}
+
 # switch_to <tag> <bản kê>: đưa máy về bản đích.
 switch_to() {
-    local plan="rollback_plan_$1.txt" source="$OPS/$1/nginx-source" nginx_image nginx_cid left="$MARKER.stale-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+    local plan="rollback_plan_$1.txt" source="$OPS/$1/nginx-source" nginx_image nginx_cid
     export QLTS_ROLLBACK_TAG="$1" QLTS_ROLLBACK_MANIFEST="$2" QLTS_ROLLBACK_LOCAL_ONLY=1
 
-    # Step 1: kiểm tài sản, lập kế hoạch, lấy sẵn thứ Step 3 cần. CHƯA đổi gì. `plan` không ghi đè nên có tệp rồi thì dùng lại;
-    # `apply` tự kiểm ảnh và G4 lần nữa. Dừng giữa lúc lập thì còn một kế hoạch dở mà `apply` luôn từ chối ⇒ bắt ngay ở đây.
+    # Step 1: kiểm tài sản, lập kế hoạch, lấy sẵn thứ Step 3 cần. CHƯA đổi gì. Kế hoạch lập lại mỗi lượt: `plan` không ghi đè, mà máy
+    # tắt giữa lúc lập thì còn một kế hoạch dở, `apply` từ chối nó mãi.
     step bash scripts/rollback-preflight.sh || exit 1
-    [ -e "$plan" ] || [ -e "$plan.sha256" ] || step bash scripts/rollback-up.sh plan || exit 1
-    [ -f "$plan" ] && [ -f "$plan.sha256" ] && [ "$(sha256sum < "$plan" | awk '{print $1}')" = "$(cat "$plan.sha256")" ] \
-        || stop "kế hoạch $plan ghi dở hoặc bị sửa. Xoá nó và $plan.sha256 rồi chạy lại"
+    rm -f -- "$plan" "$plan.sha256" && step bash scripts/rollback-up.sh plan || exit 1
     nginx_image=$(field nginx 3 "$2")
     [ -n "$nginx_image" ] || stop "bản kê $2 không có ảnh nginx"
     # `nginx-apply.sh` so ảnh nginx với thư mục `nginx/` đứng cạnh `scripts/` chứa nó, mà `nginx/` của kho là của bản HEAD. Nên chạy
@@ -265,9 +305,6 @@ switch_to() {
 
     # Step 2: bốn dịch vụ ứng dụng. Từ đây tới hết Step 3 có lúc trang web chưa vào được.
     remove_created
-    # Chép marker ra trước: hai bản dùng chung một ảnh nginx thì ngay lần `apply` này cả năm ảnh đã khớp bản đích, và marker của
-    # bản đang rời bị ghi đè chứ không được đổi tên. Mất nó thì `to-new` không còn biết dựng lại bản mới từ ảnh nào.
-    [ ! -f "$MARKER" ] || { cp -p -- "$MARKER" "$left" && sync -- "$left"; } || stop "không chép được $MARKER sang $left"
     CHANGED=1
     step bash scripts/rollback-up.sh apply || exit 1
     # nginx chỉ hỏi địa chỉ backend / frontend lúc nó khởi động, mà Step 3 chỉ dựng lại nginx khi ảnh khác. Không áp cấu hình
@@ -286,60 +323,24 @@ switch_to() {
     step bash scripts/rollback-up.sh apply --no-deps || exit 1
 }
 
-# has_image <mã ảnh>: ảnh còn trên máy không. Chỉ nói "không" khi Docker trả lời được danh sách ảnh: Docker treo mà coi như mất
-# ảnh thì `newest_marker` bỏ qua bộ ảnh đúng và lấy bộ đời trước.
-has_image() {
-    local all
-    ! docker image inspect "$1" > /dev/null 2>&1 || return 0
-    all=$(docker image ls -aq --no-trunc) && [[ "$all" != *"$1"* ]] || stop "không hỏi được Docker ảnh $1 còn trên máy không"
-    return 1
-}
-
-# Marker để dựng lại bản MỚI: `rollback-up.sh` đổi tên marker cũ thành `.stale-…`, `switch_to` chép ra một bản cũng mang tên ấy. Lấy
-# bản mới nhất theo giờ ghi BÊN TRONG: tên tệp không nói được giờ (đổi tên bằng tay thì là `.stale-tay`). Bản hỏng khuôn hay mất
-# ảnh thì bỏ qua, không để nó che bản tốt phía sau.
-newest_marker() {
-    local marker service image at best="" best_at=""
-    for marker in "$MARKER" "$MARKER".stale-*; do
-        grep -qsF "$NEW_SHA" "$marker" || continue
-        [ "$(marker_sha "$marker")" = "$NEW_SHA" ] || { echo "Bỏ qua $marker: hỏng khuôn" >&2; continue; }
-        for service in $APP_SERVICES nginx; do
-            image=$(field "$service" 2 "$marker")
-            [ -n "$image" ] || { echo "Bỏ qua $marker: không ghi ảnh của $service" >&2; continue 2; }
-            has_image "$image" || { echo "Bỏ qua $marker: ảnh của $service không còn trên máy" >&2; continue 2; }
-        done
-        at=$(field "# deployed-at" 2 "$marker")
-        [[ "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || at=""
-        [ -n "$best" ] && [[ ! "$at" > "$best_at" ]] || { best="$marker" best_at="$at"; }
-    done
-    printf %s "$best"
-}
-
-# Dựng bản kê cho bản MỚI, cùng khuôn bản kê deploy.sh ghi. Đặt NEW_TAG, NEW_MANIFEST.
-make_new_manifest() {
-    local source service image
-    source=$(newest_marker) || exit 1
-    [ -n "$source" ] || stop "không marker nào ghi bản $NEW_SHA mà còn đủ năm ảnh trên máy: chỉ về được bản cũ (to-old)"
-    NEW_TAG="to-new-$(date -u +%Y%m%dT%H%M%SZ)-$$"
-    NEW_MANIFEST="$OPS/$NEW_TAG/rollback_manifest_$NEW_TAG.txt"
-    mkdir -- "$OPS/$NEW_TAG" || stop "không tạo được $OPS/$NEW_TAG"
-    printf '# schema-version\t2\n# scope\tLOCAL-ONLY\n# git-rev\t%s\n# target-rev\t%s\n# created\t%s\n# marker\t%s\n' \
-        "$NEW_SHA" "$OLD_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$source" > "$NEW_MANIFEST"
-    for service in $APP_SERVICES nginx; do
-        image=$(field "$service" 2 "$source")
-        docker tag "$image" "qlts-$service:$NEW_TAG" || stop "không gắn được tag cho ảnh bản mới của $service ($image)"
-        printf '%s\t%s\t%s\tqlts-%s:%s\tPENDING_DIGEST\n' "$service" "$(field "$service" 3 "$source")" "$image" "$service" "$NEW_TAG" >> "$NEW_MANIFEST"
-    done
-}
-
 if [ "$ACTION" = "to-old" ]; then TARGET="$OLD_SHA"; else TARGET="$NEW_SHA"; fi
 if at_target; then
     remove_created
-elif [ "$ACTION" = "to-old" ]; then
-    switch_to "$OLD_TAG" "$OLD_MANIFEST"
 else
-    make_new_manifest
-    switch_to "$NEW_TAG" "$NEW_MANIFEST"
+    at=""
+    [ ! -f "$MARKER" ] || at=$(marker_sha "$MARKER")
+    case "$at" in
+        "$NEW_SHA") keep_new ;;
+        "" | "$OLD_SHA") ;;
+        # Lấy nhầm tag. Đi tiếp thì bản đang chạy không được giữ lại, mà bản cũ kia cũng chưa chắc đã chạy thử với lược đồ này.
+        *) stop "máy đang ở bản $at, không phải bản nào của tag $OLD_TAG. Dùng tag của lượt deploy đã đưa bản ấy lên: pre-${at:0:8}-from-…" ;;
+    esac
+    if [ "$ACTION" = "to-old" ]; then
+        switch_to "$OLD_TAG" "$OLD_MANIFEST"
+    else
+        [ -f "$NEW_MANIFEST" ] || stop "chưa lần nào giữ được ảnh của bản mới $NEW_SHA: nó chưa lên trọn lần nào, hoặc lúc rời nó marker đã mất hay hỏng. Chỉ về được bản cũ (to-old)"
+        switch_to "$NEW_TAG" "$NEW_MANIFEST"
+    fi
 fi
-at_target || stop "$WHY"
+settled && at_target || stop "$WHY"
 echo "HOÀN TẤT: trang web đang chạy trọn bản $TARGET"
