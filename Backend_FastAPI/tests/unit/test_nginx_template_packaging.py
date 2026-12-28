@@ -5921,6 +5921,11 @@ hong nginx-sau
 }
 _LENH_GIA_8_5 = {
     "flock": '[ ! -e "$GOC/hong/khoa" ]\n',
+    # Liệt kê ai giữ khoá thì lần nào cũng dính một lệnh con ngắn, tới lúc script nhìn tới thì nó đã thoát.
+    "find": r"""(PATH="${PATH#*:}"; find "$@"); rc=$?
+[ "$#" -le 3 ] || echo /proc/999999999/fd/9
+exit "$rc"
+""",
     # `sau-kiem`: ngay sau lần kiểm `nginx/` cuối cùng, ngay trước khi thư mục ấy bị dời đi.
     "git": r"""[ "$1" != restore ] || hong chua-restore
 "@GIT@" "$@" || exit

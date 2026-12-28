@@ -96,21 +96,24 @@ cd "$(dirname "$0")/.."
 # Khoá bận: in ai đang giữ. Chỉ đưa lệnh `kill` khi MỌI tiến trình ấy là lệnh con của một lượt đổi bản đã chết; giết một lượt
 # deploy đang chạy thì hỏng nặng hơn là chờ.
 lock_busy() {
-    local pid pids owner timers="" state=dead hint
+    local pid pids owner holders="" timers="" state=dead hint
     exec 9>&-
     pids=$(find /proc/[0-9]*/fd -lname "$LOCK" 2>/dev/null | cut -d/ -f3 | sort -un | tr '\n' ' ') || true
-    [ -n "$pids" ] || stop "khoá $LOCK vừa bận, nay không còn ai giữ. Chạy lại đúng lệnh này"
-    echo "Đang giữ khoá (PID, đã chạy bao lâu, lệnh):" >&2
     for pid in $pids; do
-        ps -o pid= -o etime= -o args= -p "$pid" 2>/dev/null | cut -c1-200 >&2 || true
         owner=$(grep -az '^QLTS_KEEP_DATA_PID=' "/proc/$pid/environ" 2>/dev/null | tr -d '\0') || owner=""
         if [ -z "$owner" ]; then
+            # Lệnh con ngắn vừa thoát cũng không còn gì để đọc: chỉ ai CÒN giữ khoá mới là lệnh lạ.
+            [ -n "$(find "/proc/$pid/fd" -lname "$LOCK" 2>/dev/null)" ] || continue
             state=foreign
         elif [ "$state" = dead ] && [[ " $pids" == *" ${owner#*=} "* ]]; then
             state=alive
         fi
+        holders="$holders $pid"
         [ "$(cat "/proc/$pid/comm" 2>/dev/null)" != timeout ] || timers="$timers $pid"
     done
+    [ -n "$holders" ] || stop "khoá $LOCK vừa bận, nay không còn ai giữ. Chạy lại đúng lệnh này"
+    echo "Đang giữ khoá (PID, đã chạy bao lâu, lệnh):" >&2
+    ps -o pid= -o etime= -o args= -p "${holders# }" 2>/dev/null | cut -c1-200 >&2 || true
     case "$state" in
         foreign) stop "đang có lượt deploy hoặc một lệnh vận hành khác. Chờ nó xong rồi chạy lại, đừng giết nó" ;;
         alive) stop "một lượt đổi bản khác đang chạy. Chờ nó xong rồi chạy lại" ;;
@@ -120,7 +123,7 @@ lock_busy() {
     if [ -n "$timers" ]; then
         hint="Chờ thì nó tự xong hoặc tự dừng, tối đa $(((STEP_LIMIT + STEP_GRACE) / 60)) phút. Không chờ được thì gõ: kill$timers"
     else
-        hint="Nó đã được bảo dừng mà không dừng. Gõ: kill -KILL ${pids% }"
+        hint="Nó đã được bảo dừng mà không dừng. Gõ: kill -KILL$holders"
     fi
     stop "lượt đổi bản trước đã chết nhưng bước cuối của nó còn chạy. $hint; đợi $STEP_GRACE giây rồi chạy lại đúng lệnh này"
 }
