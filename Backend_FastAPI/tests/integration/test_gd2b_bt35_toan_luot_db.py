@@ -12,6 +12,7 @@
   chép nguyên chữ của bản in.
 * Tổng điểm môn của NV = cột ``tong_diem`` của bản in cho NV in.
 * Bộ đếm mọi học vụ trong một câu == ``count_by_academic_info`` / ``count_by_offering_year`` / ``count_by_group`` (nhóm một thành viên).
+* Số "đã dùng" (số em khác nhau) đi tới tận chỗ còn lại mà máy xét dùng, ở cả ngành lẫn nhóm (ca 92, thiết kế S2 + S3 §20).
 * Cổng nguyện vọng trên đồ thị nạp theo lô == trên đồ thị ``selectinload`` của T6 (cùng đường ``t6_profile_load_paths``).
 * Owner Q5 22-11: NV trỏ tới học vụ năm khác ⇒ DỪNG ``choice_academic_year_mismatch``, NV sau không xét.
 * Owner Q7 22-11: A13 so CCCD sau khi xoá MỌI khoảng trắng ở cả hai phía; rỗng sau khi xoá ⇒ không so.
@@ -701,6 +702,30 @@ async def test_bo_dem_moi_hoc_vu_mot_cau_bang_ba_ham_goc(nen):
             off = (await db.execute(text("SELECT offering_id FROM offering_academic_info WHERE id = :i"), {"i": ai})).scalar_one()
             cong_bo = await qos.count_by_academic_info(db, academic_info_id=ai)
             phe_duyet = await qos.count_by_offering_year(db, offering_id=off, academic_year=NAM)
-            assert mot_cau[ai] == {"publish_count": cong_bo, "approved_count": phe_duyet, "used": max(cong_bo, phe_duyet)}
+            assert (mot_cau[ai]["publish_count"], mot_cau[ai]["approved_count"]) == (cong_bo, phe_duyet)
             assert mot_cau[ai] == await qos.count_by_group(db, group_id=d["nhom"][k])
-    assert mot_cau[d["ai"]["oto_cd"]]["publish_count"] >= 1 and mot_cau[d["ai"]["oto_cd"]]["approved_count"] >= 1
+    # Một em, cả hai cách đếm cùng thấy ở ô tô ⇒ đã dùng 1; Dược không có ai.
+    assert mot_cau == {
+        d["ai"]["oto_cd"]: {"publish_count": 1, "approved_count": 1, "used": 1},
+        d["ai"]["duoc_cd"]: {"publish_count": 0, "approved_count": 0, "used": 0},
+    }
+
+
+async def test_92_so_da_dung_toi_tan_cho_con_lai_cua_may_xet(nen):
+    """Qua ĐÚNG bộ nạp của lượt kiểm (``load_run_facts``). Ô tô CĐ, chỉ tiêu 500, nhóm trần 1000: một em CHỈ cách công bố thấy (nguyện vọng
+    trúng, khách trống ngành), một em CHỈ cách Phê duyệt cũ thấy (khách ở ô tô, hồ sơ kiểu cũ không có đường xét) ⇒ mỗi cách 1, đã dùng 2, chỗ
+    còn lại bớt HAI — ở cả ngành lẫn nhóm. Nơi nào trên đường ấy tự lấy lại số lớn hơn của hai cách đếm thì chỉ bớt một."""
+    d = nen
+    async with csdl.engine.begin() as conn:
+        cong_bo = await ho_so(conn, d, cccd=ma_gia(20_970), status="admitted", nv=[(1, "oto_cd", "cq", "g1")])
+        await _x(conn, "UPDATE admission_profile_choice SET decision = 'admitted' WHERE admission_profile_id = :p", p=cong_bo)
+        phe_duyet = await ho_so(conn, d, cccd=ma_gia(20_971), status="approved")
+        await _x(conn, "UPDATE lead SET offering_id = (SELECT offering_id FROM offering_academic_info WHERE id = :i) "
+                       "WHERE id = (SELECT lead_id FROM admission_profile WHERE id = :p)", i=d["ai"]["oto_cd"], p=phe_duyet)
+    run = (await _nap(d)).run
+    nganh = run.academic_infos[d["ai"]["oto_cd"]]
+    nhom = next(g for g in run.groups if g.group_id == d["nhom"]["oto_cd"])
+    assert (nganh.used_publish, nganh.used_approved, nganh.used) == (1, 1, 2), nganh
+    assert (nhom.used_publish, nhom.used_approved, nhom.used) == (1, 1, 2), nhom
+    assert rules.seats_left(nganh) == 498
+    assert rules.group_room_after_auto((), run)[nhom.group_id] == 998

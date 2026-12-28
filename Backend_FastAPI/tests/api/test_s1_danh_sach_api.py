@@ -330,7 +330,7 @@ async def test_em_ngoai_danh_sach_khong_co_dong(client, admin_token_headers, nen
     await them_ok(client, h, sid, [hs["y"], hs["x"]], 2)
     run = await chay_ok(client, h, sid, 3)
     assert set(await dong_luot(client, h, sid, run["id"])) == {hs["x"], hs["y"]}
-    assert (run["summary"]["rows_total"], run["rule_version"]) == (2, "gd2c-list-1")
+    assert (run["summary"]["rows_total"], run["rule_version"]) == (2, "gd2c-list-2")
     assert (run["inputs"]["scope_kind"], run["inputs"]["member_count"]) == ("list", 2)
 
 
@@ -351,7 +351,7 @@ async def test_luot_toan_nam_van_bo_qua_nhap_va_giu_khuon_dau_vao(client, admin_
     run = await chay_ok(client, h, sid, 2)
     assert set(await dong_luot(client, h, sid, run["id"])) == {
         hs[k] for k in ("x", "y", "z", "lech", "duoi_san", "thieu")}
-    assert (run["rule_version"], run["input_outdated"]) == ("gd2b-2", False)
+    assert (run["rule_version"], run["input_outdated"]) == ("gd2b-3", False)
     luu = (await sql("SELECT inputs FROM admission_review_run WHERE id = :r", r=run["id"])).scalar_one()
     assert set(json_cua(luu)) == {"academic_year", "session_version", "floors", "quota_table", "fee_gate_mode", "snapshot_at"}
 

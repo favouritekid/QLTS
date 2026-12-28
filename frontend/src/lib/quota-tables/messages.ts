@@ -6,6 +6,14 @@ import { readApiError, type ApiErrorView } from "@/lib/error-handler"
 
 import type { DraftGroup } from "./draft"
 
+/**
+ * Vì sao "đã dùng" có thể lớn hơn cả "theo công bố" lẫn "theo Phê duyệt cũ": máy chủ đếm số EM khác nhau (`used` của
+ * `quota_occupancy_service`), hai số kia chỉ để đối chiếu. MỘT câu cho hai màn hiện số này: bảng chỉ tiêu năm và "Chỉ tiêu tham khảo"
+ * của lượt kiểm. Giao diện không tự tính số nào.
+ */
+export const USED_COUNT_NOTE =
+  "Đã dùng có thể lớn hơn cả hai số bên cạnh, vì tính theo từng em: hai cách đếm có thể ra hai em khác nhau, và em nhiều nguyện vọng duyệt bằng nút Phê duyệt cũ được tính cả ở ngành của nguyện vọng thứ nhất."
+
 /** Mã RIÊNG của máy chủ cho "năm chưa có bảng" (`admission_quota_table_service._not_found`). */
 export const QUOTA_TABLE_NOT_FOUND = "quota_table_not_found"
 
