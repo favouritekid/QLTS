@@ -150,8 +150,11 @@ async def reconcile(db: AsyncSession, *, closed_by: str, apply: bool) -> Reconci
     Sổ không có lỗi và không có khoảng mở thì không ghi gì. Bộ ghi chưa về đúng nguyên bản, hay đồng hồ đang lùi (:func:`_closing_time`), thì ném lỗi, không đóng.
 
     Hai chế độ đi CHUNG lượt hỏi đầu, nên chạy thử nói không có gì để làm thì ghi thật cũng dừng ở đó, chưa khoá bảng nào. Có việc thì
-    ``apply=True`` mới khoá và hỏi lại dưới khoá; ``apply=False`` trả về đúng những gì SẼ ghi, không chạy câu ghi nào và không khoá ``lead``.
-    Ghi rồi hoàn tác không thay được: dãy số của hai bảng vẫn tiến, và người đang lưu em phải chờ.
+    ``apply=True`` mới khoá và hỏi lại dưới khoá; ``apply=False`` trả về những gì sẽ ghi nếu ghi ngay lúc ấy, không chạy câu ghi nào và không
+    khoá ``lead``. Ghi rồi hoàn tác không thay được: dãy số của hai bảng vẫn tiến, và người đang lưu em phải chờ.
+
+    Đồng hồ lùi trong lúc đang ghi thì câu cuối cùng ném lỗi. Lùi SAU khi đã ghi xong thì không ai chặn được: lần giao kế tiếp nằm trước dòng
+    chụp, kiểm đêm đỏ và mở khoảng mới.
     """
     closed_by = closed_by.strip()
     if not closed_by:
@@ -179,7 +182,7 @@ async def reconcile(db: AsyncSession, *, closed_by: str, apply: bool) -> Reconci
         log.info("lead_officer_history.reconciled", gap_id=gap.id, reason=reason, snapshot_rows=snapshot_rows)
     else:
         snapshot_rows = await repo.count_leads(db)
-    return ReconcileResult(
+    result = ReconcileResult(
         closed=True,
         gap_id=gap.id if gap is not None else None,
         reason=reason,
@@ -189,3 +192,7 @@ async def reconcile(db: AsyncSession, *, closed_by: str, apply: bool) -> Reconci
         paid_lead_ids=await repo.list_leads_paid_between(db, from_at, to_at),
         assignments=await repo.list_assignments_between(db, from_at, to_at),
     )
+    if apply:
+        # Câu cuối cùng trước khi nơi gọi commit: dòng muộn nhất của sổ lúc này là chính các dòng vừa chụp ở ``to_at``.
+        await _closing_time(db, to_at)
+    return result

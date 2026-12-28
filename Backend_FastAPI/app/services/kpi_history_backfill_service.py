@@ -64,6 +64,8 @@ class BackfillReport:
     unknown_leads: list[int] = field(default_factory=list)
     plain_import_leads: list[int] = field(default_factory=list)
     rows_written: int = 0
+    #: Mọi dòng nạp nằm trong sổ khi lượt chạy này xong.
+    loaded_rows: list[dict[str, Any]] = field(default_factory=list, repr=False)
 
     @property
     def exclusion_only_sample(self) -> list[int]:
@@ -257,7 +259,7 @@ async def load_history(
     report.appsheet_leads = sum(1 for r in new_rows if r["source"] == repo.SOURCE_APPSHEET_IMPORT)
     report.unknown_leads = [r["lead_id"] for r in new_rows if r["source"] == repo.SOURCE_BACKFILL_UNKNOWN]
 
-    loaded = await repo.fetch_loaded_rows(db)
+    loaded = report.loaded_rows = await repo.fetch_loaded_rows(db)
     if report.already_loaded_at is not None:
         report.outdated_leads = _leads_that_differ(new_rows, loaded)
         if report.outdated_leads:
@@ -283,8 +285,29 @@ async def load_history(
     await db.flush()
     await _verify(db, basis)
     report.rows_written = len(new_rows)
+    report.loaded_rows = new_rows
     report.applied = True
     return report
+
+
+async def recheck_after_commit(
+    db: AsyncSession, written: BackfillReport, *, appsheet_lead_ids: frozenset[int], referrer_edit_limit: datetime
+) -> BackfillReport:
+    """Đọc lại bằng giao dịch mới, sau khi lượt ``written`` đã ``commit``. Khác điều gì thì nằm ở ``blockers``.
+
+    So sổ với bằng chứng là chưa đủ: xoá sạch sổ thì không còn gì để so, phục hồi đè cả CSDL thì sổ cũ khớp bằng chứng cũ. Cả hai đều không
+    phải lượt vừa ghi, nên so thẳng từng dòng vừa ghi với từng dòng đọc lại.
+    """
+    recheck = await load_history(
+        db, appsheet_lead_ids=appsheet_lead_ids, referrer_edit_limit=referrer_edit_limit, apply=False
+    )
+    lost = _leads_that_differ(written.loaded_rows, recheck.loaded_rows)
+    if lost:
+        recheck.blockers.append(
+            f"Sổ không còn đúng các dòng vừa ghi ({len(lost)} em có dòng khác, ví dụ {lost[:SAMPLE_SIZE]}): vừa có người xoá hoặc phục hồi "
+            "dữ liệu đè lên lượt nạp này."
+        )
+    return recheck
 
 
 async def _verify(db: AsyncSession, basis: _Basis) -> None:

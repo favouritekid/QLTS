@@ -392,6 +392,55 @@ async def test_dong_ho_vua_lui_thi_doi_soat_doi_toi_khi_duoi_kip(db, so, lui, du
         assert await kiem_dem() == "dat", "em khác được giao ngay sau lượt đối soát"
 
 
+async def test_dong_ho_lui_trong_luc_dang_doi_soat_thi_khong_dong(db, so, monkeypatch):
+    """Giờ đóng khoảng đã chốt, chụp lại xong thì đồng hồ mới lùi: ghi xong mà đồng hồ còn đứng trước giờ ấy thì lần giao kế tiếp nằm trước
+    dòng chụp."""
+    await mat_dong(db, so.em[0], so.b)
+    gio_that, chup_that, lech = repo.clock_now, repo.insert_snapshot_of_every_lead, [timedelta(0)]
+
+    async def dong_ho(phien):
+        return await gio_that(phien) - lech[0]
+
+    async def chup_xong_thi_lui(phien, luc):
+        so_dong = await chup_that(phien, luc)
+        lech[0] = timedelta(minutes=1)
+        return so_dong
+
+    monkeypatch.setattr(repo, "clock_now", dong_ho)
+    monkeypatch.setattr(repo, "insert_snapshot_of_every_lead", chup_xong_thi_lui)
+    truoc = (await dem_so(db), await dieu_khien(db), await khoang(db))
+    with pytest.raises(BusinessRuleViolation, match=r"Đồng hồ CSDL đang chậm \d+ giây so với mốc muộn nhất của sổ"):
+        await doi_soat()
+    assert lech[0], "tiền đề: đã chụp lại rồi mới lùi"
+    assert (await dem_so(db), await dieu_khien(db), await khoang(db)) == truoc
+
+
+async def test_dong_ho_lui_sau_khi_doi_soat_xong_thi_kiem_dem_do_va_dong_lai_duoc(db, so):
+    """Không chặn được từ trước, nên phải lộ ra. Cộng một giờ vào mọi mốc là cảnh đồng hồ lùi một giờ; trừ lại là cảnh nó đã đuổi kịp."""
+    doi_moi_moc = (
+        "UPDATE lead_officer_history SET effective_at = effective_at + CAST(:lech AS interval)",
+        "UPDATE kpi_history_gap SET from_at = from_at + CAST(:lech AS interval), to_at = to_at + CAST(:lech AS interval)",
+        "UPDATE kpi_history_control SET last_ok_at = last_ok_at + CAST(:lech AS interval)",
+    )
+    await mat_dong(db, so.em[0], so.b)
+    lan_1 = await doi_soat()
+    for cau in doi_moi_moc:
+        await db.execute(text(cau), {"lech": timedelta(hours=1)})
+    await db.commit()
+    await giao(db, so.em[1], so.b)
+    assert await kiem_dem() == service.REASON_LEAD_MISMATCH
+    with pytest.raises(BusinessRuleViolation, match="Đồng hồ CSDL đang chậm"):
+        await doi_soat()
+
+    for cau in doi_moi_moc:
+        await db.execute(text(cau), {"lech": -timedelta(hours=1)})
+    await db.commit()
+    lan_2 = await doi_soat()
+    assert lan_2.closed and lan_2.from_at < lan_1.to_at, "khoảng mới phải trùm qua lúc đồng hồ lùi"
+    assert so.em[1] in {x.lead_id for x in lan_2.assignments}
+    assert await kiem_dem() == "dat"
+
+
 async def test_su_co_lan_hai_khoang_cu_con_nguyen(db, so):
     await mat_dong(db, so.em[0], so.b)
     lan_1 = await doi_soat()

@@ -398,7 +398,7 @@ async def test_chay_thu_khong_ghi_roi_ghi_roi_chay_lai(setup_test_database, tmp_
     assert all(d[7] is None for d in dong)
     assert all(d[1] is None and not d[5] for d in dong if d[4] != "backfill")
 
-    assert "Đọc lại sau khi ghi: khớp bằng chứng." in capsys.readouterr().out
+    assert "Đọc lại sau khi ghi: còn đủ các dòng vừa ghi, khớp bằng chứng." in capsys.readouterr().out
     lai = await _chay_script(tmp_path, monkeypatch, ghi=True)
     assert lai.already_loaded_at == da_nap and lai.rows_written == 0 and not lai.applied
     gio_nap = da_nap.astimezone(timezone(timedelta(hours=7))).strftime("%d/%m/%Y %H:%M")
@@ -579,25 +579,35 @@ async def test_dong_cu_duoc_phuc_hoi_sau_luot_doc_cuoi_thi_lenh_nap_bao_ngay(set
     assert dong and da_nap is not None
 
 
-async def test_so_bi_phuc_hoi_de_len_ngay_sau_khi_ghi_thi_lenh_nap_khong_bao_khop(setup_test_database, tmp_path, monkeypatch, capsys):
-    """Sổ trống mà dấu đã nạp cũng trống là đúng cảnh TRƯỚC lượt nạp: lượt đọc lại thấy không có gì chặn, nhưng cũng không còn dòng nào."""
+@pytest.mark.parametrize("ban_sao_da_nap", [pytest.param(False, id="so_trong"), pytest.param(True, id="ban_sao_da_nap")])
+async def test_so_bi_phuc_hoi_de_len_ngay_sau_khi_ghi_thi_lenh_nap_khong_bao_khop(
+    setup_test_database, tmp_path, monkeypatch, capsys, ban_sao_da_nap
+):
+    """Sổ trống, dấu đã nạp trống: đúng cảnh TRƯỚC lượt nạp, lượt đọc lại không có gì để so. Bản sao đã nạp từ lúc em 1 chưa có dòng giao: sổ cũ
+    khớp bằng chứng cũ. Cả hai đều không còn các dòng vừa ghi."""
     await dung_canh(appsheet=True)
-    nap_that = script.load_history
+    nap_that = service.load_history
 
     async def phuc_hoi_so_truoc_luot_doc_lai(db, *, apply, **tham_so):
-        if not apply:
-            async with AsyncSessionLocal() as s:
-                await _chay(s, "delete from lead_officer_history where source_row_key is not null",
-                            "update kpi_history_control set history_loaded_at=null")
+        async with AsyncSessionLocal() as s:
+            await _chay(s, "delete from lead_officer_history where source_row_key is not null",
+                        "update kpi_history_control set history_loaded_at=null")
+            if ban_sao_da_nap:
+                await _chay(s, "delete from assignment_log where lead_id=1")
+            await s.commit()
+            if ban_sao_da_nap:
+                assert (await nap_that(s, apply=True, **tham_so)).applied
                 await s.commit()
+                assert not (await nap_that(s, apply=False, **tham_so)).blockers, "tiền đề: sổ cũ khớp bằng chứng cũ"
         return await nap_that(db, apply=apply, **tham_so)
 
-    monkeypatch.setattr(script, "load_history", phuc_hoi_so_truoc_luot_doc_lai)
-    with pytest.raises(BusinessRuleViolation, match="ĐÃ GHI, nhưng đọc lại ngay sau đó thì khác.*không còn dấu đã nạp"):
+    monkeypatch.setattr(service, "load_history", phuc_hoi_so_truoc_luot_doc_lai)
+    em_khac = r"1 em có dòng khác, ví dụ \[1\]" if ban_sao_da_nap else r"\d+ em có dòng khác, ví dụ \[1, 2, 3, "
+    with pytest.raises(BusinessRuleViolation, match=rf"ĐÃ GHI, nhưng đọc lại ngay sau đó thì khác: Sổ không còn đúng các dòng vừa ghi \({em_khac}"):
         await _chay_script(tmp_path, monkeypatch, ghi=True)
     in_ra = capsys.readouterr().out
     assert "ĐÃ GHI" in in_ra and "khớp bằng chứng" not in in_ra
-    assert await _dong_nap() == ([], None)
+    assert (await _dong_nap() != ([], None)) is ban_sao_da_nap
 
 
 async def test_luot_nap_da_giu_em_thi_khong_khoa_them_bang_nao(setup_test_database, tmp_path, monkeypatch):
