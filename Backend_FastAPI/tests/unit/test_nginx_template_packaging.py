@@ -5989,6 +5989,7 @@ D="compose -f docker-compose.yml --env-file .env.production --profile production
 case "$*" in
     "$D ps -q "*) case "$(cat "$MAY/$cuoi")" in "running "* | "restarting "*) echo "cid-$cuoi" ;; esac ;;
     "$D ps -aq --status created "*)
+        hong hoi-tao-do
         for s in "${@:12}"; do ! grep -qx "$s" "$MAY/do-dang" || echo "tam-$s"; done ;;
     "$D ps -aq postgres") hong docker; [ -e "$GOC/hong/sai-cum" ] || echo cid-postgres ;;
     "$D ps -aq "*) grep -q '^khong-co' "$MAY/$cuoi" || echo "cid-$cuoi" ;;
@@ -5997,7 +5998,7 @@ case "$*" in
             sed -i "/^$s\$/d" "$MAY/do-dang"
             grep -qE '^(running|restarting) ' "$MAY/$s" || echo khong-co > "$MAY/$s"
         done ;;
-    "rm tam-"*) for s in "${@:2}"; do sed -i "/^${s#tam-}\$/d" "$MAY/do-dang"; done ;;
+    "rm tam-"*) hong bo-tao-do; for s in "${@:2}"; do sed -i "/^${s#tam-}\$/d" "$MAY/do-dang"; done ;;
     "inspect -f {{.State.Status}} {{.Image}} cid-"*) cat "$MAY/${cuoi#cid-}" ;;
     "inspect -f {{range .Config.Env}}{{println .}}{{end}} cid-backend")
         printf 'PATH=/bin\nRUN_MIGRATIONS_ON_STARTUP=%s\nTZ=UTC\n' "$(cat "$MAY/co")" ;;
@@ -6553,13 +6554,20 @@ def test_doi_ban_da_o_tron_ban_van_bo_container_tao_do(tmp_path, lenh):
 
 
 @_can_bash_va_git
-def test_doi_ban_da_bo_container_tao_do_roi_do_thi_khong_noi_la_chua_doi_gi(tmp_path):
+@pytest.mark.parametrize("cho, vi, con_lai", [
+    pytest.param("chep-marker", "không chép được", [], id="bo-xong-roi-moi-do"),
+    # `docker rm` nhận nhiều container: đỏ ở một cái thì cái khác có thể đã bị xoá.
+    pytest.param("bo-tao-do", "không bỏ được container tạo dở", ["backend"], id="docker-tu-choi-xoa"),
+])
+def test_doi_ban_da_bo_container_tao_do_roi_do_thi_khong_noi_la_chua_doi_gi(tmp_path, cho, vi, con_lai):
     may = _MayGia(tmp_path)
     _ghi_tep(tmp_path / "may" / "do-dang", "backend\n")
-    may.hong("chep-marker", "do")
+    may.hong(cho, "do")
     kq = may.chay("to-old")
-    assert kq.returncode != 0 and may.trang_thai()["do_dang"] == [], _ra(kq)
+    assert kq.returncode != 0 and vi in kq.stderr and may.trang_thai()["do_dang"] == con_lai, _ra(kq)
     assert "CHƯA XONG" in kq.stderr and "CHƯA đổi gì" not in kq.stderr, _ra(kq)
+    may.het_hong()
+    _phai_dat(may, "to-old")
 
 
 @_can_bash_va_git
@@ -6737,6 +6745,8 @@ def test_doi_ban_het_anh_ban_moi_thi_dung_truoc_khi_doi_gi(tmp_path):
                  "ghi dở hoặc bị sửa", ["to-old"], {}, id="niem-phong-lech"),
     pytest.param(lambda m: m.hong("anh-nen", "do"), "giả: anh-nen đỏ", ["to-old"], {}, id="khong-keo-duoc-anh-nen"),
     pytest.param(lambda m: m.hong("lay-nginx", "do"), "không lấy được nginx/ của", ["to-old"], {}, id="git-khong-lay-ra-duoc"),
+    pytest.param(lambda m: m.hong("hoi-tao-do", "do"), "không hỏi được Docker có container nào tạo dở", ["to-old"], {},
+                 id="khong-hoi-duoc-container-tao-do"),
     pytest.param(None, "cách dùng", ["before-deploy"], {}, id="lenh-da-bo"),
 ])
 def test_doi_ban_dung_truoc_khi_doi_gi(tmp_path, dung_canh, vi, lenh, cua_so):

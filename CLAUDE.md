@@ -110,7 +110,7 @@ cho cả tài liệu vận hành lẫn script chạm production.
   `docker-entrypoint.sh` runs `alembic upgrade head` again whenever the backend
   container is (re)created — a no-op when already at head. The entrypoint pass is
   gated by `RUN_MIGRATIONS_ON_STARTUP` (backend default `true`; `celery-worker` and
-  `celery-beat` set `"false"`). Cold cutover skips Step 6; the operator runs it by hand.
+  `celery-beat` set `"false"`, and so does `docker-compose.rollback.yml` for a rolled-back backend). Cold cutover skips Step 6; the operator runs it by hand.
 
 ---
 

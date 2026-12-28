@@ -1361,7 +1361,7 @@ bash scripts/rollback-keep-data.sh to-old
 
 Đang ở trọn bản cũ mà có bản đã sửa ⇒ deploy thẳng theo đường thường. Hai lệnh trên không đổi tệp nào của kho (`nginx/`, index của git, `.env.production`), nên không có gì phải trả lại trước.
 
-Dừng dở ở đâu cũng vậy (bước đỏ, Docker treo, rớt mạng, tắt máy): sửa nguyên nhân rồi chạy lại `to-old`, hoặc chạy `to-new`. Mỗi lệnh tự đưa năm dịch vụ và marker về trọn một bản, không cần biết lượt trước dừng ở bước nào. Đừng deploy lúc dở dang: marker có thể đã bị vô hiệu, `deploy.sh` sẽ dừng ở Step 3b.
+Dừng dở ở đâu cũng vậy (bước đỏ, Docker treo, rớt mạng, tắt máy): sửa nguyên nhân rồi chạy lại `to-old`, hoặc chạy `to-new`. Mỗi lệnh tự đưa năm dịch vụ và marker về trọn một bản, không cần biết lượt trước dừng ở bước nào. Đừng deploy lúc dở dang: `deploy.sh` thường tự dừng trước khi dựng ảnh, vì backend không chạy hoặc marker không còn khớp năm container; còn nếu nó đi tiếp được thì một container tạo dở có thể làm nó đỏ giữa chừng.
 
 **Đang chạy mà muốn dừng:** bấm Ctrl-C, đợi dấu nhắc trở lại (tối đa 1 phút), rồi chạy lại. Bước nào treo cũng tự dừng sau 15 phút. Rớt mạng: nối lại rồi chạy lại đúng lệnh ấy; bước cuối của lượt trước còn chạy thì lượt mới tự đợi nó, quá 1 phút thì tự dừng nó, rồi đi tiếp.
 
@@ -1370,7 +1370,7 @@ Dừng dở ở đâu cũng vậy (bước đỏ, Docker treo, rớt mạng, t�
 - Dòng `[NGINX-NEN]` báo đỏ ⇒ máy thiếu ảnh nền nginx của bản đích mà không kéo về được. Chưa có gì bị đổi: nối lại được mạng ngoài rồi chạy lại.
 - Bước nginx đỏ sau khi bốn dịch vụ ứng dụng đã đổi ⇒ trang web vẫn chạy, bằng nginx của bản vừa rời. Báo `candidate KHÔNG mang cấu hình của cây nguồn hiện tại` thì chạy lại vẫn đỏ: ảnh nginx của bản đích từng được dựng từ một `nginx/` có sửa tay. Đừng dựng lại ảnh theo lệnh mà dòng ấy gợi ý, nó dựng từ `nginx/` của HEAD. Chạy lệnh kia để về trọn bản vừa rời, rồi báo owner.
 - Backend khởi động lại liên tục, nhật ký có `Can't locate revision` ⇒ bản cũ đang chạy bằng container không mang cờ tắt migration (ví dụ có người gõ tay `docker compose up`). Dữ liệu không mất; chạy lại `to-old`.
-- `to-new` báo không marker nào còn đủ năm ảnh ⇒ bản ở HEAD chưa lên trọn lần nào, hoặc ảnh của nó đã bị dọn: chỉ về được bản cũ. Bản cũ cũng không lên nổi ⇒ deploy bản đã sửa: `deploy.sh` nhận khi marker còn khớp cả năm container, dù trang web đang hỏng. Nó dừng ở Step 3b thì báo owner, đừng gõ tay `docker compose up`.
+- `to-new` báo không marker nào còn đủ năm ảnh ⇒ bản ở HEAD chưa lên trọn lần nào, hoặc ảnh của nó đã bị dọn: chỉ về được bản cũ. Bản cũ cũng không lên nổi ⇒ deploy bản đã sửa: `deploy.sh` nhận khi backend đang chạy và marker còn khớp cả năm container, dù trang web đang hỏng. Nó dừng ở cổng menu (G2, backend không chạy) hay ở Step 3b (marker không khớp) thì báo owner, đừng gõ tay `docker compose up`.
 - Đã làm mục 6b ⇒ sau cùng luôn kiểm `active_queues` (6b, "Sau khi tạo lại"), kể cả khi lệnh báo `CHƯA đổi gì`: celery-worker không bị tạo lại thì vẫn đang ngừng nhận việc, cho nó nghe lại theo "Cách lùi khi bỏ dở".
 - Lùi vẫn dùng tệp Compose của bản mới, nên biến môi trường bản mới thêm vào (ví dụ `TZ` của giao diện) có hiệu lực với cả ảnh cũ.
 
