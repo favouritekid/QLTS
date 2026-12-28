@@ -349,6 +349,8 @@ Bốn service ứng dụng chỉ khai `build:`, **không** khai `image:` — nê
 `export *_IMAGE_TAG` + `down`/`up` **không lùi gì cả**. Dùng:
 
 ```bash
+# Giữ khoá deploy tới hết lượt lùi (RUNBOOK §8.1 Step 0): các script dưới đây không tự giữ khoá nào.
+exec 9>>/run/lock/qlts-deploy.lock && flock -n 9 || { echo "Khoá deploy đang bận — DỪNG"; exit 1; }
 export QLTS_ROLLBACK_TAG=<tag>
 bash scripts/rollback-preflight.sh   # TRƯỚC khi chạm CSDL
 bash scripts/rollback-up.sh plan     # TRƯỚC khi chạm CSDL: danh sách + G4 ⇒ tệp kế hoạch

@@ -628,7 +628,8 @@ cả khối là bật ảnh cũ trên lược đồ MỚI rồi khôi phục CSD
 
 Thứ tự BẮT BUỘC (chạy đúng khối lệnh của RUNBOOK §8.1, không gõ tay theo danh sách này):
 
-0. **Đóng băng ghi** (§8.1 Step 1, theo §6.1b) — chặn ghi suốt khe lùi.
+0. **Giữ khoá deploy** (§8.1 Step 0) — không lượt deploy hay đổi bản nào chen vào được; rồi **đóng băng ghi** (§8.1 Step 1, theo
+   §6.1b) — chặn ghi suốt khe lùi.
 1. **Ảnh + kế hoạch — TRƯỚC khi chạm CSDL** (§8.1 Step 2 / 2b): đặt `QLTS_ROLLBACK_TAG`,
    `scripts/rollback-preflight.sh`, rồi `scripts/rollback-up.sh plan`.
 2. **CSDL — nếu cần lùi lược đồ** (§8.1 Step 3): ĐỐI SOÁT trước, rồi `pg_restore` — khi ảnh MỚI

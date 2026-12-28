@@ -915,7 +915,7 @@ Estimate recovery: 1-2h
 ```bash
 # Step 0: GIỮ KHOÁ DEPLOY tới hết §8.1, Step 8 mới nhả. `rollback-up.sh`, `nginx-apply.sh` và `pg_restore` không tự giữ khoá
 # nào: thiếu dòng này thì một lượt deploy, hay `rollback-keep-data.sh` của §8.5, đổi container đồng thời được. Khoá nhả khi
-# shell này thoát: mở shell mới thì chạy lại đúng dòng này trước khi đi tiếp.
+# shell này thoát: mở shell mới thì chạy lại đúng dòng này trước khi đi tiếp. Đổi ý sang §8.5 thì chạy `exec 9>&-` trước.
 exec 9>>/run/lock/qlts-deploy.lock && flock -n 9 || { echo "Khoá deploy đang bận: có lượt deploy hoặc đổi bản khác đang chạy. Chờ nó xong — DỪNG"; exit 1; }
 
 # Step 1: Re-freeze admission (block writes during rollback window)
