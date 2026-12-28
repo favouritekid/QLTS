@@ -11,11 +11,11 @@
 # Cả hai chạy lại được từ MỌI chỗ dừng dở (bước đỏ, Docker treo, rớt mạng, tắt máy): mỗi lệnh tự đưa cả năm dịch vụ về trọn một
 # bản. Chỉ dòng `HOÀN TẤT` mới là xong: `ĐẠT` ở giữa là lời của từng script con.
 #
-# Kho để nguyên, HEAD ở bản nào cũng được: không lệnh nào đổi `nginx/`, index của git hay `.env.production`. Phần ai đang sửa dở
-# còn nguyên, và lùi xong thì deploy bản đã sửa theo đường thường, không có gì phải trả lại trước.
+# Kho để nguyên từng byte, HEAD ở bản nào cũng được: mọi lệnh Compose và script con chạy trong một cây dựng riêng (TREE). Phần ai
+# đang sửa dở còn nguyên, và lùi xong thì deploy bản đã sửa theo đường thường, không có gì phải trả lại trước.
 #
 # Script này chỉ xếp thứ tự và đo. Bốn dịch vụ ứng dụng và marker do `rollback-up.sh` đổi, nginx do `nginx-apply.sh` đổi.
-# Không khôi phục CSDL, không `alembic downgrade`.
+# Không khôi phục CSDL, không `alembic downgrade`, không dựng lại postgres hay redis.
 # =============================================================================
 set -euo pipefail
 
@@ -46,8 +46,14 @@ finish() {
     [ "$rc" -ne 0 ] || return 0
     if [ "$CHANGED" = 0 ]; then
         echo "Lượt này CHƯA đổi gì." >&2
+        return 0
+    fi
+    # Script con viết cho §8.1: lời chỉ đường của chúng dẫn tới những bước đổi `nginx/` và `.env.production` của kho.
+    echo "CHƯA XONG: máy có thể đang ở giữa hai bản, đừng deploy, cũng đừng làm theo lệnh hay mục nào khác mà các dòng ở trên gợi ý." >&2
+    if [ -f "$NEW_MANIFEST" ]; then
+        echo "Muốn ở bản cũ thì chạy to-old, muốn ở bản mới thì chạy to-new: cả hai đều chạy được từ đây." >&2
     else
-        echo "CHƯA XONG: máy có thể đang ở giữa hai bản, đừng deploy. Muốn ở bản cũ thì chạy to-old, muốn ở bản mới thì chạy to-new: cả hai đều chạy được từ đây." >&2
+        echo "Từ đây chỉ chạy được to-old: chưa lần nào giữ được ảnh của bản mới." >&2
     fi
 }
 trap finish EXIT
@@ -114,6 +120,7 @@ lock_busy() {
     exec 9>&-
     pids=$(find /proc/[0-9]*/fd -lname "$LOCK" 2>/dev/null | cut -d/ -f3 | sort -un | tr '\n' ' ') || true
     for pid in $pids; do
+        [ "$pid" != "$PPID" ] || stop "chính cửa sổ lệnh này đang giữ khoá, từ Step 0 của §8.1. Nhả nó bằng \`exec 9>&-\` rồi chạy lại"
         run=$(grep -az '^QLTS_KEEP_DATA_RUN=' "/proc/$pid/environ" 2>/dev/null | tr -d '\0') || run=""
         run="${run#*=}"
         if [ -z "$run" ]; then
@@ -151,10 +158,7 @@ lock_busy() {
 # field <khoá ở cột 1> <số cột> <tệp>: marker và bản kê đều là tệp phân tách bằng tab.
 field() { awk -F'\t' -v k="$1" -v n="$2" '$1 == k {print $n}' "$3"; }
 
-# Cùng khoá với deploy.sh, giữ tới khi script này thoát: không script con nào tự giữ khoá.
-exec 9>> "$LOCK"
-flock -n 9 || lock_busy
-
+# Kiểm tag trước khi lấy khoá: cửa sổ mới mở lại sau khi rớt mạng thì chưa export, mà `lock_busy` có thể dừng bước đang chạy dở.
 OLD_TAG="${QLTS_ROLLBACK_TAG:-}"
 [ -n "$OLD_TAG" ] || stop "chưa export QLTS_ROLLBACK_TAG (tên thư mục trong $OPS)"
 OLD_MANIFEST="$OPS/$OLD_TAG/rollback_manifest_$OLD_TAG.txt"
@@ -173,6 +177,23 @@ done
 # Nơi giữ bản mới. Đặt tên theo bản chứ không theo tag: lượt deploy đầu đỏ, lượt sau đạt thì cùng một bản có hai tag.
 NEW_TAG="kept-$NEW_SHA"
 NEW_MANIFEST="$OPS/$NEW_TAG/rollback_manifest_$NEW_TAG.txt"
+if [ "$ACTION" = "to-old" ]; then TARGET="$OLD_SHA"; else TARGET="$NEW_SHA"; fi
+
+# Cùng khoá với deploy.sh, giữ tới khi script này thoát: không script con nào tự giữ khoá.
+exec 9>> "$LOCK"
+flock -n 9 || lock_busy
+
+# Cây riêng, dựng lại mỗi lượt. Đọc thẳng từ kho thì nhận nhầm: HEAD có thể đã sang một bản chưa từng chạy ở đây, và trên đĩa có thể
+# có phần ai đang sửa dở. `nginx/` là của bản đích, vì `nginx-apply.sh` so ảnh với nó. Tệp Compose là của bản mới, cả khi về bản cũ:
+# postgres và redis đang chạy theo nó, cũng chỉ bộ ấy đã chạy thử. Thư mục phải trùng tên thư mục của kho, vì Compose lấy tên đó
+# làm tên cụm.
+TREE="$OPS/$OLD_TAG/${PWD##*/}"
+rm -rf -- "$TREE/nginx" && mkdir -p -- "$TREE" && cp -r -- scripts docker-compose.rollback.yml "$TREE/" \
+    && ln -sfn -- "$PWD/.env.production" "$TREE/.env.production" && git show "$NEW_SHA:docker-compose.yml" > "$TREE/docker-compose.yml" \
+    && git archive "$TARGET" nginx/ | tar -x -C "$TREE" || stop "không dựng được cây riêng cho lượt này ở $TREE"
+GIT_DIR=$(git rev-parse --absolute-git-dir) # `rollback-preflight.sh` còn hỏi git
+export GIT_DIR
+cd "$TREE"
 
 # Đọc tên miền trong một shell con: `source` thẳng vào đây thì biến khác của tệp đổi được cách các script con chạy.
 DOMAIN=$(set +eu; . ./.env.production; printf %s "${DOMAIN:-}")
@@ -181,7 +202,7 @@ DOMAIN=$(set +eu; . ./.env.production; printf %s "${DOMAIN:-}")
 # Cụm được chọn bằng biến của cửa sổ lệnh thì tới đây biến ấy đã bị bỏ, và Compose nhìn sang một cụm trống. Hỏi postgres vì
 # không lượt đổi bản nào đụng tới nó; nginx thì có thể đang không còn container nào.
 POSTGRES=$("${COMPOSE[@]}" ps -aq postgres) || stop "Docker báo lỗi, hoặc không trả lời trong $DOCKER_LIMIT giây. Xem \`systemctl status docker\`"
-[ -n "$POSTGRES" ] || stop "không thấy container postgres nào trong cụm Compose mặc định của thư mục này. Cụm thật đang được chọn bằng COMPOSE_PROJECT_NAME, DOCKER_HOST hay DOCKER_CONTEXT?"
+[ -n "$POSTGRES" ] || stop "không thấy container postgres nào trong cụm Compose ${PWD##*/}. Cụm thật đang được chọn bằng COMPOSE_PROJECT_NAME, DOCKER_HOST hay DOCKER_CONTEXT?"
 
 # marker_sha <tệp>: bản mà marker ghi, rỗng khi marker hỏng khuôn. Cùng luật với Step 3b của deploy.sh: dễ hơn thì `to-old` báo
 # HOÀN TẤT rồi lượt deploy bản đã sửa lại dừng.
@@ -266,6 +287,17 @@ remove_created() {
     docker rm $stuck || stop "không bỏ được container tạo dở, xem lỗi Docker ở trên"
 }
 
+# Mọi dịch vụ ứng dụng đang chạy đều là ảnh của bản mới hoặc bản cũ chưa. Marker chưa nói hết: một lượt deploy SAU thay container
+# xong rồi mới đỏ thì marker vẫn ghi bản trước nó.
+only_known_images() {
+    local service cid image
+    for service in $APP_SERVICES; do
+        cid=$("${COMPOSE[@]}" ps -q "$service") && [ -n "$cid" ] || continue
+        image=$(docker inspect -f '{{.Image}}' "$cid") || return 1
+        [ "$image" = "$(field "$service" 2 "$MARKER")" ] || [ "$image" = "$(field "$service" 3 "$OLD_MANIFEST")" ] || return 1
+    done
+}
+
 # Giữ bản MỚI trước khi rời nó, như deploy.sh Step 3b giữ bản cũ: gắn tag riêng cho cả năm ảnh rồi ghi bản kê cùng khuôn. Tới lúc
 # cần mới đi tìm thì có thể không còn: ảnh hết tên, hết container là Docker gỡ ngay.
 keep_new() {
@@ -275,9 +307,11 @@ keep_new() {
         "$NEW_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$MARKER" > "$NEW_MANIFEST.part"
     for service in $APP_SERVICES nginx; do
         image=$(field "$service" 2 "$MARKER")
-        # Gạt cần đóng băng tuyển sinh là dựng lại ảnh nginx: nội dung như cũ mà mã khác, còn marker vẫn ghi mã cũ.
-        [ "$service" != nginx ] || docker image inspect "$image" > /dev/null 2>&1 \
-            || image=$(docker inspect -f '{{.Image}}' "$("${COMPOSE[@]}" ps -q nginx)") || image=""
+        # Gạt cần đóng băng tuyển sinh là dựng lại ảnh nginx: mã khác, còn marker vẫn ghi mã cũ.
+        if [ "$service" = nginx ] && ! docker image inspect "$image" > /dev/null 2>&1; then
+            echo "Ảnh nginx mà marker ghi không còn trên máy: giữ ảnh nginx đang chạy thay cho nó" >&2
+            image=$(docker inspect -f '{{.Image}}' "$("${COMPOSE[@]}" ps -q nginx)") || image=""
+        fi
         docker tag "$image" "qlts-$service:$NEW_TAG" \
             || stop "không giữ được ảnh $service của bản mới ('$image'), nên lùi rồi thì không về lại được. Vẫn muốn lùi thì đổi tên $MARKER rồi chạy lại"
         printf '%s\t%s\t%s\tqlts-%s:%s\tPENDING_DIGEST\n' "$service" "$(field "$service" 3 "$MARKER")" "$image" "$service" "$NEW_TAG" >> "$NEW_MANIFEST.part"
@@ -287,26 +321,24 @@ keep_new() {
 
 # switch_to <tag> <bản kê>: đưa máy về bản đích.
 switch_to() {
-    local plan="rollback_plan_$1.txt" source="$OPS/$1/nginx-source" nginx_image nginx_cid
+    local plan="rollback_plan_$1.txt" nginx_image nginx_cid
     export QLTS_ROLLBACK_TAG="$1" QLTS_ROLLBACK_MANIFEST="$2" QLTS_ROLLBACK_LOCAL_ONLY=1
 
-    # Step 1: kiểm tài sản, lập kế hoạch, lấy sẵn thứ Step 3 cần. CHƯA đổi gì. Kế hoạch lập lại mỗi lượt: `plan` không ghi đè, mà máy
-    # tắt giữa lúc lập thì còn một kế hoạch dở, `apply` từ chối nó mãi.
+    # Step 1: kiểm tài sản, lập kế hoạch, lấy sẵn thứ các bước sau cần. CHƯA đổi bản nào. Kế hoạch lập lại mỗi lượt: `plan` không ghi
+    # đè, mà máy tắt giữa lúc lập thì còn một kế hoạch dở, `apply` từ chối nó mãi.
     step bash scripts/rollback-preflight.sh || exit 1
     rm -f -- "$plan" "$plan.sha256" && step bash scripts/rollback-up.sh plan || exit 1
     nginx_image=$(field nginx 3 "$2")
     [ -n "$nginx_image" ] || stop "bản kê $2 không có ảnh nginx"
-    # `nginx-apply.sh` so ảnh nginx với thư mục `nginx/` đứng cạnh `scripts/` chứa nó, mà `nginx/` của kho là của bản HEAD. Nên chạy
-    # một bản chép của `scripts/` đặt cạnh `nginx/` của bản đích, thay vì đổi `nginx/` của kho. Phép so ấy cần cả ảnh nền của bản
-    # đích: đợi tới Step 3 mới biết thiếu thì bốn dịch vụ ứng dụng đã bị thay.
-    rm -rf -- "$source" && mkdir -- "$source" && cp -r scripts "$source/" && git archive "$TARGET" nginx/ | tar -x -C "$source" \
-        || stop "không lấy được nginx/ của $TARGET ra $source"
-    QLTS_NGINX_DOCKERFILE="$source/nginx/Dockerfile" step bash scripts/nginx-anh-nen.sh chuan-bi || exit 1
+    # Đợi tới Step 3 mới biết thiếu ảnh nền của bản đích thì bốn dịch vụ ứng dụng đã bị thay.
+    step bash scripts/nginx-anh-nen.sh chuan-bi || exit 1
+    # Đang dừng thì bật lại đúng container ấy, đang chạy thì để yên. `apply` mang `--no-deps` nên không tự làm việc này.
+    step "${COMPOSE[@]}" up -d --no-recreate --no-build --wait postgres redis || exit 1
 
     # Step 2: bốn dịch vụ ứng dụng. Từ đây tới hết Step 3 có lúc trang web chưa vào được.
     remove_created
     CHANGED=1
-    step bash scripts/rollback-up.sh apply || exit 1
+    step bash scripts/rollback-up.sh apply --no-deps || exit 1
     # nginx chỉ hỏi địa chỉ backend / frontend lúc nó khởi động, mà Step 3 chỉ dựng lại nginx khi ảnh khác. Không áp cấu hình
     # nào ở đây; lệnh này hỏng thì Step 3 đo ra. Không có nginx nào đang chạy thì Step 3 tạo mới.
     nginx_cid=$("${COMPOSE[@]}" ps -q nginx)
@@ -316,22 +348,28 @@ switch_to() {
     fi
 
     # Step 3: nginx.
-    QLTS_NGINX_ANH_GHIM="$nginx_image" step bash "$source/scripts/nginx-apply.sh" "$DOMAIN" || exit 1
+    QLTS_NGINX_ANH_GHIM="$nginx_image" step bash scripts/nginx-apply.sh "$DOMAIN" || exit 1
 
     # Step 4: ghi marker. Step 2 chưa ghi được ("marker CHƯA ghi" là đúng) khi nginx còn ảnh kia. Lệnh này trả 0 cả khi marker
     # CHƯA ghi; `at_target` ở cuối script đo lại.
     step bash scripts/rollback-up.sh apply --no-deps || exit 1
 }
 
-if [ "$ACTION" = "to-old" ]; then TARGET="$OLD_SHA"; else TARGET="$NEW_SHA"; fi
 if at_target; then
     remove_created
 else
     at=""
     [ ! -f "$MARKER" ] || at=$(marker_sha "$MARKER")
     case "$at" in
-        "$NEW_SHA") keep_new ;;
-        "" | "$OLD_SHA") ;;
+        "$NEW_SHA")
+            [ "$ACTION" = to-new ] || only_known_images \
+                || stop "có dịch vụ đang chạy ảnh không thuộc bản nào của tag $OLD_TAG. Lượt deploy sau tag ấy đỏ khi đã thay container thì phải dùng tag của lượt đó"
+            keep_new
+            ;;
+        "" | "$OLD_SHA")
+            [ "$ACTION" = to-new ] || [ -f "$NEW_MANIFEST" ] \
+                || echo "Không giữ được ảnh của bản mới, vì marker không ghi nó đang chạy: lùi rồi thì chỉ về lại nó được bằng deploy" >&2
+            ;;
         # Lấy nhầm tag. Đi tiếp thì bản đang chạy không được giữ lại, mà bản cũ kia cũng chưa chắc đã chạy thử với lược đồ này.
         *) stop "máy đang ở bản $at, không phải bản nào của tag $OLD_TAG. Dùng tag của lượt deploy đã đưa bản ấy lên: pre-${at:0:8}-from-…" ;;
     esac
