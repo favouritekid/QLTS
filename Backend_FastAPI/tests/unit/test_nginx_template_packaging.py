@@ -6051,6 +6051,7 @@ case "$*" in
     "start cid-postgres" | "start cid-redis")
         s="${cuoi#cid-}"; hong "bat-$s"
         ! grep -q '^exited ' "$MAY/$s" || { sed -i 's/^exited/running/' "$MAY/$s"; : > "$MAY/vua-bat-$s"; } ;;
+    "inspect -f {{.State.Status}} cid-"*) awk '{print $1}' "$MAY/${cuoi#cid-}" ;;
     "inspect -f {{.State.Health.Status}} cid-"*)
         s="${cuoi#cid-}"
         if rm "$MAY/vua-bat-$s" 2>/dev/null; then echo starting
@@ -6873,6 +6874,30 @@ def test_doi_ban_csdl_chay_ma_khong_tra_loi_duoc_thi_dung_khi_chua_doi_gi(tmp_pa
     may.het_hong()
     may.dat_script()
     _phai_dat(may, "to-old")
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("lenh, dang_dung, cho, cach, vi, da_bat", [
+    pytest.param("to-old", _HAI_CSDL, "doc-moc", "do", "không đọc được mốc lược đồ của CSDL", "postgres redis", id="ca-hai-roi-khong-doc-duoc-moc"),
+    pytest.param("to-new", ["redis"], "doc-moc", "do", "không đọc được mốc lược đồ của CSDL", "redis", id="dang-o-tron-ban-chi-redis-dung"),
+    pytest.param("to-old", ["postgres"], "khong-khoe-postgres", "", "postgres vẫn chưa trả lời được", "postgres", id="bat-roi-ma-khong-khoe"),
+    pytest.param("to-old", _HAI_CSDL, "bat-redis", "do", "không bật lại được container redis", "postgres redis", id="bat-cai-sau-thi-do"),
+])
+def test_doi_ban_da_bat_lai_csdl_roi_moi_do_thi_cau_ket_noi_ro_dieu_ay(tmp_path, lenh, dang_dung, cho, cach, vi, da_bat):
+    """Chưa đổi bản nào, nhưng máy không còn như trước lượt này: câu kết phải nói đủ cả hai, và đừng xui chạy `to-new` hay `to-old`."""
+    may = _MayGia(tmp_path, DB_LIMIT=2 if cho == "khong-khoe-postgres" else 60)
+    for s in dang_dung:
+        _ghi_tep(tmp_path / "may" / s, "exited goc\n")
+    may.hong(cho, cach)
+    truoc = may.trang_thai()
+    kq = may.chay(lenh)
+    assert kq.returncode != 0 and vi in kq.stderr, _ra(kq)
+    assert kq.stderr.endswith(f"\nLượt này CHƯA đổi bản nào, chỉ ra lệnh bật lại container đang dừng: {da_bat}.\n"), _ra(kq)
+    assert "CHƯA đổi gì" not in kq.stderr and "CHƯA XONG" not in kq.stderr, _ra(kq)
+    assert {**may.trang_thai(), "csdl": 0} == {**truoc, "csdl": 0}, _ra(kq)
+    may.het_hong()
+    may.dat_script()
+    _phai_dat(may, lenh)
 
 
 @_can_bash_va_git

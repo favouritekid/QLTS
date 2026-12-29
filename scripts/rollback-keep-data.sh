@@ -43,11 +43,16 @@ LAST_SWITCH="$OPS/last-switch" # lượt đổi bản gần nhất: giờ và ta
 COMPOSE=(docker compose -f docker-compose.yml --env-file .env.production --profile production)
 
 CHANGED=0
+STARTED="" # postgres, redis: cái nào đang dừng mà lượt này đã ra lệnh bật lại
 finish() {
     local rc=$?
     [ "$rc" -ne 0 ] || return 0
     if [ "$CHANGED" = 0 ]; then
-        echo "Lượt này CHƯA đổi gì." >&2
+        if [ -z "$STARTED" ]; then
+            echo "Lượt này CHƯA đổi gì." >&2
+        else
+            echo "Lượt này CHƯA đổi bản nào, chỉ ra lệnh bật lại container đang dừng:$STARTED." >&2
+        fi
         return 0
     fi
     # Script con viết cho §8.1: lời chỉ đường của chúng dẫn tới những bước đổi `nginx/` và `.env.production` của kho.
@@ -360,6 +365,11 @@ latest_tag() {
 databases_ready() {
     local at parents head service deadline=$((SECONDS + DB_LIMIT))
     for service in postgres redis; do
+        # Ghi trước khi bật: đỏ hay bị ngắt ở bất cứ chỗ nào sau lệnh ấy thì câu kết vẫn nói tới nó.
+        case "$(docker inspect -f '{{.State.Status}}' "${DATABASE[$service]}")" in
+            running | restarting) ;;
+            *) STARTED="$STARTED $service" ;;
+        esac
         docker start "${DATABASE[$service]}" > /dev/null || stop "không bật lại được container $service, xem lỗi Docker ở trên"
         until [ "$(docker inspect -f '{{.State.Health.Status}}' "${DATABASE[$service]}")" = healthy ]; do
             [ "$SECONDS" -lt "$deadline" ] || stop "đợi $DB_LIMIT giây mà $service vẫn chưa trả lời được, xem \`docker logs\` của nó"
