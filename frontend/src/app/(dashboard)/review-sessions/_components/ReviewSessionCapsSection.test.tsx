@@ -263,3 +263,27 @@ describe("em đã bỏ khỏi danh sách", () => {
     expect(than[0]).toEqual({ version: 2, as_mistake: true, reason: "nhập trùng" })
   })
 })
+
+describe("hộp đang soạn khi trang tải lại; câu ở hộp Quyết định cũ", () => {
+  it("lý do sửa dấu đang gõ còn nguyên sau khi trang tải lại lỗi rồi được", async () => {
+    const dem = mayChu()
+    await moTrang()
+    fireEvent.click(await screen.findByTestId("sua-dau-502"))
+    go("dau-ly-do", "<đang gõ>")
+    dem.loi = true
+    fireEvent.click(screen.getByTestId("lan-xet-tai-lai"))
+    await screen.findByTestId("lan-xet-loi")
+    dem.loi = false
+    fireEvent.click(screen.getByTestId("lan-xet-tai-lai"))
+    expect(await screen.findByTestId("dau-ly-do")).toHaveValue("<đang gõ>")
+  })
+
+  it("hộp Sửa Quyết định cũ nhắc phải đề xuất lại", async () => {
+    mayChu()
+    await moTrang()
+    fireEvent.click(await screen.findByTestId("nut-edit_old_decision"))
+    expect(await screen.findByTestId("hop-quyet-dinh-cu")).toHaveTextContent(
+      "Nếu Ban thư ký đã đề xuất khoá thì sửa xong phải đề xuất lại.",
+    )
+  })
+})
