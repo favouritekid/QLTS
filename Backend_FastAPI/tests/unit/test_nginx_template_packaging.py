@@ -5657,7 +5657,7 @@ def test_deploy_guide_build_du_moi_anh_ma_up_se_dung():
 
 
 # ---------------------------------------------------------------------------
-# `build nginx` phải đứng TRƯỚC `nginx-apply.sh`
+# Trước `nginx-apply.sh`: `build nginx`, HOẶC ghim đúng ảnh đang chạy
 # ---------------------------------------------------------------------------
 # `scripts/nginx-apply.sh` KHÔNG build. Service nginx ghim tag cố định
 # `qlts-nginx:local`, nên `up -d` dùng lại ảnh đã có tag ấy mà không dựng lại.
@@ -5675,6 +5675,10 @@ def test_deploy_guide_build_du_moi_anh_ma_up_se_dung():
 # đòi dựng lại ảnh cho một đột biến không nằm trong cây — vừa thừa vừa sai
 # nghĩa. Danh sách tường minh thì đọc được và cãi được; một luật áp bừa sẽ bị
 # tắt đi hoặc bị lách bằng ngoại lệ rải rác.
+#
+# Ngoại lệ DUY NHẤT: cần gạt đổi ENV, không được đổi ẢNH (build lại làm ảnh nginx
+# đổi mã ⇒ lượt deploy sau lệch marker). Ở đó lời gọi mang tiền tố
+# `QLTS_NGINX_ANH_GHIM="$TÊN"` với TÊN đọc từ container nginx ĐANG chạy.
 _TAI_LIEU_CHAM_PRODUCTION = [
     "Documents/ADMISSION_PRODUCTION_REPLACEMENT_RUNBOOK.md",
     "Documents/PRODUCTION_DEPLOY_GUIDE.md",
@@ -5753,8 +5757,134 @@ def _la_build_nginx(dong: str) -> bool:
     return "nginx" in sau
 
 
-def test_moi_loi_goi_nginx_apply_deu_co_build_nginx_dung_truoc():
+_DOC_ANH_NGINX = re.compile(
+    r"^\s*(?P<ten>[A-Za-z_]\w*)=\$\(\s*docker\s+inspect\s+-f\s+'\{\{\.Image\}\}'"
+    r"\s+qlts-nginx-1\s*\)\s*\|\|"
+)
+_GAN_BIEN = re.compile(r"(?:^|[;&|{]|\bexport)\s*(?P<ten>[A-Za-z_]\w*)=")
+_KIEM_KHAC_RONG = re.compile(r'^\s*\[\s+-n\s+"\$\{?(?P<ten>[A-Za-z_]\w*)\}?"\s+\]\s*\|\|')
+_AP_ANH_GHIM = re.compile(
+    r'(?:^|&&|;)\s*QLTS_NGINX_ANH_GHIM="\$\{?(?P<ten>[A-Za-z_]\w*)\}?"\s+'
+    r"bash\s+scripts/nginx-apply\.sh\b"
+)
+
+
+class _AnhGhim:
+    """Theo dõi biến nào đang mang ẢNH của container nginx đang chạy.
+
+    Đủ điều kiện = đọc bằng `docker inspect … qlts-nginx-1` có nhánh hỏng thoát
+    khác 0, RỒI kiểm khác rỗng cũng thoát khác 0. Người gọi phải `quen()` khi
+    sang khối ``` khác hoặc gặp lệnh git viết lại cây.
+    """
+
+    def __init__(self) -> None:
+        self.quen()
+
+    def quen(self) -> None:
+        self.da_doc: set[str] = set()
+        self.dung_duoc: set[str] = set()
+
+    def doc_dong(self, dong: str) -> None:
+        doc = _DOC_ANH_NGINX.match(dong)
+        if doc and _la_lenh_chan(dong):
+            self.da_doc.add(doc["ten"])
+            self.dung_duoc.discard(doc["ten"])
+            return
+        # Gán lại bằng bất cứ thứ gì khác (tag, `.Config.Image`…) thì biến hết giá trị.
+        for gan in _GAN_BIEN.finditer(dong):
+            self.da_doc.discard(gan["ten"])
+            self.dung_duoc.discard(gan["ten"])
+        rong = _KIEM_KHAC_RONG.match(dong)
+        if rong and rong["ten"] in self.da_doc and _la_lenh_chan(dong):
+            self.dung_duoc.add(rong["ten"])
+
+    def ap_hop_le(self, dong: str) -> bool:
+        goi = _AP_ANH_GHIM.search(dong)
+        return bool(goi) and goi["ten"] in self.dung_duoc
+
+
+# Hai khối CẦN GẠT: (mục, mục kế) trong RUNBOOK.
+_MUC_CAN_GAT = [("### 6.1b", "### 6.1c"), ("### 7.2", "### 7.3")]
+
+
+def _khoi_can_gat() -> list[tuple[str, list[tuple[int, str]]]]:
+    """Các lệnh của khối ``` chứa lời gọi `nginx-apply.sh` trong §6.1b và §7.2.
+
+    Không tìm thấy mục, hoặc mục không có đúng MỘT lời gọi ⇒ ĐỎ ngay.
+    """
+    dong_so = _doc(_RUNBOOK).splitlines()
+    khoi_cua = _chi_so_khoi(_RUNBOOK)
+    lenh = _lenh_ghep_trong_tai_lieu(_RUNBOOK)
+    ra = []
+    for muc, muc_ke in _MUC_CAN_GAT:
+        moc = [
+            [so for so, d in enumerate(dong_so, 1) if d.startswith(tieu_de + ". ")]
+            for tieu_de in (muc, muc_ke)
+        ]
+        assert all(len(m) == 1 for m in moc), f"{muc}: không định vị được mục — {moc}"
+        dau, cuoi = moc[0][0], moc[1][0]
+        goi = [so for so, d in lenh if dau < so < cuoi and "scripts/nginx-apply.sh" in d]
+        assert len(goi) == 1, (
+            f"{muc}: cần đúng MỘT lời gọi `nginx-apply.sh`, thấy ở dòng {goi} — "
+            "không tìm ra khối cần gạt thì guard đang canh hụt"
+        )
+        khoi = khoi_cua[goi[0]]
+        ra.append((muc, [(so, d) for so, d in lenh if khoi_cua.get(so) == khoi]))
+    return ra
+
+
+def _vi_tri_up_dau(muc: str, lenh: list[tuple[int, str]]) -> int:
+    for i, (_, d) in enumerate(lenh):
+        if _co_lenh_compose(d) and " up " in d:
+            return i
+    raise AssertionError(f"{muc}: khối cần gạt không còn lệnh `up` nào — guard mất mốc")
+
+
+def test_can_gat_ap_nginx_bang_anh_dang_chay_khong_build():
+    """§6.1b và §7.2 T+0:15: cần gạt đổi ENV, KHÔNG đổi ẢNH nginx.
+
+    `build nginx` làm ảnh đổi mã kể cả khi `nginx/` nguyên vẹn ⇒ `deploy.sh` kế
+    tiếp dừng vì lệch marker. Ảnh phải được đọc TRƯỚC `up` (đọc hỏng thì chưa
+    đổi gì), truyền bằng tiền tố, không `export`.
+    """
+    pham = []
+    for muc, lenh in _khoi_can_gat():
+        up = _vi_tri_up_dau(muc, lenh)
+        anh = _AnhGhim()
+        san_sang_truoc_up: set[str] = set()
+        hop_le = False
+        for i, (so, dong) in enumerate(lenh):
+            if i == up:
+                san_sang_truoc_up = set(anh.dung_duoc)
+            if _GIT_VIET_LAI_CAY.search(_bo_chuoi(dong)):
+                anh.quen()
+            anh.doc_dong(dong)
+            if _la_build_nginx(dong):
+                pham.append(f"{muc}:{so}: còn `build nginx` trong khối cần gạt")
+            if re.search(r"\bexport\b[^;&|]*\bQLTS_NGINX_ANH_GHIM\b", dong):
+                pham.append(f"{muc}:{so}: `export QLTS_NGINX_ANH_GHIM` — biến nằm lại cửa sổ lệnh")
+            if "scripts/nginx-apply.sh" in dong:
+                goi = _AP_ANH_GHIM.search(dong)
+                if not anh.ap_hop_le(dong):
+                    pham.append(
+                        f"{muc}:{so}: lời gọi không áp bằng ảnh nginx ĐANG chạy đã đọc "
+                        f"và kiểm (tiền tố + `docker inspect` chặn + khác rỗng chặn) — {dong[:80]}"
+                    )
+                elif goi["ten"] not in san_sang_truoc_up:
+                    pham.append(f"{muc}:{so}: phép đọc/kiểm ảnh nginx KHÔNG đứng trước lệnh `up` đầu tiên")
+                else:
+                    hop_le = True
+        if not hop_le:
+            pham.append(f"{muc}: không có lời gọi áp ảnh ghim hợp lệ nào")
+    assert not pham, "cần gạt đổi cả ẢNH nginx, hoặc áp sai ảnh:\n  " + "\n  ".join(pham)
+
+
+def test_moi_loi_goi_nginx_apply_deu_co_build_nginx_hoac_anh_ghim_dung_truoc():
     """Bỏ `build nginx` = áp ảnh CŨ mà vẫn báo ĐẠT.
+
+    Đường thứ hai, chỉ khi CỐ Ý giữ ảnh đang chạy: lời gọi mang tiền tố
+    `QLTS_NGINX_ANH_GHIM="$TÊN"` với TÊN đủ điều kiện theo `_AnhGhim` (cùng khối,
+    trước lời gọi, sau mốc git gần nhất).
 
     Một lần build được coi là còn hiệu lực cho tới khi gặp MỘT trong hai mốc:
       * hết khối ``` — khối là đơn vị người trực chép ra chạy, nên cho build ở
@@ -5786,21 +5916,28 @@ def test_moi_loi_goi_nginx_apply_deu_co_build_nginx_dung_truoc():
         khoi_cua = _chi_so_khoi(d)
         da_build: set[int] = set()
         thay_apply = 0
+        anh = _AnhGhim()
+        khoi_truoc = None
         for so, dong in _lenh_ghep_trong_tai_lieu(d):
             khoi = khoi_cua.get(so)
+            if khoi != khoi_truoc:
+                anh.quen()
+                khoi_truoc = khoi
             if _GIT_VIET_LAI_CAY.search(_bo_chuoi(dong)):
                 da_build.clear()
+                anh.quen()
+            anh.doc_dong(dong)
             if _la_build_nginx(dong):
                 da_build.add(khoi)
             if "scripts/nginx-apply.sh" not in dong:
                 continue
             thay_apply += 1
-            if khoi not in da_build:
+            if khoi not in da_build and not anh.ap_hop_le(dong):
                 pham.append(
                     f"{ten}:{so}: `nginx-apply.sh` chạy mà chưa có "
                     f"`docker compose ... build nginx` nào còn hiệu lực đứng "
-                    f"trước (cùng khối ```, sau mốc git gần nhất) — "
-                    f"{dong.strip()[:70]}"
+                    f"trước (cùng khối ```, sau mốc git gần nhất), cũng không "
+                    f"áp bằng ảnh nginx đang chạy — {dong.strip()[:70]}"
                 )
         # §11: cổng phải NHÌN THẤY thứ nó canh. Văn bản có lời gọi mà bộ đọc
         # lệnh không thấy dòng nào nghĩa là lệnh đã rơi ra ngoài khối ```, hoặc
@@ -5816,7 +5953,8 @@ def test_moi_loi_goi_nginx_apply_deu_co_build_nginx_dung_truoc():
         "hoặc lời gọi `nginx-apply.sh` đã biến mất khỏi tệp; guard đang canh hụt"
     )
     assert not pham, (
-        "lời gọi `nginx-apply.sh` không có `build nginx` đứng trước: apply sẽ "
+        "lời gọi `nginx-apply.sh` không có `build nginx` đứng trước, cũng không "
+        "ghim ảnh đang chạy: apply sẽ "
         "dựng candidate từ ảnh CŨ, đo ảnh CŨ, áp ảnh CŨ và báo ĐẠT:\n  "
         + "\n  ".join(pham)
     )
@@ -7819,8 +7957,12 @@ _TAI_LIEU_CON_NO_CONG_CAY_SACH = [
 def test_moi_build_nginx_deu_co_cong_cay_sach_chan_truoc():
     """Xoá cổng mà giữ `build nginx` = dựng cây bẩn lên production, im lặng.
 
+    Hai khối cần gạt (§6.1b, §7.2) không build nhưng vẫn phải có CẢ HAI cổng
+    TRƯỚC lệnh `up` đầu tiên: `up` đọc compose từ cây, G1 so ảnh với `nginx/`
+    của cây; dừng muộn thì backend đã bị dựng lại.
+
     Hiệu lực của một cổng hết khi gặp MỘT trong hai mốc — cùng luật với
-    `test_moi_loi_goi_nginx_apply_deu_co_build_nginx_dung_truoc`:
+    `test_moi_loi_goi_nginx_apply_deu_co_build_nginx_hoac_anh_ghim_dung_truoc`:
       * hết khối ``` (khối là đơn vị người trực chép ra chạy);
       * một lệnh git VIẾT LẠI CÂY (`_GIT_VIET_LAI_CAY`) — sau `git checkout
         "$PRE_SHA" -- nginx/` thì phép so cũ nói về một cây không còn tồn tại.
@@ -7863,8 +8005,17 @@ def test_moi_build_nginx_deu_co_cong_cay_sach_chan_truoc():
         )
         da_soi += 1
     assert da_soi == len(_TAI_LIEU_BAT_BUOC_CONG_CAY_SACH)
+
+    for muc, lenh in _khoi_can_gat():
+        truoc_up = lenh[: _vi_tri_up_dau(muc, lenh)]
+        for mau, ten_cong in _CAP_CONG_TRUOC_BUILD:
+            if not any(mau.search(d) and _la_lenh_chan(d) for _, d in truoc_up):
+                pham.append(
+                    f"{muc}: khối cần gạt thiếu cổng CHẶN {ten_cong} trước lệnh `up` đầu tiên"
+                )
+
     assert not pham, (
-        "`build nginx` dựng từ CÂY LÀM VIỆC; thiếu cổng là đưa phần trôi lên "
+        "`build nginx` / `up` đọc CÂY LÀM VIỆC; thiếu cổng là đưa phần trôi lên "
         "production giữa cửa sổ đóng băng:\n  " + "\n  ".join(pham)
     )
 
