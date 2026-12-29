@@ -35,8 +35,8 @@ export function MemberDecisionSection({
 }: Props) {
   const { item, row } = detail
   const source = decisionSourceLabel(decision.decision_source)
-  const finalChoice =
-    decision.outcome === "admitted" ? row?.per_choice.find((c) => c.choice_id === decision.final_choice_id) : undefined
+  const choiceOrder = (choiceId: number | null) => row?.per_choice.find((c) => c.choice_id === choiceId)?.display_order
+  const finalOrder = decision.outcome === "admitted" ? choiceOrder(decision.final_choice_id) : undefined
   const basedOn = {
     runId: decision.based_on_run_id,
     rowHash: decision.row_hash,
@@ -49,7 +49,7 @@ export function MemberDecisionSection({
       <p className="text-sm" data-testid="ket-qua-cuoi-dong">
         <span className="font-medium">{item.outcome_label ?? "—"}</span>
         {source !== null ? ` · ${source}` : ""}
-        {finalChoice ? ` · Nguyện vọng ${finalChoice.display_order}` : ""}
+        {finalOrder !== undefined ? ` · Nguyện vọng ${finalOrder}` : ""}
       </p>
       {decision.seat_ties.map((tie) => (
         <p key={tie.limit} className="text-sm text-muted-foreground" data-testid="cau-bang-diem">
@@ -80,6 +80,7 @@ export function MemberDecisionSection({
           sessionId={sessionId}
           profileId={item.profile_id}
           adjustment={decision.adjustment}
+          choiceOrder={choiceOrder}
           canAdjust={decision.can_adjust}
           basedOn={basedOn}
           busy={busy}

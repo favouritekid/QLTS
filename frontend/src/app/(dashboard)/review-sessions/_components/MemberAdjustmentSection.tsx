@@ -32,6 +32,8 @@ interface Props {
   sessionId: number
   profileId: number
   adjustment: MemberAdjustment
+  /** số thứ tự nguyện vọng theo `choice_id`, đọc từ dòng của lượt kiểm */
+  choiceOrder: (choiceId: number | null) => number | undefined
   canAdjust: boolean
   basedOn: { runId: number; rowHash: string; lastSelectionId: number | null }
   busy: boolean
@@ -45,10 +47,16 @@ function majorLabel(major: MajorRef): string {
   return major.degree_level === null ? name : `${name} (${major.degree_level})`
 }
 
+/** Hai nguyện vọng có thể cùng ngành, khác phương thức ⇒ tên ngành chưa đủ để phân biệt. */
+function withChoiceOrder(text: string, order: number | undefined): string {
+  return order === undefined ? text : `${text} · Nguyện vọng ${order}`
+}
+
 export function MemberAdjustmentSection({
   sessionId,
   profileId,
   adjustment,
+  choiceOrder,
   canAdjust,
   basedOn,
   busy,
@@ -106,6 +114,7 @@ export function MemberAdjustmentSection({
     clear.mutate({ profileId, body: { supersedes_id: basedOn.lastSelectionId } })
   }
 
+  const currentOrder = current?.kind === "admin_add" ? choiceOrder(current.choice_id) : undefined
   const addReasonId = adjustment.add_blocked_text !== null ? `${baseId}-khong-cho-vao` : undefined
   const removeReasonId = adjustment.remove_blocked_text !== null ? `${baseId}-khong-loai` : undefined
 
@@ -117,7 +126,7 @@ export function MemberAdjustmentSection({
         <CurrentSelection
           selection={current}
           title="Đang điều chỉnh"
-          label={SELECTION_KIND_LABEL[current.kind]}
+          label={withChoiceOrder(SELECTION_KIND_LABEL[current.kind], currentOrder)}
           testId="dieu-chinh-dang-co"
         />
       ) : null}
@@ -188,7 +197,9 @@ export function MemberAdjustmentSection({
                     <div key={c.choice_id} className="flex items-start gap-2">
                       <RadioGroupItem value={String(c.choice_id)} id={itemId} disabled={pending} className="mt-1" />
                       <Label htmlFor={itemId} className="font-normal">
-                        <span className="block font-medium">{majorLabel(c.major)}</span>
+                        <span className="block font-medium">
+                          {withChoiceOrder(majorLabel(c.major), choiceOrder(c.choice_id))}
+                        </span>
                         <span className="block text-xs text-muted-foreground">
                           Điểm xét: {scoreLabel(c.review_total)} · Điểm sàn: {scoreLabel(c.floor_score)}
                         </span>

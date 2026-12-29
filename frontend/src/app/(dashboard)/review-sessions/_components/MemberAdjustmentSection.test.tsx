@@ -9,6 +9,7 @@ import { mocCoMenu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
 import {
+  E9_BANG_DIEM_CHO_CUOI,
   RS,
   adjustmentGia,
   decisionGia,
@@ -57,12 +58,12 @@ const DIEU_CHINH = {
   stale_reasons: [],
 }
 
-async function moEm(decision: Record<string, unknown>) {
+async function moEm(decision: Record<string, unknown>, row: Record<string, unknown> | null = null) {
   server.use(
     http.get(`${RS}/3`, () => HttpResponse.json(sessionDanhSachGia())),
     http.get(`${RS}/3/members`, () => HttpResponse.json(memberPageGia())),
     http.get(`${RS}/3/members/501`, () =>
-      HttpResponse.json(memberDetailGia({ decision: decisionGia({ questions: [], seat_ties: [], ...decision }) })),
+      HttpResponse.json(memberDetailGia({ row, decision: decisionGia({ questions: [], seat_ties: [], ...decision }) })),
     ),
   )
   renderApp(await resolveServerTree(ReviewSessionDetailPage({ params: Promise.resolve({ sessionId: "3" }) })))
@@ -92,6 +93,7 @@ describe("S2 — Admin điều chỉnh", () => {
     await moEm({ can_adjust: false, adjustment: adjustmentGia({ current: DIEU_CHINH }) })
     const khoi = within(screen.getByTestId("khoi-dieu-chinh"))
     expect(screen.getByTestId("dieu-chinh-dang-co")).toHaveTextContent("Admin loại ra")
+    expect(screen.getByTestId("dieu-chinh-dang-co")).not.toHaveTextContent("Nguyện vọng")
     expect(screen.getByTestId("dieu-chinh-dang-co")).toHaveTextContent("Lý do: <lý do cũ>")
     expect(khoi.queryByRole("button")).toBeNull()
   })
@@ -157,6 +159,34 @@ describe("S2 — Admin điều chỉnh", () => {
     fireEvent.click(screen.getByTestId("xac-nhan-nut"))
     await waitFor(() => expect(than).toHaveLength(1))
     expect(than[0]).toMatchObject({ choice_id: 5002 })
+  })
+
+  it("hai nguyện vọng cùng ngành ⇒ phân biệt bằng số thứ tự, kể cả ở điều chỉnh đang có", async () => {
+    const than = nhanGhi()
+    const nguyenVong = (E9_BANG_DIEM_CHO_CUOI.per_choice as Record<string, unknown>[])[0]
+    await moEm(
+      {
+        last_selection_id: 90,
+        adjustment: adjustmentGia({
+          current: { ...DIEU_CHINH, kind: "admin_add", choice_id: 5009 },
+          add_choices: [5001, 5009].map((choice_id) => ({
+            choice_id,
+            major: majorRefGia(),
+            review_total: "18.50",
+            floor_score: "15.00",
+          })),
+        }),
+      },
+      { ...E9_BANG_DIEM_CHO_CUOI, per_choice: [nguyenVong, { ...nguyenVong, choice_id: 5009, display_order: 3 }] },
+    )
+    expect(screen.getByTestId("dieu-chinh-dang-co")).toHaveTextContent("Đang điều chỉnh: Admin cho vào · Nguyện vọng 3")
+    fireEvent.click(screen.getByTestId("cho-vao-mo"))
+    expect(screen.getByRole("radio", { name: /<tên ngành> \(Cao đẳng\) · Nguyện vọng 1/ })).not.toBeChecked()
+    fireEvent.click(screen.getByRole("radio", { name: /· Nguyện vọng 3/ }))
+    goLyDo("<lý do>")
+    fireEvent.click(screen.getByTestId("xac-nhan-nut"))
+    await waitFor(() => expect(than).toHaveLength(1))
+    expect(than[0]).toMatchObject({ choice_id: 5009 })
   })
 
   it("lý do quá 500 ký tự ⇒ khoá", async () => {
