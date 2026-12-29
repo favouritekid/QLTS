@@ -21,8 +21,13 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea"
 import { formatDateTimeVN } from "@/lib/document-review/messages"
 import { useCorrectRemovalMark } from "@/lib/hooks/use-review-outcome"
+import { useReviewWritesPending } from "@/lib/hooks/use-review-sessions"
+import { newDraftId, onlyDraft } from "@/lib/review-sessions/draft-id"
 import {
+  MEMBER_STALE_FACT,
+  NOT_WRITTEN,
   RELOAD_BUTTON,
+  detachedWriteErrorMessage,
   isStaleWrite,
   memberWriteErrorMessage,
   reloadState,
@@ -44,10 +49,12 @@ import { codePointLength } from "@/lib/zod/review-common"
 import type { RemovedMember } from "@/lib/zod/review-outcome"
 import { MEMBER_REMOVE_REASON_MAX_LENGTH } from "@/lib/zod/review-sessions"
 
+import { ClosedDraftError } from "./ClosedDraftError"
 import { ReviewErrorAlert } from "./ReviewErrorAlert"
 
 /** Bản soạn của hộp "Sửa dấu", màn cha giữ. */
 export interface MarkDraft {
+  draftId: number
   memberId: number
   asMistake: boolean
   reason: string
@@ -71,24 +78,38 @@ interface Props {
 
 export function RemovedMembersBlock({ sessionId, version, members, busy, draft, onDraftChange, read, onReload }: Props) {
   const save = useCorrectRemovalMark(sessionId, {
-    onSuccess: () => {
-      onDraftChange(null)
+    onSuccess: (draftId) => {
+      onDraftChange(onlyDraft<MarkDraft>(draftId, () => null))
       toast.success(MARK_DONE)
     },
-    onError: (e) => {
+    onError: (e, draftId) => {
       const failed = writeError(e)
       const code = failed.view.errorCode
       if (code === "MEMBER_MARK_NOT_LATEST" || code === "REVIEW_SESSION_NOT_DRAFT") {
-        onDraftChange(null)
+        onDraftChange(onlyDraft<MarkDraft>(draftId, () => null))
         toast.error(failed.view.message)
       } else {
-        onDraftChange((d) => (d === null ? d : { ...d, error: failed }))
+        onDraftChange(onlyDraft<MarkDraft>(draftId, (d) => ({ ...d, error: failed })))
       }
     },
   })
-  if (members.length === 0) return null
-  // Máy chủ thôi cho sửa ⇒ hộp đóng.
+  const pending = useReviewWritesPending(sessionId)
+  const sending = draft !== null && pending.includes(draft.draftId)
+  const close = () => onDraftChange(null)
+  // Máy chủ thôi cho sửa (vd em vừa được đưa lại vào danh sách) ⇒ hộp đóng, nhưng người đang soạn phải được báo vì sao.
   const target = draft === null ? undefined : members.find((m) => m.member_id === draft.memberId && m.can_correct_mark)
+  const closedError =
+    draft !== null && target === undefined && !sending ? (
+      <ClosedDraftError
+        testId="dau-loi"
+        message={
+          draft.error === null ? `${NOT_WRITTEN} ${MEMBER_STALE_FACT}` : detachedWriteErrorMessage(draft.error.view, "closed")
+        }
+        onClose={close}
+      />
+    ) : null
+  if (members.length === 0) return closedError
+
   const length = draft === null ? 0 : codePointLength(draft.reason.trim())
   const changed = draft !== null && draft.baseVersion !== version
   const canSubmit =
@@ -99,13 +120,13 @@ export function RemovedMembersBlock({ sessionId, version, members, busy, draft, 
     length >= 1 &&
     length <= MEMBER_REMOVE_REASON_MAX_LENGTH &&
     !busy &&
-    !save.isPending
+    pending.length === 0
 
-  const close = () => onDraftChange(null)
   const submit = () => {
     if (draft === null || !canSubmit) return
     onDraftChange({ ...draft, error: null })
     save.mutate({
+      draftId: draft.draftId,
       memberId: draft.memberId,
       body: { version: draft.baseVersion, as_mistake: draft.asMistake, reason: draft.reason.trim() },
     })
@@ -113,6 +134,7 @@ export function RemovedMembersBlock({ sessionId, version, members, busy, draft, 
 
   return (
     <div className="space-y-2" data-testid="em-da-bo">
+      {closedError}
       <h3 className="text-sm font-semibold">{REMOVED_TITLE}</h3>
       <Table>
         <TableHeader>
@@ -141,10 +163,11 @@ export function RemovedMembersBlock({ sessionId, version, members, busy, draft, 
                   <Button
                     variant="ghost"
                     size="sm"
-                    disabled={busy}
+                    disabled={busy || pending.length > 0}
                     aria-label={`${MARK_BUTTON} ${m.profile_code}`}
                     onClick={() =>
                       onDraftChange({
+                        draftId: newDraftId(),
                         memberId: m.member_id,
                         asMistake: m.removed_as_mistake,
                         reason: "",
@@ -166,7 +189,7 @@ export function RemovedMembersBlock({ sessionId, version, members, busy, draft, 
       <Dialog
         open={target !== undefined}
         onOpenChange={(open) => {
-          if (!open && !save.isPending) close()
+          if (!open && !sending) close()
         }}
       >
         {draft !== null && target !== undefined ? (
@@ -180,7 +203,7 @@ export function RemovedMembersBlock({ sessionId, version, members, busy, draft, 
             <RadioGroup
               aria-label={MARK_BUTTON}
               value={draft.asMistake ? "nham" : "co-ten"}
-              disabled={save.isPending}
+              disabled={sending}
               onValueChange={(value) => onDraftChange({ ...draft, asMistake: value === "nham" })}
             >
               <div className="flex items-center gap-2">
@@ -198,7 +221,7 @@ export function RemovedMembersBlock({ sessionId, version, members, busy, draft, 
                 id="dau-ly-do"
                 data-testid="dau-ly-do"
                 value={draft.reason}
-                disabled={save.isPending}
+                disabled={sending}
                 onChange={(e) => onDraftChange({ ...draft, reason: e.target.value })}
               />
               <p className="text-xs text-muted-foreground">
@@ -214,15 +237,15 @@ export function RemovedMembersBlock({ sessionId, version, members, busy, draft, 
                 ) : null}
               </ReviewErrorAlert>
             ) : null}
-            {changed && !busy ? (
+            {changed && !busy && !sending ? (
               <DraftChangedNotice testId="doi-dau" onAccept={() => onDraftChange({ ...draft, baseVersion: version })} />
             ) : null}
             <DialogFooter>
-              <Button variant="outline" onClick={close} disabled={save.isPending}>
+              <Button variant="outline" onClick={close} disabled={sending}>
                 Đóng
               </Button>
               <Button onClick={submit} disabled={!canSubmit} data-testid="dau-xac-nhan">
-                {save.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+                {sending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
                 {MARK_CONFIRM}
               </Button>
             </DialogFooter>

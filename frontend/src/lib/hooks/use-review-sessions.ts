@@ -15,7 +15,7 @@
  *
  * Không tự tải lại khi quay lại cửa sổ (R6 — giới hạn `ADMIN_READ` theo IP); không tự thử lại (người dùng bấm "Tải lại").
  */
-import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query"
+import { useMutation, useMutationState, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query"
 
 import {
   addReviewMembers,
@@ -40,6 +40,8 @@ import {
   type ReviewRowParams,
   type ReviewSessionListParams,
 } from "@/lib/api/review-sessions"
+import type { DraftId } from "@/lib/review-sessions/draft-id"
+import { NotSentError, RECHECK_FAILED, RESELECT_UNSEEN } from "@/lib/review-sessions/member-messages"
 import type {
   ReviewFloorsPutBody,
   ReviewMemberAddBody,
@@ -254,6 +256,34 @@ export function useReviewMember(sessionId: number, memberId: number | null) {
 }
 
 // ═══════════════════════════════════════ ghi ═══════════════════════════════════════
+/** Lệnh ghi của một bản soạn. */
+export interface DraftWrite<B> {
+  draftId: number
+  body: B
+}
+
+/**
+ * Khai ở `useMutation` chứ không ở `mutate()`: ô gửi bị tháo giữa chừng thì lời gọi lại vẫn chạy. Vì vậy lời gọi lại nhận mã của bản soạn đã
+ * GỬI, không tin bản soạn đang mở.
+ */
+export interface DraftWriteHandlers {
+  onSuccess: (draftId: number) => void
+  onError: (error: unknown, draftId: number) => void
+}
+
+/**
+ * Mã bản soạn của các lệnh ghi ĐANG GỬI cho lần xét (lệnh không thuộc bản soạn nào, như chạy kiểm ⇒ `undefined`). Đọc từ bộ nhớ chung của
+ * React Query nên còn đúng sau khi màn bị tháo rồi dựng lại, lúc `isPending` của hook mới dựng đã về `false`.
+ *  - còn lệnh bất kỳ ⇒ khoá nút ghi và nút mở bản soạn mới;
+ *  - lệnh của chính bản soạn ⇒ khoá thêm ô gõ và nút bỏ. Lượt kiểm hồ sơ có thể lâu, không được chặn người đang gõ.
+ */
+export function useReviewWritesPending(sessionId: number): readonly (DraftId | undefined)[] {
+  return useMutationState({
+    filters: { mutationKey: reviewWriteKey(sessionId), status: "pending" },
+    select: (mutation) => (mutation.state.variables as { draftId?: DraftId } | undefined)?.draftId,
+  })
+}
+
 /**
  * Làm mới sau MỘT thao tác ghi — gọi ở `onSettled` (bất kể kết quả). Không chờ: refetch treo không được giữ nút ở trạng thái
  * "đang gửi" (màn khoá nút ghi trong lúc E3 đang tải lại để thao tác kế dùng `version` mới nhất).
@@ -265,7 +295,7 @@ export function refreshAfterReviewWrite(queryClient: QueryClient, sessionId: num
   void queryClient.invalidateQueries({ queryKey: reviewSessionKeys.runLists(sessionId) })
   void queryClient.invalidateQueries({ queryKey: reviewSessionKeys.runDetails(sessionId) })
   void queryClient.invalidateQueries({ queryKey: reviewSessionKeys.floorCandidates(sessionId) })
-  // S1 — M1. M2 (chi tiết một em) KHÔNG làm mới ở đây: "bỏ em" cũng gọi hàm này, mà tải lại đúng em vừa bỏ chỉ ra 404. Thao tác đổi kết
+  // S1 — M1. M2 (chi tiết một em) KHÔNG làm mới ở đây: bỏ em xong cũng gọi hàm này, mà tải lại đúng em vừa bỏ chỉ ra 404. Thao tác đổi kết
   // quả của em mà em vẫn còn ⇒ `refreshAfterResultChange`. `gcTime 0` ⇒ mở lại khung là tải mới.
   void queryClient.invalidateQueries({ queryKey: reviewSessionKeys.memberLists(sessionId) })
   // S2 — số chỗ, số em và điều còn vướng đổi theo MỌI thao tác ghi của lần xét.
@@ -299,26 +329,33 @@ export function useCreateReviewSession() {
   })
 }
 
-/** E4 */
-export function usePutReviewFloors(sessionId: number) {
+/** E4. Lời gọi lại khi lỗi nhận cả thân đã gửi: máy chủ chỉ ra dòng sai theo vị trí trong thân ấy. */
+export function usePutReviewFloors(
+  sessionId: number,
+  handlers?: Pick<DraftWriteHandlers, "onSuccess"> & { onError: (error: unknown, sent: DraftWrite<ReviewFloorsPutBody>) => void },
+) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationKey: reviewWriteKey(sessionId),
-    mutationFn: (body: ReviewFloorsPutBody) => putReviewFloors(sessionId, body),
+    mutationFn: ({ body }: DraftWrite<ReviewFloorsPutBody>) => putReviewFloors(sessionId, body),
     retry: false,
     gcTime: 0,
+    onSuccess: (_, sent) => handlers?.onSuccess(sent.draftId),
+    onError: (error, sent) => handlers?.onError(error, sent),
     onSettled: () => refreshAfterReviewWrite(queryClient, sessionId),
   })
 }
 
 /** E5. `gcTime: 0` ⇒ lý do huỷ không nằm lại trong MutationCache. */
-export function useCancelReviewSession(sessionId: number) {
+export function useCancelReviewSession(sessionId: number, handlers?: DraftWriteHandlers) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationKey: reviewWriteKey(sessionId),
-    mutationFn: (body: ReviewSessionCancelBody) => cancelReviewSession(sessionId, body),
+    mutationFn: ({ body }: DraftWrite<ReviewSessionCancelBody>) => cancelReviewSession(sessionId, body),
     retry: false,
     gcTime: 0,
+    onSuccess: (_, sent) => handlers?.onSuccess(sent.draftId),
+    onError: (error, sent) => handlers?.onError(error, sent.draftId),
     onSettled: () => refreshAfterReviewWrite(queryClient, sessionId),
   })
 }
@@ -335,41 +372,75 @@ export function useCreateReviewRun(sessionId: number) {
   })
 }
 
-/** M5 (S1). Biến của mutation chỉ là id hồ sơ + `version` — số CCCD không đi qua đây. */
-export function useAddReviewMembers(sessionId: number) {
+/**
+ * Thêm hoặc bỏ em ở lần xét đã có lựa chọn thì Ban thư ký phải chọn lại cả lần xét, nên người bấm phải thấy câu báo trước. Ghi lựa chọn không
+ * tăng `version` ⇒ máy chủ không từ chối thay được: màn chưa hiện câu báo thì đọc lại cờ ngay trước khi ghi, vừa có lựa chọn thì chưa gửi.
+ */
+async function assertReselectNoticeSeen(sessionId: number, noticeShown: boolean): Promise<void> {
+  if (noticeShown) return
+  const session = await getReviewSession(sessionId).catch(() => {
+    throw new NotSentError(RECHECK_FAILED)
+  })
+  if (session.has_selections) throw new NotSentError(RESELECT_UNSEEN)
+}
+
+/** M5 (S1). Biến của mutation chỉ là id hồ sơ + `version` — số CCCD không đi qua đây. `noticeShown`: câu báo phải chọn lại đang hiện. */
+export function useAddReviewMembers(sessionId: number, handlers?: DraftWriteHandlers) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationKey: reviewWriteKey(sessionId),
-    mutationFn: (body: ReviewMemberAddBody) => addReviewMembers(sessionId, body),
+    mutationFn: async ({ body, noticeShown }: DraftWrite<ReviewMemberAddBody> & { noticeShown: boolean }) => {
+      await assertReselectNoticeSeen(sessionId, noticeShown)
+      return addReviewMembers(sessionId, body)
+    },
     retry: false,
     gcTime: 0,
+    onSuccess: (_, sent) => handlers?.onSuccess(sent.draftId),
+    onError: (error, sent) => handlers?.onError(error, sent.draftId),
     onSettled: () => refreshAfterReviewWrite(queryClient, sessionId),
   })
 }
 
+export interface MemberRemoval {
+  /** chỗ soạn ở khung của em (`memberSlotId`) */
+  draftId: DraftId
+  memberId: number
+  body: ReviewMemberRemoveBody
+  noticeShown: boolean
+}
+
 /** M6 (S1). `gcTime: 0` ⇒ lý do bỏ em không nằm lại trong MutationCache. */
-export function useRemoveReviewMember(sessionId: number, handlers?: { onSuccess: () => void; onError: (error: unknown) => void }) {
+export function useRemoveReviewMember(
+  sessionId: number,
+  handlers?: { onSuccess: (memberId: number) => void; onError: (error: unknown, memberId: number) => void },
+) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationKey: reviewWriteKey(sessionId),
-    mutationFn: ({ memberId, body }: { memberId: number; body: ReviewMemberRemoveBody }) =>
-      removeReviewMember(sessionId, memberId, body),
+    mutationFn: async ({ memberId, body, noticeShown }: MemberRemoval) => {
+      await assertReselectNoticeSeen(sessionId, noticeShown)
+      return removeReviewMember(sessionId, memberId, body)
+    },
     retry: false,
     gcTime: 0,
-    onSuccess: () => handlers?.onSuccess(),
-    onError: (error) => handlers?.onError(error),
-    onSettled: () => refreshAfterReviewWrite(queryClient, sessionId),
+    onSuccess: (_, sent) => handlers?.onSuccess(sent.memberId),
+    onError: (error, sent) => handlers?.onError(error, sent.memberId),
+    // Bỏ hỏng ⇒ khung của em còn mở, người bấm phải xem lại trên số liệu mới.
+    onSettled: (_, error) =>
+      error === null ? refreshAfterReviewWrite(queryClient, sessionId) : refreshAfterResultChange(queryClient, sessionId),
   })
 }
 
 /** M7 (S1). */
-export function useSetReviewOldDecision(sessionId: number) {
+export function useSetReviewOldDecision(sessionId: number, handlers?: DraftWriteHandlers) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationKey: reviewWriteKey(sessionId),
-    mutationFn: (body: ReviewOldDecisionBody) => putReviewOldDecision(sessionId, body),
+    mutationFn: ({ body }: DraftWrite<ReviewOldDecisionBody>) => putReviewOldDecision(sessionId, body),
     retry: false,
     gcTime: 0,
+    onSuccess: (_, sent) => handlers?.onSuccess(sent.draftId),
+    onError: (error, sent) => handlers?.onError(error, sent.draftId),
     onSettled: () => refreshAfterReviewWrite(queryClient, sessionId),
   })
 }

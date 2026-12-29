@@ -203,8 +203,8 @@ export function quotaTableDraftBanner(year: number): string {
 /** Thiết kế §3.8 — hộp huỷ. [ĐX] */
 export const CANCEL_CONFIRM_TEXT =
   "Huỷ là trạng thái cuối, không mở lại. Mọi điểm sàn của lần xét được giải phóng (dời năm ngành không còn bị chặn bởi lần xét này). Các lượt kiểm cũ vẫn xem được, giữ đúng mức sàn đã dùng."
-/** Thiết kế §3.8 — 409 `REVIEW_SESSION_STALE` ở hộp huỷ (giữ lý do đã gõ). */
-export const CANCEL_STALE = "Lần xét vừa được sửa ở nơi khác — xem lại rồi bấm Huỷ lần nữa."
+/** Lần xét đổi từ lúc mở hộp huỷ. Hộp che cả trang nên phải đóng mới xem lại được (lý do đã gõ vẫn còn). [ĐX] */
+export const CANCEL_STALE = "Lần xét vừa được sửa ở nơi khác. Bấm Đóng để xem lại trang, rồi bấm “Huỷ lần xét” lần nữa."
 /** Thiết kế §3.8 — 422 ở hộp huỷ. */
 export const CANCEL_REASON_INVALID = "Lý do không được trống / quá 1000 ký tự"
 /** [ĐX] — gợi ý dưới ô lý do huỷ. */

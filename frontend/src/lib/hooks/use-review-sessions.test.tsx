@@ -271,7 +271,7 @@ interface CaGhi {
 }
 
 const BAM = "c".repeat(64)
-const MOC = { runId: 11, rowHash: BAM, lastSelectionId: null }
+const EM = { draftId: "501:seat", profileId: 1001, sent: { runId: 11, rowHash: BAM, lastSelectionId: null } }
 const DIEU_CHINH = { note: "lý do", based_on_run_id: 11, based_on_row_hash: BAM, supersedes_id: null }
 
 /** Bốn thao tác ghi về MỘT em còn trong danh sách ⇒ ngoài lần xét còn tải lại chi tiết em ấy. */
@@ -288,7 +288,7 @@ const CA_GHI_MOT_EM: CaGhi[] = [
       return {
         goi: () =>
           m.mutate({
-            profileId: 1001, sent: MOC,
+            ...EM,
             body: { kind: "consider_next_choice", based_on_row_hash: BAM, supersedes_id: null, note: null },
           }),
         xong: m.isSuccess || m.isError,
@@ -303,7 +303,7 @@ const CA_GHI_MOT_EM: CaGhi[] = [
     thanhCong: () => HttpResponse.json(luaChonGia({ id: 2, kind: "clear_seat", supersedes_id: 1 })),
     dung: () => {
       const m = useClearReviewSelection(3)
-      return { goi: () => m.mutate({ profileId: 1001, sent: MOC, body: { question: "seat", supersedes_id: 1 } }), xong: m.isSuccess || m.isError }
+      return { goi: () => m.mutate({ ...EM, body: { question: "seat", supersedes_id: 1 } }), xong: m.isSuccess || m.isError }
     },
   },
   {
@@ -315,7 +315,7 @@ const CA_GHI_MOT_EM: CaGhi[] = [
     dung: () => {
       const m = usePutReviewAdjustment(3)
       return {
-        goi: () => m.mutate({ profileId: 1001, sent: MOC, body: { kind: "admin_add", choice_id: 5001, ...DIEU_CHINH } }),
+        goi: () => m.mutate({ ...EM, body: { kind: "admin_add", choice_id: 5001, ...DIEU_CHINH } }),
         xong: m.isSuccess || m.isError,
       }
     },
@@ -328,7 +328,7 @@ const CA_GHI_MOT_EM: CaGhi[] = [
     thanhCong: () => HttpResponse.json(luaChonGia({ id: 2, question: "admin", kind: "clear_admin", supersedes_id: 1 })),
     dung: () => {
       const m = useClearReviewAdjustment(3)
-      return { goi: () => m.mutate({ profileId: 1001, sent: MOC, body: { supersedes_id: 1 } }), xong: m.isSuccess || m.isError }
+      return { goi: () => m.mutate({ ...EM, body: { supersedes_id: 1 } }), xong: m.isSuccess || m.isError }
     },
   },
 ]
@@ -343,7 +343,7 @@ const CA_GHI: CaGhi[] = [
     thanhCong: () => HttpResponse.json(capsGia({ session_version: 3 })),
     dung: () => {
       const m = usePutReviewCaps(3)
-      return { goi: () => m.mutate({ version: 2, caps: [], paper_only: [] }), xong: m.isSuccess || m.isError }
+      return { goi: () => m.mutate({ draftId: 1, body: { version: 2, caps: [], paper_only: [] } }), xong: m.isSuccess || m.isError }
     },
   },
   {
@@ -355,7 +355,7 @@ const CA_GHI: CaGhi[] = [
     dung: () => {
       const m = useCorrectRemovalMark(3)
       return {
-        goi: () => m.mutate({ memberId: 502, body: { version: 2, as_mistake: true, reason: "lý do" } }),
+        goi: () => m.mutate({ draftId: 1, memberId: 502, body: { version: 2, as_mistake: true, reason: "lý do" } }),
         xong: m.isSuccess || m.isError,
       }
     },
@@ -379,7 +379,7 @@ const CA_GHI: CaGhi[] = [
     thanhCong: () => HttpResponse.json(sessionGia({ version: 3 })),
     dung: () => {
       const m = usePutReviewFloors(3)
-      return { goi: () => m.mutate({ version: 2, floors: [] }), xong: m.isSuccess || m.isError }
+      return { goi: () => m.mutate({ draftId: 1, body: { version: 2, floors: [] } }), xong: m.isSuccess || m.isError }
     },
   },
   {
@@ -390,7 +390,7 @@ const CA_GHI: CaGhi[] = [
     thanhCong: () => HttpResponse.json(sessionGia({ status: "cancelled", version: 3, floors: [], available_actions: [] })),
     dung: () => {
       const m = useCancelReviewSession(3)
-      return { goi: () => m.mutate({ version: 2, reason: "lý do" }), xong: m.isSuccess || m.isError }
+      return { goi: () => m.mutate({ draftId: 1, body: { version: 2, reason: "lý do" } }), xong: m.isSuccess || m.isError }
     },
   },
   {
@@ -514,12 +514,24 @@ describe("S2 — chi tiết em đang mở (M2) sau một thao tác ghi", () => {
     unmount()
   })
 
+  const useBoEm = (): ThaoTac => {
+    const m = useRemoveReviewMember(3)
+    const lenh = { draftId: "501:remove", memberId: 501, body: { reason: "lý do", version: 2 }, noticeShown: true }
+    return { goi: () => m.mutate(lenh), xong: m.isSuccess || m.isError }
+  }
+
+  it("bỏ em bị từ chối ⇒ em còn trong danh sách nên tải lại", async () => {
+    server.use(http.post(`${RS}/3/members/501/remove`, () => HttpResponse.json({ detail: "x" }, { status: 409 })))
+    const { dem, result, unmount } = dungKhung(useBoEm)
+    await waitFor(() => expect(result.current.e3.isSuccess && result.current.m2.isSuccess).toBe(true))
+    act(() => result.current.tt.goi())
+    await waitFor(() => expect(dem).toEqual({ e3: 2, m2: 2 }))
+    unmount()
+  })
+
   it("bỏ chính em ấy ⇒ KHÔNG tải lại (em không còn trong danh sách, tải lại chỉ ra 404)", async () => {
     server.use(http.post(`${RS}/3/members/501/remove`, () => HttpResponse.json(sessionDanhSachGia({ version: 3 }))))
-    const { dem, result, unmount } = dungKhung(() => {
-      const m = useRemoveReviewMember(3)
-      return { goi: () => m.mutate({ memberId: 501, body: { reason: "lý do", version: 2 } }), xong: m.isSuccess || m.isError }
-    })
+    const { dem, result, unmount } = dungKhung(useBoEm)
     await waitFor(() => expect(result.current.e3.isSuccess && result.current.m2.isSuccess).toBe(true))
     act(() => result.current.tt.goi())
     await waitFor(() => expect(dem.e3).toBe(2))

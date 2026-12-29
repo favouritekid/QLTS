@@ -13,12 +13,13 @@
  *  - ca tổ hợp bắt buộc: sửa điểm → E4 409 STALE → E3 tải lại lỗi 429 → lỗi mạng → thành công ⇒ bản soạn CÒN, gửi `version` mới.
  * Dữ liệu giả.
  */
-import { fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { http, HttpResponse } from "msw"
 import { toast } from "sonner"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { formatDateTimeVN } from "@/lib/document-review/messages"
+import { MEMBER_STALE_FACT, RELOAD_FAILED } from "@/lib/review-sessions/member-messages"
 import {
   FLOORS_BAD_MEMBER_HINT,
   FLOORS_CONFIRM_EMPTY,
@@ -563,6 +564,7 @@ describe("M3 — bản soạn điểm sàn sống qua lỗi / tải lại (khuô
     expect(await screen.findByTestId("lan-xet-loi")).toHaveTextContent(RATE_LIMITED_MESSAGE)
     expect(screen.queryByTestId("san-soan")).toBeNull()
     expect(screen.queryByTestId("san-o-41")).toBeNull()
+    expect(screen.getByTestId("san-loi")).toHaveTextContent(`${MEMBER_STALE_FACT} ${RELOAD_FAILED}`)
     expect(e3.lan).toBe(2)
 
     // Tải lại ⇒ lỗi mạng (vẫn nhánh lỗi).
@@ -585,6 +587,123 @@ describe("M3 — bản soạn điểm sàn sống qua lỗi / tải lại (khuô
     fireEvent.click(screen.getByTestId("san-luu-de"))
     await waitFor(() => expect(than).toHaveLength(2))
     expect(than[1]).toEqual({ version: 5, floors: [{ offering_academic_info_id: 41, floor_score: "16.00" }] })
+  })
+
+  /** E4 giả giữ câu trả lời tới khi gọi `tra`. */
+  function mayChuE4Treo() {
+    let tra: (r: Response) => void = () => undefined
+    server.use(http.put(`${RS}/3/floors`, () => new Promise<Response>((xong) => (tra = xong))))
+    return (r: Response) => act(async () => tra(r))
+  }
+  const bam = async (testId: string) => {
+    await waitFor(() => expect(screen.getByTestId(testId)).toBeEnabled())
+    fireEvent.click(screen.getByTestId(testId))
+  }
+
+  it("lưu chưa xong mà bảng điểm sàn tải lại lỗi ⇒ chưa bỏ được bản soạn; tải được thì ô gõ vẫn khoá; lưu xong mới đóng", async () => {
+    mayChuE3([json(sessionGia())])
+    mayChuE10([json(floorCandidatesGia()), json({ detail: "x" }, 429), json(floorCandidatesGia())])
+    const tra = mayChuE4Treo()
+    await moChiTiet()
+    await moSoan()
+    go(41, "16")
+    fireEvent.click(screen.getByTestId("san-luu"))
+    await bam("lan-xet-tai-lai")
+    await screen.findByTestId("san-tai-loi")
+    expect(screen.getByTestId("san-bo")).toBeDisabled()
+    await bam("san-tai-lai")
+    const o = await screen.findByTestId("san-o-41")
+    expect(o).toHaveValue("16")
+    expect(o).toBeDisabled()
+    expect(screen.getByTestId("san-bo")).toBeDisabled()
+    expect(screen.getByTestId("san-luu")).toBeDisabled()
+
+    await tra(HttpResponse.json(sessionGia({ version: 3 })))
+    await waitFor(() => expect(screen.queryByTestId("san-soan")).toBeNull())
+    expect(toast.success).toHaveBeenCalledWith(FLOORS_SAVED)
+  })
+
+  it("lưu chưa xong mà cả trang tải lại lỗi ⇒ trang được lại thì ô gõ và nút Bỏ vẫn khoá; lưu xong mới đóng", async () => {
+    mayChuE3([json(sessionGia()), json({ detail: "x" }, 429), json(sessionGia())])
+    mayChuE10([json(floorCandidatesGia())])
+    const tra = mayChuE4Treo()
+    await moChiTiet()
+    await moSoan()
+    go(41, "16")
+    fireEvent.click(screen.getByTestId("san-luu"))
+    await bam("lan-xet-tai-lai")
+    await screen.findByTestId("lan-xet-loi")
+    await bam("lan-xet-tai-lai")
+    const o = await screen.findByTestId("san-o-41")
+    expect(o).toHaveValue("16")
+    expect(o).toBeDisabled()
+    expect(screen.getByTestId("san-bo")).toBeDisabled()
+    expect(screen.getByTestId("san-luu")).toBeDisabled()
+
+    await tra(HttpResponse.json(sessionGia({ version: 3 })))
+    await waitFor(() => expect(screen.queryByTestId("san-soan")).toBeNull())
+    expect(toast.success).toHaveBeenCalledWith(FLOORS_SAVED)
+  })
+
+  it("câu từ chối về lúc cả trang đang lỗi ⇒ trang được lại thì câu ấy và bảng so còn, lưu đè gửi version mới", async () => {
+    mayChuE3([json(sessionGia()), json({ detail: "x" }, 429), json({ detail: "x" }, 429), json(sessionGia({ version: 5 }))])
+    mayChuE10([
+      json(floorCandidatesGia({ session_version: 2 })),
+      json(floorCandidatesGia({ session_version: 5, items: [floorCandidateGia({ floor_score: "15.50" })] })),
+    ])
+    const tra = mayChuE4Treo()
+    await moChiTiet()
+    await moSoan()
+    go(41, "16")
+    fireEvent.click(screen.getByTestId("san-luu"))
+    await bam("lan-xet-tai-lai")
+    await screen.findByTestId("lan-xet-loi")
+    expect(screen.queryByTestId("san-loi")).toBeNull() // chưa có câu trả lời
+    await tra(await STALE_409())
+    await waitFor(() => expect(screen.getByTestId("san-loi")).toHaveTextContent(`${MEMBER_STALE_FACT} ${RELOAD_FAILED}`))
+    await bam("lan-xet-tai-lai")
+    expect(await screen.findByTestId("san-xung-dot")).toBeInTheDocument()
+    expect(screen.getByTestId("san-loi")).toHaveTextContent("Lần xét đã được sửa ở nơi khác sau khi bạn mở.")
+    expect(await screen.findByTestId("san-o-41")).toHaveValue("16")
+    const than = mayChuE4([json(sessionGia({ version: 6 }))])
+    await bam("san-luu-de")
+    await waitFor(() => expect(than).toHaveLength(1))
+    expect(than[0]).toEqual({ version: 5, floors: [{ offering_academic_info_id: 41, floor_score: "16.00" }] })
+  })
+
+  it("mức sàn đổi ở nơi khác và bảng đã tải lại ngầm lúc đang gõ ⇒ gửi version lúc bắt đầu gõ để máy chủ báo, không đè im lặng", async () => {
+    mayChuE3([json(sessionGia({ version: 2 })), json(sessionGia({ version: 5 }))])
+    const e10 = mayChuE10([
+      json(floorCandidatesGia({ session_version: 2 })),
+      json(floorCandidatesGia({ session_version: 5, items: [floorCandidateGia({ floor_score: "15.50" })] })),
+    ])
+    const than = mayChuE4([STALE_409, json(sessionGia({ version: 6 }))])
+    await moChiTiet()
+    await moSoan()
+    go(41, "16")
+    await bam("lan-xet-tai-lai")
+    await waitFor(() => expect(e10.lan).toBe(2))
+    await bam("san-luu")
+    expect(await screen.findByTestId("san-xung-dot")).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId("san-so-vua-luu-41")).toHaveTextContent("15,50"))
+    await bam("san-luu-de")
+    await waitFor(() => expect(than).toHaveLength(2))
+    expect(than.map((t) => (t as { version: number }).version)).toEqual([2, 5])
+  })
+
+  it("bị từ chối mà máy chủ thôi cho sửa điểm sàn ⇒ rời chế độ soạn, câu từ chối còn trên trang tới khi bấm Đóng", async () => {
+    mayChuE3([json(sessionGia()), json(sessionGia({ status: "locked", available_actions: [], locked_at: "2026-12-29T03:00:00Z" }))])
+    mayChuE10([json(floorCandidatesGia())])
+    mayChuE4([json({ detail: "Admission frozen", code: "ADMISSION_FROZEN", frozen_prefix: "/api/admission-config" }, 503)])
+    await moChiTiet()
+    await moSoan()
+    go(41, "16")
+    fireEvent.click(screen.getByTestId("san-luu"))
+    const nut = await screen.findByTestId("san-loi-dong")
+    expect(screen.queryByTestId("san-soan")).toBeNull()
+    expect(screen.getByTestId("san-loi")).toHaveTextContent(FROZEN_MESSAGE)
+    fireEvent.click(nut)
+    expect(screen.queryByTestId("san-loi")).toBeNull()
   })
 
   it("'Bỏ thay đổi' ⇒ rời chế độ soạn, xoá bản soạn (mở lại thấy mức đang lưu)", async () => {

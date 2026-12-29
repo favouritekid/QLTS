@@ -9,7 +9,8 @@
  *    ⇒ ca "trạng thái nháp mà máy chủ không cho huỷ" ĐỎ;
  *  - tải lại lỗi (429) ⇒ hiện LỖI, không vẽ dữ liệu cũ;
  *  - huỷ: lý do trắng / quá 1000 ký tự ⇒ khoá nút; gửi `version` của E3 + lý do đã cắt khoảng trắng; 409 STALE ⇒ GIỮ lý do, E3 tải
- *    lại, bấm lại gửi `version` MỚI; 409 NOT_DRAFT ⇒ đóng hộp + câu máy chủ; 503 đóng băng; 422; mất kết nối ⇒ "chưa rõ", E3 tải lại
+ *    lại, đóng hộp xem lại rồi mở lại mới gửi được, `version` MỚI; 409 NOT_DRAFT ⇒ đóng hộp + câu máy chủ; 503 đóng băng; 422;
+ *    bị từ chối mà máy chủ thôi cho huỷ ⇒ câu ấy còn trên trang tới khi bấm Đóng; mất kết nối ⇒ "chưa rõ", E3 tải lại
  *    (đã huỷ thì hộp tự đóng vì máy chủ thôi trả `cancel`).
  * Dữ liệu giả.
  */
@@ -36,6 +37,7 @@ import {
   WRITE_UNCERTAIN_MESSAGE,
   quotaTableDraftBanner,
 } from "@/lib/review-sessions/messages"
+import { MEMBER_STALE_FACT, RELOAD_FAILED } from "@/lib/review-sessions/member-messages"
 import { reviewSessionKeys } from "@/lib/hooks/use-review-sessions"
 import { useAuthStore } from "@/lib/stores/auth.store"
 import { mocCoMenu, nguoiThu } from "@/test/navigation-test-helpers"
@@ -348,7 +350,15 @@ describe("M7 — huỷ lần xét", () => {
     expect(await screen.findByTestId("lan-xet-trang-thai")).toHaveTextContent("Đã huỷ")
   })
 
-  it("409 REVIEW_SESSION_STALE ⇒ GIỮ lý do, câu riêng, E3 tải lại; bấm lại gửi version MỚI", async () => {
+  /** Bấm Đóng để xem lại trang, rồi mở hộp lần nữa. */
+  async function dongRoiMoLai() {
+    fireEvent.click(screen.getByRole("button", { name: "Đóng" }))
+    await waitFor(() => expect(screen.queryByTestId("hop-huy-lan-xet")).toBeNull())
+    await waitFor(() => expect(screen.getByTestId("nut-cancel")).toBeEnabled())
+    await moHopHuy()
+  }
+
+  it("409 REVIEW_SESSION_STALE ⇒ câu riêng, khoá nút; đóng xem lại rồi mở lại ⇒ lý do CÒN, gửi version MỚI", async () => {
     // Biến thể phá: làm mới chỉ ở onSuccess ⇒ E3 không tải lại ⇒ lần bấm hai vẫn gửi version 2 ⇒ ĐỎ.
     const dem = mayChuE3([json(sessionGia({ version: 2 })), json(sessionGia({ version: 5 }))])
     let lan = 0
@@ -368,7 +378,11 @@ describe("M7 — huỷ lần xét", () => {
     expect(await screen.findByTestId("huy-loi")).toHaveTextContent(CANCEL_STALE)
     expect(screen.getByTestId("huy-ly-do")).toHaveValue("lý do huỷ")
     await waitFor(() => expect(dem.lan).toBe(2))
-    await waitFor(() => expect(screen.getByTestId("huy-xac-nhan")).toBeEnabled())
+    await waitFor(() => expect(screen.queryByTestId("lan-xet-dang-tai-lai")).toBeNull())
+    expect(screen.getByTestId("huy-xac-nhan")).toBeDisabled() // hộp che trang ⇒ chưa xem lại được
+    await dongRoiMoLai()
+    expect(screen.queryByTestId("huy-loi")).toBeNull()
+    expect(screen.getByTestId("huy-ly-do")).toHaveValue("lý do huỷ")
     fireEvent.click(screen.getByTestId("huy-xac-nhan"))
     await waitFor(() => expect(than).toHaveLength(2))
     expect(than).toEqual([
@@ -377,27 +391,47 @@ describe("M7 — huỷ lần xét", () => {
     ])
   })
 
-  it("lần xét đổi ở nơi khác và E3 đã tải lại ngầm lúc đang gõ lý do ⇒ vẫn gửi version lúc mở hộp để máy chủ báo; bấm lại mới gửi version mới", async () => {
+  it("lần xét đổi ở nơi khác và E3 đã tải lại ngầm lúc đang gõ lý do ⇒ khoá nút, nói vì sao; mở lại hộp mới gửi được, version mới", async () => {
     mayChuE3([json(sessionGia({ version: 2 })), json(sessionGia({ version: 5, floors: [] }))])
-    const than = mayChuHuy(() =>
-      than.length === 1
-        ? HttpResponse.json(
-            { reason_code: "review_session_stale", current_version: 5, detail: "x", error_code: "REVIEW_SESSION_STALE" },
-            { status: 409 },
-          )
-        : HttpResponse.json(sessionDaHuyGia({ version: 6 })),
-    )
+    const than = mayChuHuy(json(sessionDaHuyGia({ version: 6 })))
     const { queryClient } = await moChiTiet()
     await moHopHuy()
     goLyDo("lý do huỷ")
     await act(() => queryClient.invalidateQueries({ queryKey: reviewSessionKeys.detail(3) }))
     await waitFor(() => expect(screen.getByTestId("lan-xet-so-san")).toHaveTextContent("0")) // màn đã vẽ bản mới
-    fireEvent.click(screen.getByTestId("huy-xac-nhan"))
-    expect(await screen.findByTestId("huy-loi")).toHaveTextContent(CANCEL_STALE)
-    await waitFor(() => expect(screen.getByTestId("huy-xac-nhan")).toBeEnabled())
+    expect(screen.getByTestId("huy-doi")).toHaveTextContent(CANCEL_STALE)
+    expect(screen.getByTestId("huy-xac-nhan")).toBeDisabled()
+    await dongRoiMoLai()
+    expect(screen.queryByTestId("huy-doi")).toBeNull()
     fireEvent.click(screen.getByTestId("huy-xac-nhan"))
     await waitFor(() => expect(screen.queryByTestId("hop-huy-lan-xet")).toBeNull())
-    expect(than.map((t) => (t as { version: number }).version)).toEqual([2, 5])
+    expect(than).toEqual([{ version: 5, reason: "lý do huỷ" }])
+  })
+
+  it("bị từ chối vì lý do khác mà lần xét cũng vừa đổi ⇒ hiện cả hai câu, vẫn khoá nút", async () => {
+    mayChuE3([json(sessionGia({ version: 2 })), json(sessionGia({ version: 5 }))])
+    mayChuHuy(json({ detail: "Admission frozen", code: "ADMISSION_FROZEN", frozen_prefix: "/api/admission-config" }, 503))
+    await moChiTiet()
+    await moHopHuy()
+    goLyDo("lý do")
+    fireEvent.click(screen.getByTestId("huy-xac-nhan"))
+    expect(await screen.findByTestId("huy-doi")).toHaveTextContent(CANCEL_STALE)
+    expect(screen.getByTestId("huy-loi")).toHaveTextContent(FROZEN_MESSAGE)
+    expect(screen.getByTestId("huy-xac-nhan")).toBeDisabled()
+  })
+
+  it("bị từ chối, máy chủ thôi cho huỷ (lần xét đã khoá) ⇒ câu từ chối còn trên trang tới khi bấm Đóng", async () => {
+    mayChuE3([json(sessionGia()), json(sessionGia({ status: "locked", available_actions: [], locked_at: "2026-12-29T03:00:00Z" }))])
+    mayChuHuy(json({ detail: "Admission frozen", code: "ADMISSION_FROZEN", frozen_prefix: "/api/admission-config" }, 503))
+    await moChiTiet()
+    await moHopHuy()
+    goLyDo("lý do")
+    fireEvent.click(screen.getByTestId("huy-xac-nhan"))
+    const nut = await screen.findByTestId("huy-loi-dong")
+    expect(screen.queryByTestId("hop-huy-lan-xet")).toBeNull()
+    expect(screen.getByTestId("huy-loi")).toHaveTextContent(FROZEN_MESSAGE)
+    fireEvent.click(nut)
+    expect(screen.queryByTestId("huy-loi")).toBeNull()
   })
 
   it("đóng hộp huỷ, xem lại rồi mở lại ⇒ mốc là version lúc mở lại", async () => {
@@ -516,6 +550,7 @@ describe("rà F01-4 — lý do huỷ đã gõ không mất khi E3 tải lại l�
     expect(await screen.findByTestId("lan-xet-loi")).toHaveTextContent(RATE_LIMITED_MESSAGE)
     expect(screen.queryByTestId("hop-huy-lan-xet")).toBeNull()
     expect(screen.queryByTestId("huy-ly-do")).toBeNull()
+    expect(screen.getByTestId("huy-loi")).toHaveTextContent(`${MEMBER_STALE_FACT} ${RELOAD_FAILED}`)
     expect(dem.lan).toBe(2)
 
     // Tải lại ⇒ lỗi mạng (vẫn nhánh lỗi).
@@ -530,7 +565,15 @@ describe("rà F01-4 — lý do huỷ đã gõ không mất khi E3 tải lại l�
     expect(await screen.findByTestId("lan-xet-tieu-de")).toBeInTheDocument()
     expect(dem.lan).toBe(4)
 
-    // Mở hộp huỷ: lý do còn nguyên.
+    // Hộp tự hiện lại, câu từ chối còn nguyên và chưa bấm huỷ được: người dùng chưa xem bản mới.
+    expect(await screen.findByTestId("hop-huy-lan-xet")).toBeInTheDocument()
+    expect(screen.getByTestId("huy-loi")).toHaveTextContent(CANCEL_STALE)
+    await waitFor(() => expect(screen.queryByTestId("lan-xet-dang-tai-lai")).toBeNull())
+    expect(screen.getByTestId("huy-xac-nhan")).toBeDisabled()
+
+    // Đóng, xem lại, mở lại: lý do còn nguyên.
+    fireEvent.click(screen.getByRole("button", { name: "Đóng" }))
+    await waitFor(() => expect(screen.queryByTestId("hop-huy-lan-xet")).toBeNull())
     fireEvent.click(screen.getByTestId("nut-cancel"))
     expect(await screen.findByTestId("hop-huy-lan-xet")).toBeInTheDocument()
     expect(screen.getByTestId("huy-ly-do")).toHaveValue("lý do huỷ")

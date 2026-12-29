@@ -1,7 +1,8 @@
 /**
  * Bản soạn số em theo Quyết định (hàm thuần).
  * Biến thể phá: ô trống gửi thành 0 ⇒ "ô trống không gửi"; dựng dòng từ bản soạn thay vì bản `caps` mới ⇒ "ngành người khác vừa
- * thêm" ĐỎ.
+ * thêm" ĐỎ; nhớ số đã bỏ theo TÊN thay vì theo mã học vụ ⇒ các ca "ngành trở lại danh mục" ĐỎ; sửa số mà cố định luôn tên ⇒ ca "lượt tải
+ * sau có dòng trùng tên" ĐỎ.
  */
 import { describe, expect, it } from "vitest"
 
@@ -21,8 +22,9 @@ import {
   setPaperRow,
   type CapDraft,
 } from "@/lib/review-sessions/cap-draft"
+import { onlyDraft } from "@/lib/review-sessions/draft-id"
 import { capsGia, capRowGia, majorRefGia } from "@/test/mocks/review-sessions-data"
-import { capsSchema, type ReviewCaps } from "@/lib/zod/review-outcome"
+import { CAP_LABEL_MAX_LENGTH, capsSchema, type ReviewCaps } from "@/lib/zod/review-outcome"
 
 function caps(over: Record<string, unknown> = {}): ReviewCaps {
   return capsSchema.parse(capsGia(over))
@@ -128,12 +130,25 @@ describe("thân gửi", () => {
   })
 })
 
-describe("hai dòng theo tên trùng nhau (hai học vụ cùng tên cùng không còn hợp lệ)", () => {
-  const trung = () => caps({ paper_only: [{ ...paper("Dược", 1), from_removed_major: true }, { ...paper("Dược", 2), from_removed_major: true }] })
+describe("hai học vụ cùng tên cùng không còn hợp lệ", () => {
+  const cuaNganh = (majorId: number, label: string, count: number) => ({
+    ...paper(label, count),
+    from_removed_major: true,
+    offering_academic_info_id: majorId,
+  })
+  const trung = () => caps({ paper_only: [cuaNganh(43, "Dược", 1), cuaNganh(44, "Dược", 2)] })
+
+  it("tên do phần mềm điền không trùng nhau ⇒ lưu được ngay", () => {
+    const plan = buildCapsPlan(trung(), newCapDraft(2), 2)
+    expect(plan.paperErrors).toEqual({})
+    expect(plan.body.paper_only).toEqual([
+      { major_label: "Dược", max_admissions: 1 },
+      { major_label: "Dược (2)", max_admissions: 2 },
+    ])
+  })
 
   it("sửa tên một dòng ⇒ dòng kia giữ nguyên, gửi đủ hai số", () => {
     const c = trung()
-    expect(buildCapsPlan(c, newCapDraft(2), 2).valid).toBe(false)
     const draft = setPaperRow(newCapDraft(2), paperDraftRows(c, newCapDraft(2))[1], { label: "Dược liên thông" })
     expect(buildCapsPlan(c, draft, 2).body.paper_only).toEqual([
       { major_label: "Dược", max_admissions: 1 },
@@ -146,7 +161,7 @@ describe("hai dòng theo tên trùng nhau (hai học vụ cùng tên cùng khôn
     const c = trung()
     const draft = removePaperRow(newCapDraft(2), paperDraftRows(c, newCapDraft(2))[1])
     expect(buildCapsPlan(c, draft, 2).body.paper_only).toEqual([{ major_label: "Dược", max_admissions: 1 }])
-    expect(capDraftConflicts(c, draft)).toEqual([expect.objectContaining({ target: "Dược", mine: null, saved: 2 })])
+    expect(capDraftConflicts(c, draft)).toEqual([expect.objectContaining({ id: "nganh:44", target: "Dược", mine: null, saved: 2 })])
   })
 })
 
@@ -183,14 +198,14 @@ describe("số vừa gõ khi ngành bị xoá khỏi danh mục", () => {
       paper_only: [{ major_label: TEN, max_admissions: 7 }],
     })
     expect(capDraftConflicts(daLuu(), goBay())).toEqual([
-      { id: `ten:${TEN}`, target: TEN, mine: `${TEN}: 7`, saved: 5 },
+      { id: "nganh:41", target: TEN, mine: `${TEN}: 7`, saved: 5 },
     ])
   })
 
   it("chưa từng lưu: dựng dòng theo tên đã giữ, gửi đi và vào bảng so", () => {
     expect(dong(chuaLuu(), goBay())).toEqual([[TEN, "7", true]])
     expect(buildCapsPlan(chuaLuu(), goBay(), 2).body.paper_only).toEqual([{ major_label: TEN, max_admissions: 7 }])
-    expect(capDraftConflicts(chuaLuu(), goBay())).toEqual([{ id: "bo:41", target: TEN, mine: `${TEN}: 7`, saved: null }])
+    expect(capDraftConflicts(chuaLuu(), goBay())).toEqual([{ id: "nganh:41", target: TEN, mine: `${TEN}: 7`, saved: null }])
   })
 
   it("trùng tên dòng đang có ⇒ thêm số thứ tự, không tự gây lỗi trùng", () => {
@@ -213,17 +228,127 @@ describe("số vừa gõ khi ngành bị xoá khỏi danh mục", () => {
   it.each([
     ["đã lưu", daLuu],
     ["chưa lưu", chuaLuu],
-  ])("%s: sửa số, đổi tên, xoá đều được và chữ không quay lại ô ngành", (_ten, lam) => {
+  ])("%s: sửa số, đổi tên, xoá đều được; dòng ở nguyên chỗ, nguyên khoá trong lúc gõ", (_ten, lam) => {
     const c = lam()
-    const sua = setPaperRow(goBay(), paperDraftRows(c, goBay())[0], { count: "8" })
+    const dau = paperDraftRows(c, goBay())[0]
+    const sua = setPaperRow(goBay(), dau, { count: "8" })
     const doi = setPaperRow(sua, paperDraftRows(c, sua)[0], { label: "Dược cũ" })
-    expect(dong(c, doi)).toEqual([["Dược cũ", "8", true]].map(([l, n]) => [l, n, true]))
+    expect(dong(c, doi)).toEqual([["Dược cũ", "8", true]])
+    expect([paperDraftRows(c, sua)[0].id, paperDraftRows(c, doi)[0].id]).toEqual([dau.id, dau.id])
     expect(buildCapsPlan(c, doi, 2).body.paper_only).toEqual([{ major_label: "Dược cũ", max_admissions: 8 }])
-    expect(doi.typed).toEqual({})
     const xoa = removePaperRow(doi, paperDraftRows(c, doi)[0])
     expect(dong(c, xoa)).toEqual([])
-    expect(xoa.typed).toEqual({})
-    // Ngành trở lại danh mục: ô của ngành đọc số đang lưu, không nhận chữ đã gõ.
-    expect(capDraftRows(caps(), xoa).map((r) => r.text)).toEqual(["3"])
+    expect(buildCapsPlan(c, xoa, 2).body.paper_only).toEqual([])
+  })
+
+  it("xoá hết số ở dòng để gõ số khác ⇒ dòng còn nguyên, báo thiếu số", () => {
+    const trong = setPaperRow(newCapDraft(2), paperDraftRows(daLuu(), newCapDraft(2))[0], { count: "" })
+    expect(dong(daLuu(), trong)).toEqual([[TEN, "", true]])
+    expect(Object.values(buildCapsPlan(daLuu(), trong, 2).paperErrors)).toEqual(["count_missing"])
+    const lai = setPaperRow(trong, paperDraftRows(daLuu(), trong)[0], { count: "9" })
+    expect(buildCapsPlan(daLuu(), lai, 2).body.paper_only).toEqual([{ major_label: TEN, max_admissions: 9 }])
+  })
+
+  it.each([
+    ["đã lưu", daLuu, (c: ReviewCaps) => caps({ rows: [], other_majors: [], paper_only: [paper(TEN, 1), ...c.paper_only] }), 5],
+    ["chưa lưu", chuaLuu, () => chuaLuu([paper(TEN, 1)]), null],
+  ])("%s: chỉ sửa số, lượt tải sau có dòng trùng tên ⇒ tên do phần mềm điền được đánh số, vẫn lưu được", (_ten, lam, sau, saved) => {
+    const c = lam()
+    const draft = setPaperRow(goBay(), paperDraftRows(c, goBay())[0], { count: "8" })
+    const moi = sau(c)
+    const plan = buildCapsPlan(moi, draft, 2)
+    expect(plan.paperErrors).toEqual({})
+    expect(plan.body.paper_only).toEqual([
+      { major_label: TEN, max_admissions: 1 },
+      { major_label: `${TEN} (2)`, max_admissions: 8 },
+    ])
+    expect(capDraftConflicts(moi, draft)).toEqual([
+      { id: "nganh:41", target: `${TEN} (2)`, mine: `${TEN} (2): 8`, saved },
+    ])
+  })
+
+  it("tên dài: đánh số vẫn trong 255 ký tự máy chủ nhận", () => {
+    const dai = "ạ".repeat(CAP_LABEL_MAX_LENGTH)
+    const c = chuaLuu([paper(dai, 1)])
+    const plan = buildCapsPlan(c, setCapText(newCapDraft(2), 41, "7", `${dai} dài hơn`), 2)
+    expect(plan.paperErrors).toEqual({})
+    expect(plan.body.paper_only[1].major_label).toBe(`${"ạ".repeat(CAP_LABEL_MAX_LENGTH - 4)} (2)`)
+  })
+})
+
+describe("ngành bị xoá khỏi danh mục rồi được khôi phục trong lúc đang soạn", () => {
+  const TEN = "Dược (Cao đẳng)"
+  /** Máy chủ đang lưu số 5 cho ngành 41: lúc ngành còn trong danh mục, và lúc ngành đã bị xoá. */
+  const conNganh = () => caps({ rows: [capRowGia({ max_admissions: 5 })], paper_only: [] })
+  const matNganh = () =>
+    caps({ rows: [], paper_only: [{ ...paper(TEN, 5), from_removed_major: true, offering_academic_info_id: 41 }] })
+  const dongDau = (draft: CapDraft) => paperDraftRows(matNganh(), draft)[0]
+  const o41 = (c: ReviewCaps, d: CapDraft) => capDraftRows(c, d).find((r) => r.major.offering_academic_info_id === 41)?.text
+  const nganh41 = expect.objectContaining({ offering_academic_info_id: 41 })
+
+  it("xoá dòng của ngành ⇒ ngành trở lại thì ô vẫn trống, không gửi lại số 5, và bảng so nêu ra", () => {
+    const draft = removePaperRow(newCapDraft(2), dongDau(newCapDraft(2)))
+    expect(capDraftConflicts(matNganh(), draft)).toEqual([{ id: "nganh:41", target: TEN, mine: null, saved: 5 }])
+    expect(o41(conNganh(), draft)).toBe("")
+    expect(buildCapsPlan(conNganh(), draft, 2).body).toEqual({ version: 2, caps: [], paper_only: [] })
+    expect(capDraftConflicts(conNganh(), draft)).toEqual([{ id: "nganh:41", target: nganh41, mine: "", saved: 5 }])
+  })
+
+  it("xoá trống ô của ngành ⇒ ngành bị xoá thì không hiện lại dòng mang số 5, và bảng so nêu ra", () => {
+    const draft = setCapText(newCapDraft(2), 41, "", TEN)
+    expect(paperDraftRows(matNganh(), draft)).toEqual([])
+    expect(buildCapsPlan(matNganh(), draft, 2).body.paper_only).toEqual([])
+    expect(capDraftConflicts(matNganh(), draft)).toEqual([{ id: "nganh:41", target: TEN, mine: null, saved: 5 }])
+  })
+
+  it("sửa số ở dòng ⇒ ngành trở lại thì số mới nằm ở ô của ngành", () => {
+    const draft = setPaperRow(newCapDraft(2), dongDau(newCapDraft(2)), { count: "8" })
+    expect(o41(conNganh(), draft)).toBe("8")
+    expect(paperDraftRows(conNganh(), draft)).toEqual([])
+    expect(buildCapsPlan(conNganh(), draft, 2).body.caps).toEqual([{ offering_academic_info_id: 41, max_admissions: 8 }])
+  })
+
+  it("đổi tên dòng ⇒ ngành trở lại thì số chỉ nằm ở dòng đã đổi tên, không tính hai lần", () => {
+    const draft = setPaperRow(newCapDraft(2), dongDau(newCapDraft(2)), { label: "Dược cũ" })
+    expect(buildCapsPlan(conNganh(), draft, 2).body).toEqual({
+      version: 2,
+      caps: [],
+      paper_only: [{ major_label: "Dược cũ", max_admissions: 5 }],
+    })
+    expect(paperDraftRows(conNganh(), draft)[0].fromRemovedMajor).toBe(false)
+    expect(capDraftConflicts(conNganh(), draft)).toEqual([{ id: "nganh:41", target: nganh41, mine: "Dược cũ: 5", saved: 5 }])
+    expect(capDraftConflicts(matNganh(), draft)).toEqual([{ id: "nganh:41", target: TEN, mine: "Dược cũ: 5", saved: 5 }])
+  })
+
+  it("đổi tên, gõ lại ở ô rồi ngành lại bị xoá ⇒ hai dòng, khoá không trùng nhau", () => {
+    const doi = setPaperRow(newCapDraft(2), dongDau(newCapDraft(2)), { label: "Dược cũ" })
+    const draft = setCapText(doi, 41, "6", TEN)
+    const rows = paperDraftRows(matNganh(), draft)
+    expect(rows.map((r) => [r.label, r.count])).toEqual([
+      ["Dược cũ", "5"],
+      [TEN, "6"],
+    ])
+    expect(new Set(rows.map((r) => r.id)).size).toBe(2)
+  })
+
+  it("gỡ ngành thêm tay ⇒ quên hẳn, số người khác vừa lưu cho ngành ấy giữ nguyên", () => {
+    const draft = removeMajor(setCapText(addMajor(newCapDraft(2), 57), 57, "4", TEN), 57)
+    const moi = caps({ rows: [capRowGia(), capRowGia({ offering_academic_info_id: 57, max_admissions: 9 })], other_majors: [] })
+    expect(buildCapsPlan(moi, draft, 3).body.caps).toEqual([
+      { offering_academic_info_id: 41, max_admissions: 3 },
+      { offering_academic_info_id: 57, max_admissions: 9 },
+    ])
+  })
+})
+
+describe("mã bản soạn", () => {
+  it("mỗi bản soạn một mã; lời gọi lại mang mã cũ không đụng bản soạn khác", () => {
+    const cu = newCapDraft(2)
+    const moi = newCapDraft(2)
+    expect(moi.draftId).not.toBe(cu.draftId)
+    const xoa = onlyDraft<CapDraft>(cu.draftId, () => null)
+    expect(xoa(cu)).toBeNull()
+    expect(xoa(moi)).toBe(moi)
+    expect(xoa(null)).toBeNull()
   })
 })

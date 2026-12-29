@@ -2,7 +2,6 @@
 
 import type { Dispatch, SetStateAction } from "react"
 import Link from "next/link"
-import { useIsMutating } from "@tanstack/react-query"
 import { Loader2 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -15,13 +14,15 @@ import { Label } from "@/components/ui/label"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Textarea } from "@/components/ui/textarea"
 import { formatDateTimeVN } from "@/lib/document-review/messages"
-import { reviewWriteKey, useRemoveReviewMember, useReviewMember } from "@/lib/hooks/use-review-sessions"
+import { useRemoveReviewMember, useReviewMember, useReviewWritesPending } from "@/lib/hooks/use-review-sessions"
+import { isMemberSlot, memberSlotId } from "@/lib/review-sessions/draft-id"
 import {
   REMOVE_AS_MISTAKE_HINT,
   REMOVE_AS_MISTAKE_LABEL,
   REMOVE_DONE,
   RELOAD_BUTTON,
   decisionWriteErrorMessage,
+  detachedWriteErrorMessage,
   isStaleWrite,
   memberWriteErrorMessage,
   reloadState,
@@ -57,6 +58,13 @@ export interface MemberDraft {
 
 type WriteSlot = SecretaryQuestion | "adjustment" | "remove"
 
+const slotErrorTestId = (slot: WriteSlot) =>
+  slot === "remove" ? "bo-loi" : slot === "adjustment" ? "loi-dieu-chinh" : `loi-${slot}`
+
+/** Mọi câu từ chối còn treo của khung, kèm mã phần tử của từng câu. */
+export const memberDraftErrors = (draft: MemberDraft | null): [testId: string, error: WriteError][] =>
+  (Object.entries(draft?.errors ?? {}) as [WriteSlot, WriteError][]).map(([slot, error]) => [slotErrorTestId(slot), error])
+
 const emptyDraft = (memberId: number): MemberDraft => ({ memberId, remove: null, answers: {}, adjustment: null, errors: {} })
 
 function withError(draft: MemberDraft, slot: WriteSlot, error: WriteError | null): MemberDraft {
@@ -87,6 +95,8 @@ interface Props {
   /** lúc E3 đang xem được đọc xong, và cách đọc lại nó */
   sessionReadAt: number
   onReloadSession: () => void
+  /** đọc lại riêng E3: `hasSelections` có thể vừa đổi mà `version` không đổi */
+  onRefreshSession: () => void
   busy: boolean
   draft: MemberDraft | null
   /** nhận cả hàm cập nhật: ghi xong một phần không được đè chữ đang gõ ở phần khác */
@@ -115,11 +125,12 @@ function Issues({ title, items, testId }: { title: string; items: ReviewMemberIs
 
 /**
  * S1 — khung chi tiết MỘT em của lần xét `list` (M2): mục cần xử lý, cảnh báo, dòng của lượt kiểm (`row`, `null` khi chưa kiểm), kết quả
- * cuối (`decision`, S2), bỏ em có lý do (M6 — chỉ khi máy chủ trả `can_remove`). Không gọi `review-reasons` (Ban thư ký không có quyền): câu lý do của từng
- * nguyện vọng lấy từ bảng câu sẵn có của giao diện.
+ * cuối (`decision`, S2), bỏ em có lý do (M6 — chỉ khi máy chủ trả `can_remove`). Không gọi `review-reasons` (Ban thư ký không có quyền):
+ * câu lý do của từng nguyện vọng lấy từ bảng câu sẵn có của giao diện.
  */
 export function MemberDetailSheet(props: Props) {
-  const { sessionId, memberId, version, hasSelections, sessionReadAt, onReloadSession, busy, draft, onDraftChange, onClose } = props
+  const { sessionId, memberId, version, hasSelections, sessionReadAt, onReloadSession, onRefreshSession, busy } = props
+  const { draft, onDraftChange, onClose } = props
   const q = useReviewMember(sessionId, memberId)
   const data = q.isError ? undefined : q.data
   const item = data?.item
@@ -128,13 +139,19 @@ export function MemberDetailSheet(props: Props) {
   const removing = own?.remove ?? null
   const reason = removing?.reason ?? ""
   const asMistake = removing?.asMistake ?? false
-  // Đang gửi hoặc đang tải lại ⇒ lần ghi sau phải chờ `version`, `last_selection_id` mới. Đang gửi thì khung cũng chưa đóng: đóng là mất câu
-  // từ chối của máy chủ và lý do đã gõ.
-  const sending = useIsMutating({ mutationKey: reviewWriteKey(sessionId) }) > 0
-  const locked = busy || q.isFetching || sending
+  // Đang gửi hoặc đang tải lại ⇒ lần ghi sau phải chờ `version`, `last_selection_id` mới. Lệnh của chính em này đang gửi thì khung cũng chưa
+  // đóng: đóng là mất câu từ chối của máy chủ và lý do đã gõ.
+  const pending = useReviewWritesPending(sessionId)
+  const locked = busy || q.isFetching || pending.length > 0
+  const sending = memberId !== null && pending.some((id) => isMemberSlot(id, memberId))
+  const removeSlot = memberId === null ? undefined : memberSlotId(memberId, "remove")
+  const sendingRemove = removeSlot !== undefined && pending.includes(removeSlot)
+  /** Chỉ đụng bản soạn của em `memberId`; màn cha xoá bản soạn khi mở em khác. */
   const change = (patch: (current: MemberDraft) => MemberDraft) => {
     if (memberId === null) return
-    onDraftChange((previous) => patch(previous?.memberId === memberId ? previous : emptyDraft(memberId)))
+    onDraftChange((previous) =>
+      previous !== null && previous.memberId !== memberId ? previous : patch(previous ?? emptyDraft(memberId)),
+    )
   }
   const length = codePointLength(reason.trim())
   const reasonOk = length >= 1 && length <= MEMBER_REMOVE_REASON_MAX_LENGTH
@@ -147,18 +164,23 @@ export function MemberDetailSheet(props: Props) {
   }
 
   const remove = useRemoveReviewMember(sessionId, {
-    onSuccess: () => {
+    onSuccess: (removedId) => {
       toast.success(REMOVE_DONE)
-      close()
+      if (removedId === memberId) close()
     },
-    onError: (e) => change((current) => withError(current, "remove", writeError(e))),
+    onError: (e, removedId) => {
+      const failed = writeError(e)
+      onDraftChange((d) => (d !== null && d.memberId === removedId ? withError(d, "remove", failed) : d))
+    },
   })
 
   const submit = () => {
-    if (memberId === null || removing === null || !reasonOk) return
+    if (memberId === null || removeSlot === undefined || removing === null || !reasonOk) return
     change((current) => withError(current, "remove", null))
     remove.mutate({
+      draftId: removeSlot,
       memberId,
+      noticeShown: hasSelections,
       body: { reason: reason.trim(), version: removing.baseVersion, ...(asMistake ? { as_mistake: true } : {}) },
     })
   }
@@ -174,7 +196,14 @@ export function MemberDetailSheet(props: Props) {
   ])
   const orphaned = (Object.entries(errors) as [WriteSlot, WriteError][]).filter(([slot]) => slot !== "remove" && !drawn.has(slot))
   const removeError = errors.remove ?? null
-  const sessionRead: ReadState = { isFetching: busy, isError: false, dataUpdatedAt: sessionReadAt }
+  // Bỏ em thì phải xem lại cả lần xét lẫn em này ⇒ hai lượt đọc đều xong mới nói "đã tải bản mới".
+  const removeState =
+    removeError === null
+      ? null
+      : reloadState(
+          { isFetching: busy || q.isFetching, isError: q.isError, dataUpdatedAt: Math.min(sessionReadAt, q.dataUpdatedAt) },
+          removeError.at,
+        )
 
   return (
     <Sheet open={memberId !== null} onOpenChange={(open) => (open || sending ? undefined : close())}>
@@ -267,7 +296,7 @@ export function MemberDetailSheet(props: Props) {
                       id="bo-ly-do"
                       data-testid="bo-ly-do"
                       value={reason}
-                      disabled={remove.isPending}
+                      disabled={sendingRemove}
                       onChange={(e) =>
                         change((current) => ({ ...current, remove: { ...removing, reason: e.target.value } }))
                       }
@@ -280,7 +309,7 @@ export function MemberDetailSheet(props: Props) {
                         id="bo-dua-nham"
                         data-testid="bo-dua-nham"
                         checked={asMistake}
-                        disabled={remove.isPending}
+                        disabled={sendingRemove}
                         aria-describedby="bo-dua-nham-giai-thich"
                         onCheckedChange={(checked) =>
                           change((current) => ({ ...current, remove: { ...removing, asMistake: checked === true } }))
@@ -303,7 +332,7 @@ export function MemberDetailSheet(props: Props) {
                         type="button"
                         variant="outline"
                         onClick={() => change((current) => withError({ ...current, remove: null }, "remove", null))}
-                        disabled={remove.isPending}
+                        disabled={sendingRemove}
                       >
                         Không bỏ
                       </Button>
@@ -314,7 +343,7 @@ export function MemberDetailSheet(props: Props) {
                         disabled={!reasonOk || locked || removeChanged}
                         data-testid="bo-xac-nhan"
                       >
-                        {remove.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+                        {sendingRemove ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
                         Xác nhận bỏ
                       </Button>
                     </div>
@@ -323,9 +352,11 @@ export function MemberDetailSheet(props: Props) {
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={() =>
+                    disabled={locked}
+                    onClick={() => {
                       change((current) => ({ ...current, remove: { reason: "", asMistake: false, baseVersion: version } }))
-                    }
+                      onRefreshSession()
+                    }}
                     data-testid="bo-mo"
                   >
                     Bỏ khỏi danh sách
@@ -339,15 +370,24 @@ export function MemberDetailSheet(props: Props) {
             return (
               <WriteErrorNotice
                 key={slot}
-                testId={slot === "adjustment" ? "loi-dieu-chinh" : `loi-${slot}`}
-                message={decisionWriteErrorMessage(error.view, state)}
+                testId={slotErrorTestId(slot)}
+                message={
+                  state === "loaded" ? detachedWriteErrorMessage(error.view, "closed") : decisionWriteErrorMessage(error.view, state)
+                }
                 onReload={isStaleWrite(error.view) && state === "failed" ? reloadMember : null}
               />
             )
           })}
-          {removeError !== null ? (
-            <ReviewErrorAlert testId="bo-loi" message={memberWriteErrorMessage(removeError.view, reloadState(sessionRead, removeError.at))}>
-              {isStaleWrite(removeError.view) && reloadState(sessionRead, removeError.at) === "failed" ? (
+          {removeError !== null && removeState !== null ? (
+            <ReviewErrorAlert
+              testId="bo-loi"
+              message={
+                removeState === "loaded" && !(item?.can_remove && removing !== null)
+                  ? detachedWriteErrorMessage(removeError.view, "closed")
+                  : memberWriteErrorMessage(removeError.view, removeState)
+              }
+            >
+              {isStaleWrite(removeError.view) && removeState === "failed" ? (
                 <Button type="button" variant="outline" size="sm" onClick={onReloadSession} data-testid="bo-loi-tai-lai">
                   {RELOAD_BUTTON}
                 </Button>

@@ -7,8 +7,9 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { useReviewCaps } from "@/lib/hooks/use-review-outcome"
+import { useReviewWritesPending } from "@/lib/hooks/use-review-sessions"
 import { newCapDraft, type CapDraft } from "@/lib/review-sessions/cap-draft"
-import { memberWriteErrorMessage, type ReadState } from "@/lib/review-sessions/member-messages"
+import { detachedWriteErrorMessage, type ReadState } from "@/lib/review-sessions/member-messages"
 import { describeReviewSessionError } from "@/lib/review-sessions/messages"
 import {
   CAPS_DISCARD,
@@ -118,6 +119,7 @@ export function ReviewSessionCapsSection(props: Props) {
   const q = useReviewCaps(sessionId)
   const read: ReadState = { isFetching: q.isFetching, isError: q.isError, dataUpdatedAt: q.dataUpdatedAt }
   const reload = () => void q.refetch()
+  const pending = useReviewWritesPending(sessionId)
 
   if (q.isError) {
     return (
@@ -125,10 +127,10 @@ export function ReviewSessionCapsSection(props: Props) {
         <ReviewErrorAlert testId="so-em-tai-loi" message={describeReviewSessionError(q.error, "read").message} />
         {/* Thẻ tải lỗi thì ô soạn bị tháo, câu từ chối của lần ghi vẫn phải còn. */}
         {draft?.writeError ? (
-          <ReviewErrorAlert testId="so-em-loi" message={memberWriteErrorMessage(draft.writeError.view, "failed")} />
+          <ReviewErrorAlert testId="so-em-loi" message={detachedWriteErrorMessage(draft.writeError.view, "page_failed")} />
         ) : null}
         {markDraft?.error ? (
-          <ReviewErrorAlert testId="dau-loi" message={memberWriteErrorMessage(markDraft.error.view, "failed")} />
+          <ReviewErrorAlert testId="dau-loi" message={detachedWriteErrorMessage(markDraft.error.view, "page_failed")} />
         ) : null}
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={() => void q.refetch()} disabled={q.isFetching} data-testid="so-em-tai-lai">
@@ -136,7 +138,12 @@ export function ReviewSessionCapsSection(props: Props) {
             Tải lại
           </Button>
           {draft !== null ? (
-            <Button variant="ghost" onClick={() => onDraftChange(null)} data-testid="so-em-bo">
+            <Button
+              variant="ghost"
+              disabled={pending.includes(draft.draftId)}
+              onClick={() => onDraftChange(null)}
+              data-testid="so-em-bo"
+            >
               {CAPS_DISCARD}
             </Button>
           ) : null}
@@ -164,7 +171,7 @@ export function ReviewSessionCapsSection(props: Props) {
           <Button
             variant="outline"
             size="sm"
-            disabled={busy || q.isFetching}
+            disabled={busy || q.isFetching || pending.length > 0}
             onClick={() => onDraftChange(newCapDraft(caps.session_version))}
             data-testid="so-em-sua"
           >

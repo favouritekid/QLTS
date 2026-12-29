@@ -1,5 +1,6 @@
 "use client"
 
+import type { Dispatch, SetStateAction } from "react"
 import { Loader2 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -15,99 +16,97 @@ import {
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
-import { useCancelReviewSession } from "@/lib/hooks/use-review-sessions"
+import { useCancelReviewSession, useReviewWritesPending } from "@/lib/hooks/use-review-sessions"
+import { onlyDraft } from "@/lib/review-sessions/draft-id"
+import { writeError, type WriteError } from "@/lib/review-sessions/member-messages"
 import {
   CANCEL_CONFIRM_TEXT,
   CANCEL_DONE,
   CANCEL_REASON_HINT,
   CANCEL_REASON_INVALID,
   CANCEL_STALE,
-  describeReviewSessionError,
 } from "@/lib/review-sessions/messages"
 import { CANCEL_REASON_MAX_LENGTH, codePointLength } from "@/lib/zod/review-sessions"
 
 import { ReviewErrorAlert } from "./ReviewErrorAlert"
 
-interface Props {
+/**
+ * Bản soạn của hộp huỷ — do màn cha GIỮ (ngoài nhánh dữ liệu / lỗi của E3), hộp chỉ hiện và sửa. Rà F01-4: E5 409 ⇒ E3 tải lại lỗi ⇒
+ * nhánh lỗi tháo hộp; nếu bản soạn nằm trong hộp thì lý do đã gõ mất, kể cả khi tải lại sau đó thành công. Đóng hộp vẫn giữ lý do.
+ */
+export interface CancelDraft {
+  draftId: number
   open: boolean
-  onOpenChange: (open: boolean) => void
-  sessionId: number
-  /** `version` lúc MỞ hộp — gửi kèm (phiên bản lạc quan, HĐ4 §1.5): E3 tải lại ngầm trong lúc gõ không được đổi nó */
-  version: number
-  /** máy chủ vừa báo lần xét đã đổi ⇒ màn cha thôi giữ mốc cũ, lần bấm sau gửi `version` mới */
-  onStale: () => void
-  seqNo: number
-  academicYear: number
-  /** E3 đang tải lại ⇒ khoá nút (thao tác kế phải dùng `version` mới) */
-  busy: boolean
-  /**
-   * Bản soạn lý do — do màn cha GIỮ (ngoài nhánh dữ liệu / lỗi của E3), hộp chỉ hiện và sửa. Rà F01-4: E5 409 ⇒ E3 tải lại lỗi ⇒
-   * nhánh lỗi tháo hộp; nếu bản soạn nằm trong hộp thì lý do đã gõ mất, kể cả khi tải lại sau đó thành công.
-   */
   reason: string
-  onReasonChange: (reason: string) => void
+  /** `version` lúc MỞ hộp — gửi kèm (phiên bản lạc quan, HĐ4 §1.5) */
+  baseVersion: number
+  error: WriteError | null
 }
 
-/**
- * Câu lỗi của E5 (thiết kế §3.8): 409 STALE ⇒ câu riêng (giữ lý do, E3 đã được tải lại); 422 ⇒ câu lý do; còn lại theo bảng
- * chung §5 (mất kết nối ⇒ "chưa rõ đã ghi"; đóng băng; 500 `REVIEW_ISOLATION_UNSUPPORTED` ⇒ câu máy chủ). Rẽ nhánh theo MÃ.
- */
-function cancelErrorText(error: unknown): string {
-  const v = describeReviewSessionError(error, "write")
-  if (v.errorCode === "REVIEW_SESSION_STALE") return CANCEL_STALE
-  if (v.kind === "invalid") return CANCEL_REASON_INVALID
-  return v.message
+interface Props {
+  sessionId: number
+  /** `version` của E3 đang xem */
+  version: number
+  seqNo: number
+  academicYear: number
+  /** E3 đang tải lại ⇒ khoá nút */
+  busy: boolean
+  draft: CancelDraft | null
+  onDraftChange: Dispatch<SetStateAction<CancelDraft | null>>
+}
+
+/** Câu lỗi của E5 (thiết kế §3.8): 422 ⇒ câu lý do; còn lại theo bảng chung §5. Rẽ nhánh theo MÃ. */
+function cancelError(error: unknown): WriteError {
+  const failed = writeError(error)
+  return failed.view.kind === "invalid" ? { ...failed, view: { ...failed.view, message: CANCEL_REASON_INVALID } } : failed
 }
 
 /**
  * M7 — huỷ lần xét (E5). Chỉ mở được khi máy chủ trả `cancel` trong `available_actions` (màn cha quyết). Lý do bắt buộc: đếm sau
  * khi cắt khoảng trắng, 1–1000 KÝ TỰ (kiểm DẠNG để khoá nút; máy chủ là chốt). Làm mới E2 / E3 / E7 / E8 do hook lo, khi thao tác
  * kết thúc bất kể kết quả.
- *  - 409 `REVIEW_SESSION_STALE` ⇒ GIỮ lý do đã gõ, hộp vẫn mở; bấm lại sẽ gửi `version` mới.
+ *  - Lần xét đổi từ lúc mở hộp (409 `REVIEW_SESSION_STALE`, hoặc E3 vừa tải ngầm bản khác) ⇒ khoá nút: huỷ là trạng thái cuối mà hộp che
+ *    cả trang, nên phải đóng, xem lại rồi mới mở hộp theo bản mới. Lý do đã gõ còn nguyên.
  *  - 409 `REVIEW_SESSION_NOT_DRAFT` ⇒ đóng hộp, báo câu máy chủ (lần xét có thể đã huỷ ở nơi khác).
  *  - Mất kết nối ⇒ "chưa rõ đã ghi"; E3 tải lại cho biết — đã huỷ thì máy chủ thôi trả `cancel` và hộp tự đóng.
- * Lý do đã gõ sống qua mọi nhánh trên (kể cả khi E3 tải lại lỗi làm màn tạm tháo hộp) vì bản soạn ở màn cha; chỉ xoá khi huỷ THÀNH CÔNG.
  */
-export function CancelReviewSessionDialog(props: Props) {
-  const { open, onOpenChange, sessionId, version, onStale, seqNo, academicYear, busy, reason, onReasonChange } = props
-  const cancel = useCancelReviewSession(sessionId)
+export function CancelReviewSessionDialog({ sessionId, version, seqNo, academicYear, busy, draft, onDraftChange }: Props) {
+  const cancel = useCancelReviewSession(sessionId, {
+    onSuccess: (draftId) => {
+      onDraftChange(onlyDraft<CancelDraft>(draftId, () => null))
+      toast.success(CANCEL_DONE)
+    },
+    onError: (e, draftId) => {
+      const failed = cancelError(e)
+      if (failed.view.errorCode === "REVIEW_SESSION_NOT_DRAFT") {
+        onDraftChange(onlyDraft<CancelDraft>(draftId, (d) => ({ ...d, open: false, error: null })))
+        toast.error(failed.view.message)
+        return
+      }
+      onDraftChange(onlyDraft<CancelDraft>(draftId, (d) => ({ ...d, error: failed })))
+    },
+  })
+  const pending = useReviewWritesPending(sessionId)
+  const sending = draft !== null && pending.includes(draft.draftId)
+  const reason = draft?.reason ?? ""
   const length = codePointLength(reason.trim())
   const reasonOk = length >= 1 && length <= CANCEL_REASON_MAX_LENGTH
-  const canSubmit = reasonOk && !cancel.isPending && !busy
-
-  const close = () => {
-    cancel.reset()
-    onOpenChange(false)
-  }
+  const error = draft?.error ?? null
+  const refusedAsStale = error?.view.errorCode === "REVIEW_SESSION_STALE"
+  const changed = draft !== null && draft.baseVersion !== version
+  const canSubmit = reasonOk && pending.length === 0 && !busy && !changed
 
   const submit = () => {
-    cancel.mutate(
-      { version, reason: reason.trim() },
-      {
-        onSuccess: () => {
-          onReasonChange("")
-          close()
-          toast.success(CANCEL_DONE)
-        },
-        onError: (error) => {
-          const v = describeReviewSessionError(error, "write")
-          if (v.errorCode === "REVIEW_SESSION_STALE") onStale()
-          if (v.errorCode === "REVIEW_SESSION_NOT_DRAFT") {
-            close()
-            toast.error(v.message)
-          }
-        },
-      },
-    )
+    if (draft === null || !canSubmit) return
+    onDraftChange({ ...draft, error: null })
+    cancel.mutate({ draftId: draft.draftId, body: { version: draft.baseVersion, reason: reason.trim() } })
   }
 
   return (
     <AlertDialog
-      open={open}
-      onOpenChange={(o) => {
-        if (cancel.isPending) return
-        if (o) onOpenChange(true)
-        else close()
+      open={draft?.open ?? false}
+      onOpenChange={(open) => {
+        if (!open && !sending) onDraftChange((d) => (d === null ? d : { ...d, open: false, error: null }))
       }}
     >
       <AlertDialogContent data-testid="hop-huy-lan-xet">
@@ -124,20 +123,26 @@ export function CancelReviewSessionDialog(props: Props) {
             id="huy-ly-do"
             data-testid="huy-ly-do"
             value={reason}
-            disabled={cancel.isPending}
-            onChange={(e) => onReasonChange(e.target.value)}
+            disabled={sending}
+            onChange={(e) => {
+              const text = e.target.value
+              onDraftChange((d) => (d === null ? d : { ...d, reason: text }))
+            }}
           />
           <p className="text-xs text-muted-foreground" data-testid="huy-ly-do-dem">
             {CANCEL_REASON_HINT} ({length}/{CANCEL_REASON_MAX_LENGTH})
           </p>
         </div>
 
-        {cancel.error ? <ReviewErrorAlert testId="huy-loi" message={cancelErrorText(cancel.error)} /> : null}
+        {error !== null ? (
+          <ReviewErrorAlert testId="huy-loi" message={refusedAsStale ? CANCEL_STALE : error.view.message} />
+        ) : null}
+        {changed && !refusedAsStale ? <ReviewErrorAlert testId="huy-doi" message={CANCEL_STALE} /> : null}
 
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={cancel.isPending}>Đóng</AlertDialogCancel>
+          <AlertDialogCancel disabled={sending}>Đóng</AlertDialogCancel>
           <Button variant="destructive" disabled={!canSubmit} onClick={submit} data-testid="huy-xac-nhan">
-            {cancel.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+            {sending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
             Huỷ lần xét
           </Button>
         </AlertDialogFooter>

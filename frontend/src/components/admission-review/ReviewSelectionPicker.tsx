@@ -18,6 +18,7 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Textarea } from "@/components/ui/textarea"
 import { formatDateTimeVN } from "@/lib/document-review/messages"
 import { useClearReviewSelection, usePutReviewSelection } from "@/lib/hooks/use-review-selections"
+import { useReviewWritesPending } from "@/lib/hooks/use-review-sessions"
 import { sameAnchor, type DraftAnchor } from "@/lib/review-selections/draft-anchor"
 import {
   ANSWER_REQUIRED_LABEL,
@@ -27,6 +28,7 @@ import {
   SELECTION_KIND_LABEL,
   staleBadges,
 } from "@/lib/review-selections/messages"
+import type { DraftId } from "@/lib/review-sessions/draft-id"
 import {
   decisionWriteErrorMessage,
   isStaleWrite,
@@ -49,6 +51,8 @@ export interface AnswerDraft {
 
 export interface ReviewSelectionPickerProps {
   sessionId: number
+  /** chỗ soạn của câu hỏi này: còn lệnh mang mã ấy đang gửi thì khoá, kể cả khi khung vừa dựng lại */
+  draftId: DraftId
   profileId: number
   question: MemberQuestion
   /** Gửi lại nguyên ở mọi thao tác ghi: lượt kiểm, mã băm của dòng, dòng lựa chọn CUỐI của em. */
@@ -102,6 +106,7 @@ export function CurrentSelection({
 
 export function ReviewSelectionPicker({
   sessionId,
+  draftId,
   profileId,
   question,
   basedOn,
@@ -130,7 +135,7 @@ export function ReviewSelectionPicker({
   /** mốc chụp lúc bấm "Bỏ lựa chọn" */
   const [confirm, setConfirm] = useState<DraftAnchor | null>(null)
   const answer = question.answer
-  const pending = put.isPending || clear.isPending
+  const pending = useReviewWritesPending(sessionId).includes(draftId)
   const locked = busy || pending
   // Lựa chọn trong bản soạn nay không còn hoặc đang tắt ⇒ coi như chưa chọn.
   const chosen = question.options.find((o) => o.enabled && o.kind === draft?.kind) ?? null
@@ -150,6 +155,7 @@ export function ReviewSelectionPicker({
     const sent = draft.anchor
     onErrorChange(null)
     put.mutate({
+      draftId,
       profileId,
       sent,
       body: {
@@ -166,7 +172,8 @@ export function ReviewSelectionPicker({
     if (confirm === null || confirm.lastSelectionId === null) return
     setConfirm(null)
     onErrorChange(null)
-    clear.mutate({ profileId, sent: confirm, body: { question: question.question, supersedes_id: confirm.lastSelectionId } })
+    const body = { question: question.question, supersedes_id: confirm.lastSelectionId }
+    clear.mutate({ draftId, profileId, sent: confirm, body })
   }
 
   return (

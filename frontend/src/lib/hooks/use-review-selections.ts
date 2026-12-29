@@ -12,6 +12,7 @@ import {
 } from "@/lib/api/review-selections"
 import { refreshAfterResultChange, reviewWriteKey } from "@/lib/hooks/use-review-sessions"
 import type { DraftAnchor } from "@/lib/review-selections/draft-anchor"
+import type { DraftId } from "@/lib/review-sessions/draft-id"
 import type {
   AdjustmentClearBody,
   AdjustmentPutBody,
@@ -22,6 +23,8 @@ import type {
 
 /** `sent`: mốc mà lần ghi này dựa vào (không đi vào thân gửi). */
 export interface SelectionWrite<B> {
+  /** chỗ soạn ở khung của em (`memberSlotId`) */
+  draftId: DraftId
   profileId: number
   body: B
   sent: DraftAnchor

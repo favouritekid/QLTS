@@ -172,6 +172,7 @@ const TEST_MSW_LAN_XET = [
   `${TRANG}/_components/ReviewSessionDetailClient.test.tsx`,
   `${TRANG}/_components/ReviewSessionOutcomeSection.test.tsx`,
   `${TRANG}/_components/ReviewSessionsListClient.test.tsx`,
+  `${TRANG}/_components/ReviewWritesPending.test.tsx`,
   "hooks/academic-info-review-floor-409.test.tsx",
   "lib/hooks/use-review-sessions.test.tsx",
 ]

@@ -70,13 +70,33 @@ export const SEARCH_FROZEN =
 export const EXPORT_IGNORES_SEARCH = "Tệp Excel không theo ô tìm, chỉ theo hai ô lọc “Kết quả” và “Ai xử lý”."
 
 // ───────────────────────────── câu lỗi của lần ghi ─────────────────────────────
+/** Đứng trước câu nêu lý do, khi người bấm dễ tưởng là đã ghi. [ĐX] */
+export const NOT_WRITTEN = "Thao tác vừa rồi chưa được ghi."
+/** Lựa chọn đầu tiên vừa có, người bấm chưa thấy câu `RESELECT_ALL_NOTE`. [ĐX] */
+export const RESELECT_UNSEEN = `${NOT_WRITTEN} Lần xét vừa có lựa chọn của Ban thư ký. Xem câu nhắc ở trên, rồi bấm lần nữa nếu vẫn muốn làm.`
+/** Lượt đọc lại ngay trước khi ghi bị hỏng. [ĐX] */
+export const RECHECK_FAILED = `${NOT_WRITTEN} Chưa đọc lại được lần xét, bấm lần nữa để thử lại.`
+
+/** Màn tự dừng TRƯỚC khi gửi lệnh ghi; `message` là câu hiện cho người dùng. */
+export class NotSentError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "NotSentError"
+  }
+}
+
 /** Lỗi của một lần ghi, sống cùng bản soạn ở màn cha. `at`: lúc nhận lỗi — bản đọc xong trước lúc ấy chưa phải bản mới. */
 export interface WriteError {
   view: ReviewErrorView
   at: number
 }
 export function writeError(error: unknown): WriteError {
-  return { view: describeReviewSessionError(error, "write"), at: Date.now() }
+  // Chưa gửi thì không được nói "chưa rõ đã ghi hay chưa".
+  const view: ReviewErrorView =
+    error instanceof NotSentError
+      ? { kind: "known", message: error.message, validation: [] }
+      : describeReviewSessionError(error, "write")
+  return { view, at: Date.now() }
 }
 
 /** Trạng thái lượt đọc mà màn đang hiện. */
@@ -110,15 +130,25 @@ export const MEMBER_STALE = `${MEMBER_STALE_FACT} ${PRESS_AGAIN}`
 export const OLD_DECISION_STALE = `${OLD_DECISION_FACT} ${SAVE_AGAIN}`
 export const PREVIEW_STALE = "Lần xét vừa được sửa ở nơi khác — bấm \"Xem trước\" lại rồi xác nhận."
 
-const STALE_WRITE_CODES: readonly string[] = [
-  "SELECTION_CHANGED",
-  "SELECTION_STALE",
-  "REVIEW_SESSION_STALE",
-  "REVIEW_OLD_DECISION_CHANGED",
-]
+const STALE_FACTS: ReadonlyMap<string | undefined, string> = new Map([
+  ["SELECTION_CHANGED", SELECTION_CHANGED_FACT],
+  ["SELECTION_STALE", SELECTION_STALE_FACT],
+  ["REVIEW_SESSION_STALE", MEMBER_STALE_FACT],
+  ["REVIEW_OLD_DECISION_CHANGED", OLD_DECISION_FACT],
+])
 /** Lỗi do bản đang xem đã cũ ⇒ có chuyện tải bản mới để nói. */
 export function isStaleWrite(error: ReviewErrorView): boolean {
-  return error.errorCode !== undefined && STALE_WRITE_CODES.includes(error.errorCode)
+  return STALE_FACTS.has(error.errorCode)
+}
+
+/**
+ * Chỗ soạn không còn được vẽ ⇒ câu từ chối hiện ở ngoài, không bảo bấm nút đã mất. `page_failed`: trang hoặc thẻ tải lỗi; `closed`: máy chủ
+ * thôi cho sửa.
+ */
+export function detachedWriteErrorMessage(error: ReviewErrorView, why: "page_failed" | "closed"): string {
+  const fact = STALE_FACTS.get(error.errorCode)
+  if (fact === undefined) return error.message
+  return why === "page_failed" ? `${fact} ${RELOAD_FAILED}` : `${NOT_WRITTEN} ${fact}`
 }
 
 function withReload(fact: string, state: ReloadState, loaded: string): string {

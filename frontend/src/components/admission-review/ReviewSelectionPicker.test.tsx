@@ -41,6 +41,7 @@ function Khung({ over, busy = false, initial = null }: { over?: Record<string, u
   return (
     <ReviewSelectionPicker
       sessionId={7}
+      draftId="102:seat"
       profileId={4102}
       question={memberQuestionSchema.parse(questionGia(over))}
       basedOn={MOC}

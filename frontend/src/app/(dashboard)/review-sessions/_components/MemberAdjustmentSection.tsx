@@ -16,6 +16,7 @@ import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Textarea } from "@/components/ui/textarea"
 import { useClearReviewAdjustment, usePutReviewAdjustment } from "@/lib/hooks/use-review-selections"
+import { useReviewWritesPending } from "@/lib/hooks/use-review-sessions"
 import { sameAnchor, type DraftAnchor } from "@/lib/review-selections/draft-anchor"
 import {
   ADJUSTMENT_ANSWERS_NEEDED,
@@ -23,6 +24,7 @@ import {
   QUESTION_LABEL,
   SELECTION_KIND_LABEL,
 } from "@/lib/review-selections/messages"
+import type { DraftId } from "@/lib/review-sessions/draft-id"
 import {
   decisionWriteErrorMessage,
   isStaleWrite,
@@ -47,6 +49,8 @@ export interface AdjustmentDraft {
 
 interface Props {
   sessionId: number
+  /** chỗ soạn của khối này: còn lệnh mang mã ấy đang gửi thì khoá, kể cả khi khung vừa dựng lại */
+  draftId: DraftId
   profileId: number
   adjustment: MemberAdjustment
   /** số thứ tự nguyện vọng theo `choice_id`, đọc từ dòng của lượt kiểm */
@@ -79,6 +83,7 @@ function withChoiceOrder(text: string, order: number | undefined): string {
 
 export function MemberAdjustmentSection({
   sessionId,
+  draftId,
   profileId,
   adjustment,
   choiceOrder,
@@ -108,7 +113,7 @@ export function MemberAdjustmentSection({
   /** mốc chụp lúc bấm "Bỏ điều chỉnh" */
   const [confirm, setConfirm] = useState<DraftAnchor | null>(null)
   const current = adjustment.current
-  const pending = put.isPending || clear.isPending
+  const pending = useReviewWritesPending(sessionId).includes(draftId)
   const locked = busy || pending
   // Máy chủ thôi cho bấm ⇒ đóng phần xác nhận, lý do đã gõ vẫn nằm ở bản soạn.
   const open =
@@ -149,14 +154,14 @@ export function MemberAdjustmentSection({
       body = { kind: "admin_remove", choice_id: null, ...common }
     }
     onErrorChange(null)
-    put.mutate({ profileId, sent, body })
+    put.mutate({ draftId, profileId, sent, body })
   }
 
   const removeCurrent = () => {
     if (confirm === null || confirm.lastSelectionId === null) return
     setConfirm(null)
     onErrorChange(null)
-    clear.mutate({ profileId, sent: confirm, body: { supersedes_id: confirm.lastSelectionId } })
+    clear.mutate({ draftId, profileId, sent: confirm, body: { supersedes_id: confirm.lastSelectionId } })
   }
 
   const currentOrder = current?.kind === "admin_add" ? choiceOrder(current.choice_id) : undefined

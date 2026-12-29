@@ -6,6 +6,7 @@
  */
 import { ReviewSelectionPicker, type AnswerDraft } from "@/components/admission-review/ReviewSelectionPicker"
 import type { DraftAnchor } from "@/lib/review-selections/draft-anchor"
+import { memberSlotId } from "@/lib/review-sessions/draft-id"
 import {
   RUN_RULE_OUTDATED_FACT,
   RUN_RULE_OUTDATED_MESSAGE,
@@ -83,6 +84,7 @@ export function MemberDecisionSection({
         <ReviewSelectionPicker
           key={q.question}
           sessionId={sessionId}
+          draftId={memberSlotId(item.member_id, q.question)}
           profileId={item.profile_id}
           question={q}
           basedOn={basedOn}
@@ -101,6 +103,7 @@ export function MemberDecisionSection({
       {decision.can_adjust || decision.adjustment.current !== null ? (
         <MemberAdjustmentSection
           sessionId={sessionId}
+          draftId={memberSlotId(item.member_id, "adjustment")}
           profileId={item.profile_id}
           adjustment={decision.adjustment}
           choiceOrder={choiceOrder}

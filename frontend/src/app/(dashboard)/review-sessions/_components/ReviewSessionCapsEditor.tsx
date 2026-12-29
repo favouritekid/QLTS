@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { usePutReviewCaps } from "@/lib/hooks/use-review-outcome"
+import { useReviewWritesPending } from "@/lib/hooks/use-review-sessions"
 import {
   addMajor,
   addPaperRow,
@@ -24,6 +25,7 @@ import {
   setPaperRow,
   type CapDraft,
 } from "@/lib/review-sessions/cap-draft"
+import { onlyDraft } from "@/lib/review-sessions/draft-id"
 import {
   RELOAD_BUTTON,
   isStaleWrite,
@@ -78,21 +80,26 @@ interface Props {
 export function ReviewSessionCapsEditor({ sessionId, caps, busy, draft, onDraftChange, read, onReload }: Props) {
   const change = (next: (d: CapDraft) => CapDraft) => onDraftChange((d) => (d === null ? d : next(d)))
   const put = usePutReviewCaps(sessionId, {
-    onSuccess: () => {
-      onDraftChange(null)
+    onSuccess: (draftId) => {
+      onDraftChange(onlyDraft<CapDraft>(draftId, () => null))
       toast.success(CAPS_SAVED)
     },
-    onError: (e) => {
+    onError: (e, draftId) => {
       const failed = writeError(e)
       if (failed.view.errorCode === "REVIEW_SESSION_NOT_DRAFT") {
-        onDraftChange(null)
+        onDraftChange(onlyDraft<CapDraft>(draftId, () => null))
         toast.error(failed.view.message)
         return
       }
       const stale = failed.view.errorCode === "REVIEW_SESSION_STALE"
-      change((d) => ({ ...d, writeError: failed, staleConflict: d.staleConflict || stale }))
+      onDraftChange(
+        onlyDraft<CapDraft>(draftId, (d) => ({ ...d, writeError: failed, staleConflict: d.staleConflict || stale })),
+      )
     },
   })
+  const pending = useReviewWritesPending(sessionId)
+  const sending = pending.includes(draft.draftId)
+  const locked = busy || pending.length > 0
   const canEdit = caps.available_actions.includes("edit_caps")
   // Vừa bị từ chối vì bản cũ ⇒ chỉ nút "đè lên" mới gửi số phiên bản mới.
   const version = draft.staleConflict ? caps.session_version : draft.baseVersion
@@ -102,14 +109,14 @@ export function ReviewSessionCapsEditor({ sessionId, caps, busy, draft, onDraftC
   const addable = addableMajors(caps, draft)
   const conflicts = draft.staleConflict ? capDraftConflicts(caps, draft) : []
   const showPaper = caps.has_old_decision || caps.paper_only.length > 0 || paperRows.length > 0
-  const canSave = canEdit && !busy && !put.isPending && plan.valid
-  const off = !canEdit || put.isPending
+  const canSave = canEdit && !locked && plan.valid
+  const off = !canEdit || sending
 
   const discard = () => onDraftChange(null)
   const save = () => {
     if (!canSave) return
     change((d) => ({ ...d, writeError: null }))
-    put.mutate(plan.body)
+    put.mutate({ draftId: draft.draftId, body: plan.body })
   }
   const failed = draft.writeError
 
@@ -283,7 +290,9 @@ export function ReviewSessionCapsEditor({ sessionId, caps, busy, draft, onDraftC
                   {conflicts.map((x) => (
                     <TableRow key={x.id} data-testid={`so-em-so-sanh-${x.id}`}>
                       <TableCell>{typeof x.target === "string" ? x.target : majorWithDegree(x.target)}</TableCell>
-                      <TableCell>{x.mine === null ? CAPS_LINE_DELETED : x.mine}</TableCell>
+                      <TableCell>
+                        {x.mine === null ? CAPS_LINE_DELETED : x.mine.trim() === "" ? NOT_ENTERED : x.mine}
+                      </TableCell>
                       <TableCell>{x.saved === null ? NOT_ENTERED : x.saved}</TableCell>
                     </TableRow>
                   ))}
@@ -296,7 +305,7 @@ export function ReviewSessionCapsEditor({ sessionId, caps, busy, draft, onDraftC
           <div className="flex flex-wrap gap-2">
             <Button
               variant="outline"
-              disabled={busy || put.isPending}
+              disabled={locked}
               onClick={() => onDraftChange(newCapDraft(caps.session_version))}
               data-testid="so-em-dung-ban-moi"
             >
@@ -310,12 +319,12 @@ export function ReviewSessionCapsEditor({ sessionId, caps, busy, draft, onDraftC
       ) : null}
 
       <div className="flex flex-wrap justify-end gap-2">
-        <Button variant="ghost" onClick={discard} disabled={put.isPending} data-testid="so-em-bo">
+        <Button variant="ghost" onClick={discard} disabled={sending} data-testid="so-em-bo">
           {CAPS_DISCARD}
         </Button>
         {draft.staleConflict ? null : (
           <Button onClick={save} disabled={!canSave} data-testid="so-em-luu">
-            {put.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+            {sending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
             {CAPS_SAVE}
           </Button>
         )}

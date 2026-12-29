@@ -5,14 +5,15 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { correctRemovalMark, getReviewCaps, getReviewOutcome, putReviewCaps } from "@/lib/api/review-outcome"
-import { FRESH_ONLY_QUERY_OPTIONS, refreshAfterReviewWrite, reviewSessionKeys, reviewWriteKey } from "@/lib/hooks/use-review-sessions"
+import {
+  FRESH_ONLY_QUERY_OPTIONS,
+  refreshAfterReviewWrite,
+  reviewSessionKeys,
+  reviewWriteKey,
+  type DraftWrite,
+  type DraftWriteHandlers,
+} from "@/lib/hooks/use-review-sessions"
 import type { CapsPutBody, RemovalMarkBody } from "@/lib/zod/review-outcome"
-
-/** Khai ở `useMutation` chứ không ở `mutate()`: ô gửi bị tháo giữa chừng thì lời gọi lại vẫn chạy. */
-export interface WriteHandlers {
-  onSuccess: () => void
-  onError: (error: unknown) => void
-}
 
 /** Chỉ lần xét theo danh sách; Ban thư ký và Admin. */
 export function useReviewOutcome(sessionId: number, enabled = true) {
@@ -34,29 +35,30 @@ export function useReviewCaps(sessionId: number, enabled = true) {
   })
 }
 
-export function usePutReviewCaps(sessionId: number, handlers?: WriteHandlers) {
+export function usePutReviewCaps(sessionId: number, handlers?: DraftWriteHandlers) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationKey: reviewWriteKey(sessionId),
-    mutationFn: (body: CapsPutBody) => putReviewCaps(sessionId, body),
+    mutationFn: ({ body }: DraftWrite<CapsPutBody>) => putReviewCaps(sessionId, body),
     retry: false,
     gcTime: 0,
-    onSuccess: () => handlers?.onSuccess(),
-    onError: (error) => handlers?.onError(error),
+    onSuccess: (_, sent) => handlers?.onSuccess(sent.draftId),
+    onError: (error, sent) => handlers?.onError(error, sent.draftId),
     onSettled: () => refreshAfterReviewWrite(queryClient, sessionId),
   })
 }
 
 /** `gcTime: 0` ⇒ lý do sửa dấu không nằm lại trong MutationCache. */
-export function useCorrectRemovalMark(sessionId: number, handlers?: WriteHandlers) {
+export function useCorrectRemovalMark(sessionId: number, handlers?: DraftWriteHandlers) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationKey: reviewWriteKey(sessionId),
-    mutationFn: ({ memberId, body }: { memberId: number; body: RemovalMarkBody }) => correctRemovalMark(sessionId, memberId, body),
+    mutationFn: ({ memberId, body }: DraftWrite<RemovalMarkBody> & { memberId: number }) =>
+      correctRemovalMark(sessionId, memberId, body),
     retry: false,
     gcTime: 0,
-    onSuccess: () => handlers?.onSuccess(),
-    onError: (error) => handlers?.onError(error),
+    onSuccess: (_, sent) => handlers?.onSuccess(sent.draftId),
+    onError: (error, sent) => handlers?.onError(error, sent.draftId),
     onSettled: () => refreshAfterReviewWrite(queryClient, sessionId),
   })
 }

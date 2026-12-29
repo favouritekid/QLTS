@@ -4,13 +4,13 @@
  * Biến thể phá: người không phải Admin vẫn gọi `GET caps`; thiếu trình độ cạnh tên ngành; `matches = null` bị coi là lệch; `version`
  * lấy từ trang thay vì từ bản `caps`; 409 làm mất chữ đã gõ; "Sửa dấu" hiện khi `can_correct_mark` sai.
  */
-import { fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { http, HttpResponse } from "msw"
 import { toast } from "sonner"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { MEMBER_STALE, MEMBER_STALE_FACT, RELOAD_FAILED } from "@/lib/review-sessions/member-messages"
-import { PAPER_FROM_REMOVED } from "@/lib/review-sessions/outcome-messages"
+import { MEMBER_STALE, MEMBER_STALE_FACT, NOT_WRITTEN, RELOAD_FAILED } from "@/lib/review-sessions/member-messages"
+import { CAPS_SAVED, PAPER_FROM_REMOVED } from "@/lib/review-sessions/outcome-messages"
 import { mocCoMenu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
@@ -77,6 +77,9 @@ function batPut(traLoi: () => Response = () => HttpResponse.json(capsGia({ sessi
 }
 
 const go = (testId: string, value: string) => fireEvent.change(screen.getByTestId(testId), { target: { value } })
+
+const STALE_409 = () =>
+  HttpResponse.json({ detail: "<x>", error_code: "REVIEW_SESSION_STALE", reason_code: "review_session_stale" }, { status: 409 })
 
 async function moBanSoan() {
   fireEvent.click(await screen.findByTestId("so-em-sua"))
@@ -315,8 +318,6 @@ describe("hộp đang soạn khi trang tải lại; câu ở hộp Quyết đị
 })
 
 describe("mốc và câu lỗi ở thẻ số em", () => {
-  const STALE = () =>
-    HttpResponse.json({ detail: "<x>", error_code: "REVIEW_SESSION_STALE", reason_code: "review_session_stale" }, { status: 409 })
 
   async function taiLai(dem: { caps: number }) {
     const truoc = dem.caps
@@ -349,11 +350,43 @@ describe("mốc và câu lỗi ở thẻ số em", () => {
     expect(than[0]).toEqual({ version: 3, as_mistake: true, reason: "<lý do>" })
   })
 
+  it("sửa dấu bị 409 rồi em ấy được đưa lại vào danh sách ⇒ hộp đóng, câu từ chối còn ngoài hộp tới khi bấm Đóng", async () => {
+    mayChu(sessionDanhSachGia(), capsGia(), capsGia({ session_version: 3, removed_members: [] }))
+    server.use(http.post(`${RS}/3/members/502/removal-mark`, STALE_409))
+    await moTrang()
+    fireEvent.click(await screen.findByTestId("sua-dau-502"))
+    fireEvent.click(screen.getByTestId("dau-nham"))
+    go("dau-ly-do", "<lý do>")
+    fireEvent.click(screen.getByTestId("dau-xac-nhan"))
+    const nut = await screen.findByTestId("dau-loi-dong")
+    expect(screen.queryByTestId("dau-ly-do")).toBeNull()
+    expect(screen.queryByTestId("em-da-bo")).toBeNull()
+    expect(screen.getByTestId("dau-loi")).toHaveTextContent(`${NOT_WRITTEN} ${MEMBER_STALE_FACT}`)
+    fireEvent.click(nut)
+    expect(screen.queryByTestId("dau-loi")).toBeNull()
+  })
+
+  it("đang soạn lý do sửa dấu mà em ấy được đưa lại vào danh sách ⇒ nói vì sao hộp đóng", async () => {
+    const con = removedMemberGia({ member_id: 503, profile_id: 133 })
+    const dem = mayChu(
+      sessionDanhSachGia(),
+      capsGia({ removed_members: [removedMemberGia(), con] }),
+      capsGia({ session_version: 3, removed_members: [con] }),
+    )
+    await moTrang()
+    fireEvent.click(await screen.findByTestId("sua-dau-502"))
+    go("dau-ly-do", "<lý do>")
+    await taiLai(dem)
+    expect(screen.queryByTestId("dau-ly-do")).toBeNull()
+    expect(screen.getByTestId("em-da-bo-503")).toBeInTheDocument()
+    expect(screen.getByTestId("dau-loi")).toHaveTextContent(`${NOT_WRITTEN} ${MEMBER_STALE_FACT}`)
+  })
+
   it("lưu số em bị 409 rồi thẻ tải lại hỏng ⇒ câu 409 còn, không nói đã tải; tải được mới nói", async () => {
     mayChu()
     batPut(() => {
       server.use(http.get(`${RS}/3/caps`, () => HttpResponse.json({ detail: "x" }, { status: 429 })))
-      return STALE()
+      return STALE_409()
     })
     await moTrang()
     fireEvent.click(await screen.findByTestId("so-em-sua"))
@@ -394,5 +427,106 @@ describe("mốc và câu lỗi ở thẻ số em", () => {
       caps: [],
       paper_only: [{ major_label: ten, max_admissions: 7 }],
     })
+  })
+})
+
+describe("lệnh ghi đang gửi mà trang hoặc thẻ tải lại", () => {
+  /** Máy chủ giả giữ câu trả lời của một lệnh ghi tới khi gọi `tra`. */
+  function treo(ghi: typeof http.put, url: string) {
+    const giu: { tra: (r: Response) => void } = { tra: () => undefined }
+    server.use(ghi(url, () => new Promise<Response>((xong) => (giu.tra = xong))))
+    return (r: Response) => act(async () => giu.tra(r))
+  }
+  const bam = async (testId: string) => {
+    await waitFor(() => expect(screen.getByTestId(testId)).toBeEnabled())
+    fireEvent.click(screen.getByTestId(testId))
+  }
+
+  it("lưu số em chưa xong mà thẻ tải lại hỏng ⇒ chưa bỏ được bản soạn; tải được thì ô gõ vẫn khoá; lưu xong mới đóng", async () => {
+    // Bỏ được bản soạn lúc này là mở được bản soạn mới, rồi câu trả lời của lệnh cũ về đóng mất nó.
+    mayChu()
+    const tra = treo(http.put, `${RS}/3/caps`)
+    await moTrang()
+    await moBanSoan()
+    go("so-em-o-41", "5")
+    await bam("so-em-luu")
+    server.use(http.get(`${RS}/3/caps`, () => HttpResponse.json({ detail: "x" }, { status: 429 })))
+    await bam("lan-xet-tai-lai")
+    await screen.findByTestId("so-em-tai-loi")
+    expect(screen.getByTestId("so-em-bo")).toBeDisabled()
+
+    server.use(http.get(`${RS}/3/caps`, () => HttpResponse.json(capsGia())))
+    await bam("so-em-tai-lai")
+    const o = await screen.findByTestId("so-em-o-41")
+    expect(o).toHaveValue("5")
+    expect(o).toBeDisabled()
+    expect(screen.getByTestId("so-em-bo")).toBeDisabled()
+    expect(screen.getByTestId("so-em-luu")).toBeDisabled()
+
+    await tra(HttpResponse.json(capsGia({ session_version: 3 })))
+    await waitFor(() => expect(screen.queryByTestId("so-em-soan")).toBeNull())
+    expect(toast.success).toHaveBeenCalledWith(CAPS_SAVED)
+  })
+
+  it("lưu số em chưa xong mà cả trang tải lại lỗi ⇒ trang được lại thì mọi nút ghi khoá; bị từ chối thì bản soạn và câu ấy còn", async () => {
+    const dem = mayChu()
+    const tra = treo(http.put, `${RS}/3/caps`)
+    await moTrang()
+    await moBanSoan()
+    go("so-em-o-41", "5")
+    await bam("so-em-luu")
+    dem.loi = true
+    await bam("lan-xet-tai-lai")
+    await screen.findByTestId("lan-xet-loi")
+    dem.loi = false
+    await bam("lan-xet-tai-lai")
+    expect(await screen.findByTestId("so-em-o-41")).toBeDisabled()
+    await waitFor(() => expect(screen.getByTestId("lan-xet-tai-lai")).toBeEnabled()) // trang đã đọc xong, chỉ còn lệnh ghi
+    for (const nut of ["nut-cancel", "nut-edit_floors", "nut-edit_members", "nut-edit_old_decision", "nut-run_evaluate"]) {
+      expect(screen.getByTestId(nut), nut).toBeDisabled()
+    }
+
+    await tra(STALE_409())
+    await waitFor(() => expect(screen.getByTestId("so-em-loi")).toHaveTextContent(MEMBER_STALE))
+    expect(screen.getByTestId("so-em-o-41")).toHaveValue("5")
+    await waitFor(() => expect(screen.getByTestId("nut-cancel")).toBeEnabled())
+  })
+
+  it("sửa dấu chưa xong mà cả trang tải lại lỗi ⇒ trang được lại thì không đóng hộp hay gửi lần hai được; bị từ chối thì câu ấy hiện", async () => {
+    const dem = mayChu()
+    const tra = treo(http.post, `${RS}/3/members/502/removal-mark`)
+    await moTrang()
+    fireEvent.click(await screen.findByTestId("sua-dau-502"))
+    fireEvent.click(screen.getByTestId("dau-nham"))
+    go("dau-ly-do", "<lý do>")
+    fireEvent.click(screen.getByTestId("dau-xac-nhan"))
+    dem.loi = true
+    await bam("lan-xet-tai-lai")
+    await screen.findByTestId("lan-xet-loi")
+    dem.loi = false
+    await bam("lan-xet-tai-lai")
+    expect(await screen.findByTestId("dau-ly-do")).toBeDisabled()
+    await waitFor(() => expect(screen.queryByTestId("lan-xet-dang-tai-lai")).toBeNull())
+    expect(screen.getByTestId("dau-xac-nhan")).toBeDisabled()
+    // nút ở góc hộp và nút ở chân hộp
+    for (const nut of within(screen.getByTestId("hop-sua-dau")).getAllByRole("button", { name: "Đóng" })) fireEvent.click(nut)
+    expect(screen.getByTestId("hop-sua-dau")).toBeInTheDocument()
+
+    await tra(STALE_409())
+    await waitFor(() => expect(screen.getByTestId("dau-loi")).toHaveTextContent(MEMBER_STALE))
+    expect(screen.getByTestId("dau-ly-do")).toHaveValue("<lý do>")
+  })
+
+  it("lượt kiểm hồ sơ đang gửi ⇒ vẫn gõ và bỏ bản soạn được, chỉ khoá nút lưu", async () => {
+    mayChu()
+    const tra = treo(http.post, `${RS}/3/runs`)
+    await moTrang()
+    await moBanSoan()
+    await bam("nut-run_evaluate")
+    await waitFor(() => expect(screen.getByTestId("so-em-luu")).toBeDisabled())
+    expect(screen.getByTestId("so-em-o-41")).toBeEnabled()
+    expect(screen.getByTestId("so-em-bo")).toBeEnabled()
+    await tra(HttpResponse.json({ detail: "x" }, { status: 429 }))
+    await waitFor(() => expect(screen.getByTestId("so-em-luu")).toBeEnabled())
   })
 })
