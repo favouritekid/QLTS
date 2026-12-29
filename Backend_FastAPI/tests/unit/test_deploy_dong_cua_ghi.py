@@ -43,6 +43,7 @@ from pathlib import Path
 import pytest
 
 from tests.unit.test_deploy_startup_gates import (
+    _BASH,
     _COMPOSE,
     _DEPLOY,
     _MOC_ALEMBIC,
@@ -253,10 +254,31 @@ def test_v3_migration_do_huong_dan_doi_soat_noi_moc_va_duong_tien(tmp_path: Path
     assert "Ưu tiên ĐI TIẾP" in ra
     assert "ĐỐI SOÁT TRƯỚC" in ra and "TỪNG khoá" in ra
     assert "phát lại bằng ĐÚNG khối lệnh ở RUNBOOK §8.1 Step 3" in ra
+    assert "tự nói CSDL đã khôi phục xong hay còn nguyên" in ra, "hứa CSDL còn nguyên khi chưa hỏi"
     assert "khối ấy in KHÔI PHỤC XONG là CSDL đã đúng như bản sao: làm bước 4" in ra, "đòi so lại vân tay thì không bao giờ được mở lại mã cũ"
     assert "Mốc trong bảng alembic_version phải có trong mã cũ" in ra, "mở lại mã cũ trên mốc nó không biết thì backend chết lặp"
     assert "lượt này ĐI TIẾP từ" not in ra, "lượt thường mà dặn lấy tệp của lượt khác"
     assert "Database restored" not in ra, "còn lời khẳng định đã khôi phục"
+
+
+@_bo_qua_neu_khong_posix
+def test_v3_migration_do_thi_dan_giu_khoa_truoc_buoc_4_va_5(tmp_path: Path) -> None:
+    """`deploy.sh` thoát là nhả khoá. Mở lại mã cũ hay khôi phục CSDL bằng tay mà không giữ khoá thì một lượt khác chen vào giữa được."""
+    import re
+    import subprocess
+
+    goc = _dung_san_khau(tmp_path)
+    ket, _ = _chay_deploy(goc, STUB_ALEMBIC_RC="1", **_NHANH)
+    ra, khoa = _ra(ket), str(goc / "deploy.lock")
+    lenh = re.search(r"exec 9>>(\S+) && flock -n 9 \|\| \{ .*\}", ra)
+    assert lenh, f"không đưa lệnh lấy khoá:\n{ra[-2500:]}"
+    assert lenh[1] == khoa, f"không phải khoá mà lượt này dùng: {lenh[1]}"
+    assert ra.index("   3. ") < lenh.start() < ra.index("   4. Vân tay KHỚP") < ra.index("   5. Vân tay LỆCH"), "phải dặn trước bước 4"
+    assert "xem lại TỪ BƯỚC 1" in ra and "chạy exec 9>&- trước" in ra, ra[-2500:]
+    thu = [_BASH, "-c", f"{lenh[0]}\necho giu-duoc"]
+    assert subprocess.run(thu, capture_output=True, text=True, timeout=30).stdout == "giu-duoc\n"
+    ban = subprocess.run(["flock", khoa, *thu], capture_output=True, text=True, timeout=30)
+    assert ban.returncode == 1 and "giu-duoc" not in ban.stdout, f"khoá bận mà vẫn đi tiếp: {ban.stdout}"
 
 
 @_bo_qua_neu_khong_posix

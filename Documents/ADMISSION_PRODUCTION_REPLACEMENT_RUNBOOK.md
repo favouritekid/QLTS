@@ -339,14 +339,15 @@ STAGING_DB=qlts_staging  # hoặc tên DB staging tương ứng
 # Step 1: Đúng lệnh của §8.1 Step 3, chỉ khác tên CSDL
 BAN_SAO=prod_${DATE}_pre_cutover.dump
 START_TIME=$(date +%s)
+DAU=khoi-phuc-$(date +%s%N)
 ( set -o pipefail
   { echo 'SET client_min_messages = warning; SET lock_timeout = 60000; BEGIN; DROP SCHEMA public CASCADE; CREATE SCHEMA public;'
     case "$BAN_SAO" in
         *.dump) docker compose -f docker-compose.yml --env-file .env.production exec -T postgres pg_restore -f - --no-owner --no-acl < "$BAN_SAO" ;;
         *.sql) [[ "$(tail -n 10 "$BAN_SAO")" == *"PostgreSQL database dump complete"* ]] && cat "$BAN_SAO" ;;
         *) echo "không nhận loại tệp này" >&2; false ;;
-    esac && echo 'COMMIT;'
-  } | docker compose -f docker-compose.yml --env-file .env.production exec -T postgres psql -X -q -v ON_ERROR_STOP=1 \
+    esac && echo "COMMENT ON DATABASE \"${STAGING_DB}\" IS '$DAU'; COMMIT;"
+  } | docker compose -f docker-compose.yml --env-file .env.production exec -T -e PGAPPNAME="$DAU" postgres psql -X -q -v ON_ERROR_STOP=1 \
         -U ${DB_USER} -d ${STAGING_DB} > /dev/null
 ) || { echo "KHÔI PHỤC ĐỎ: chưa đạt thì chưa được cutover"; exit 1; }
 END_TIME=$(date +%s)
@@ -1031,21 +1032,38 @@ echo "$(date -u +%Y%m%dT%H%M%SZ) ${QLTS_ROLLBACK_TAG:?}" > /opt/qlts-ops/rollbac
 # Step 3: Restore DB từ bản sao chụp ngay trước lượt deploy muốn lùi: `.dump` chụp tay ở §5.1, hoặc `.sql` mà lượt nào `deploy.sh`
 # cũng tự chụp ở Step 5 của nó. Lượt ấy đi tiếp sau một migration đỏ thì lấy tệp của lượt đỏ đầu tiên, vì tệp của lượt đi tiếp chụp
 # khi migration đã chạy dở. Giờ trong tên tệp là giờ máy chủ, giờ trong tag lùi là giờ UTC. Tệp `.sql.gz` thì `gunzip -k` trước.
+# Dòng đầu lấy khoá như Step 0: `deploy.sh` đỏ ở migration thì dẫn thẳng tới khối này. Đang giữ khoá rồi thì chạy lại nó vẫn được.
+exec 9>>/run/lock/qlts-deploy.lock && flock -n 9 || { echo "Khoá deploy đang bận: có lượt deploy hoặc đổi bản khác đang chạy. Chờ nó xong — DỪNG"; exit 1; }
 BAN_SAO=prod_${DATE}_pre_cutover.dump   # lượt deploy thường: BAN_SAO=backups/pre_deploy_<giờ của lượt ấy>.sql
-# Dọn lược đồ rồi khôi phục trong MỘT giao dịch: lỗi hay đứt ở đâu thì CSDL vẫn nguyên như trước, chạy lại được. Đừng thay bằng
+# Dọn lược đồ rồi khôi phục trong MỘT giao dịch: lỗi hay đứt trước COMMIT thì CSDL vẫn nguyên như trước, chạy lại được. Đừng thay bằng
 # `pg_restore --clean` hay `psql < bản sao`: bản mới đã thêm bảng có khoá ngoại trỏ vào một bảng cũ thì chúng không gỡ được bảng cũ
 # ấy. Lệnh trước đi tiếp, để bảng ấy giữ nguyên dữ liệu đang có; lệnh sau dừng khi đã gỡ gần hết khoá ngoại và chỉ mục.
 # Báo `lock timeout` ⇒ ứng dụng giữ một bảng quá 1 phút: chạy lại, vẫn vậy thì dừng backend và hai celery trước.
+# DAU là dấu của riêng lượt này, câu cuối trước COMMIT ghi nó vào chú thích của CSDL. Mất kết nối sau khi PostgreSQL đã nhận COMMIT
+# thì lệnh cũng đỏ, mà CSDL đã khôi phục xong: có dấu là xong. Phiên khôi phục còn chạy thì chưa kết luận được, phải đợi nó hết.
+DAU=khoi-phuc-$(date +%s%N)
 ( set -o pipefail
   { echo 'SET client_min_messages = warning; SET lock_timeout = 60000; BEGIN; DROP SCHEMA public CASCADE; CREATE SCHEMA public;'
     case "$BAN_SAO" in
         *.dump) docker compose -f docker-compose.yml --env-file .env.production exec -T postgres pg_restore -f - --no-owner --no-acl < "$BAN_SAO" ;;
         *.sql) [[ "$(tail -n 10 "$BAN_SAO")" == *"PostgreSQL database dump complete"* ]] && cat "$BAN_SAO" ;;
         *) echo "không nhận loại tệp này" >&2; false ;;
-    esac && echo 'COMMIT;'
-  } | docker compose -f docker-compose.yml --env-file .env.production exec -T postgres psql -X -q -v ON_ERROR_STOP=1 \
+    esac && echo "COMMENT ON DATABASE \"${POSTGRES_DB:-qlts_production}\" IS '$DAU'; COMMIT;"
+  } | docker compose -f docker-compose.yml --env-file .env.production exec -T -e PGAPPNAME="$DAU" postgres psql -X -q -v ON_ERROR_STOP=1 \
         -U ${POSTGRES_USER:-qlts} -d ${POSTGRES_DB:-qlts_production} > /dev/null
-) || { echo "KHÔI PHỤC ĐỎ, CSDL còn nguyên như trước: sửa lỗi ở trên rồi chạy lại cả bước này. Không thấy lỗi nào thì bản sao .sql bị cụt"; exit 1; }
+) || {
+    # Hai câu riêng, hỏi phiên TRƯỚC rồi mới hỏi dấu: không còn phiên nào thì dấu đọc sau đó là lời cuối.
+    HOI="(cd $PWD && timeout 60 docker compose -f docker-compose.yml --env-file .env.production exec -T postgres psql -X -A -t -v ON_ERROR_STOP=1 \
+-U ${POSTGRES_USER:-qlts} -d ${POSTGRES_DB:-qlts_production} -c \"SELECT 'dang-chay' FROM pg_stat_activity WHERE application_name LIKE 'khoi-phuc-%' LIMIT 1\" \
+-c \"SELECT CASE shobj_description(oid, 'pg_database') WHEN '$DAU' THEN 'xong' ELSE 'nguyen' END FROM pg_database WHERE datname = current_database()\" < /dev/null)"
+    echo "Lệnh khôi phục đỏ. Đang hỏi lại CSDL, tối đa 5 phút, đừng ngắt"
+    HAN=$((SECONDS + 300))
+    until TRA_LOI=$(eval "$HOI" 2> /dev/null); [[ "$TRA_LOI" == *xong ]]; do
+        [ "$TRA_LOI" != nguyen ] || { echo "KHÔI PHỤC ĐỎ, CSDL còn nguyên như trước: sửa lỗi ở trên rồi chạy lại cả bước này. Không thấy lỗi nào thì bản sao .sql bị cụt"; exit 1; }
+        [ "$SECONDS" -lt "$HAN" ] || { echo "CHƯA BIẾT đã khôi phục hay chưa: postgres không trả lời, hoặc lượt khôi phục vẫn còn chạy. ĐỪNG khôi phục lại, ĐỪNG mở ứng dụng trước khi hỏi được bằng lệnh dưới đây. Có chữ xong là đã khôi phục xong: lấy lại khoá rồi làm bước kế tiếp. Chỉ có chữ nguyen là chưa khôi phục gì: chạy lại cả bước này. Có dang-chay mà chưa có xong thì đợi rồi hỏi lại"; echo "$HOI"; exit 1; }
+        sleep 5
+    done
+}
 echo "KHÔI PHỤC XONG"
 
 # Step 4: Deploy old images — MỘT quy trình duy nhất
@@ -1403,7 +1421,7 @@ Dừng dở ở đâu cũng vậy (bước đỏ, Docker treo, rớt mạng, t�
 **Đang chạy mà muốn dừng:** bấm Ctrl-C, đợi dấu nhắc trở lại (tối đa 1 phút), rồi chạy lại. Bước nào treo cũng tự dừng sau 15 phút. Rớt mạng: nối lại, `cd` và `export` lại như khối lệnh trên (cửa sổ mới chưa có tag), rồi chạy lại đúng lệnh ấy; bước cuối của lượt trước còn chạy thì lượt mới tự đợi nó, quá 1 phút thì tự dừng nó, rồi đi tiếp.
 
 - Báo đang có lượt deploy hay lượt đổi bản khác ⇒ script in ra ai đang giữ khoá. Chờ nó xong rồi chạy lại, đừng giết nó.
-- Báo `chính cửa sổ lệnh này đang giữ khoá` ⇒ cửa sổ ấy đã chạy Step 0 của §8.1: `exec 9>&-` rồi chạy lại.
+- Báo `chính cửa sổ lệnh này đang giữ khoá` ⇒ cửa sổ ấy đã chạy dòng lấy khoá, của §8.1 hay của `deploy.sh`: `exec 9>&-` rồi chạy lại.
 - Báo Docker lỗi hoặc không trả lời ⇒ `systemctl status docker`; Docker trả lời lại rồi mới chạy lại.
 - Báo `không có container redis` ⇒ có người đã xoá nó. Chưa có gì bị đổi. Chép nguyên lệnh script in ngay dưới dòng ấy để tạo lại nó, rồi chạy lại đúng lệnh vừa gõ: dữ liệu của redis nằm ở volume nên container mới dùng tiếp được. Thiếu container postgres, hay có hơn một container của một trong hai dịch vụ ấy, thì báo owner, đừng tự tạo lại, đừng xoá cái nào.
 - Dòng `[NGINX-NEN]` báo đỏ ⇒ máy thiếu ảnh nền nginx của bản đích mà không kéo về được. Chưa có gì bị đổi: nối lại được mạng ngoài rồi chạy lại.

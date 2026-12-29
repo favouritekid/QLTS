@@ -122,7 +122,7 @@ lock_busy() {
     exec 9>&-
     pids=$(find /proc/[0-9]*/fd -lname "$LOCK" 2>/dev/null | cut -d/ -f3 | sort -un | tr '\n' ' ') || true
     for pid in $pids; do
-        [ "$pid" != "$PPID" ] || stop "chính cửa sổ lệnh này đang giữ khoá, từ Step 0 của §8.1. Nhả nó bằng \`exec 9>&-\` rồi chạy lại"
+        [ "$pid" != "$PPID" ] || stop "chính cửa sổ lệnh này đang giữ khoá: nó đã chạy dòng lấy khoá của RUNBOOK §8.1 hay của deploy.sh. Nhả bằng \`exec 9>&-\` rồi chạy lại"
         run=$(grep -az '^QLTS_KEEP_DATA_RUN=' "/proc/$pid/environ" 2>/dev/null | tr -d '\0') || run=""
         run="${run#*=}"
         if [ -z "$run" ]; then

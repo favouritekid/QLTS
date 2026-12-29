@@ -7088,52 +7088,163 @@ def _lenh_de_dau_cua_8_1() -> str:
     return lenh[0]
 
 
+def _step_3_cua_8_1() -> str:
+    return "#" + _doc(_RUNBOOK).split("\n# Step 3: Restore DB", 1)[1].split("\n\n", 1)[0]
+
+
+def _lenh_dau(khoi: str) -> str:
+    return next(dong for dong in khoi.splitlines() if dong and not dong.startswith("#"))
+
+
+def test_doi_ban_buoc_khoi_phuc_csdl_cua_8_1_lay_khoa_bang_dung_dong_cua_step_0():
+    """`deploy.sh` đỏ ở migration thì dẫn thẳng tới Step 3, không qua Step 0. Không giữ khoá thì một lượt deploy hay lùi bản khác thay
+    container ngay giữa lúc đang khôi phục rồi mở lại bản cũ."""
+    step_0 = "#" + _doc(_RUNBOOK).split("\n# Step 0: ", 1)[1].split("\n# Step 1", 1)[0]
+    assert _lenh_dau(_step_3_cua_8_1()) == _lenh_dau(step_0) and _lenh_dau(step_0).startswith("exec 9>>/run/lock/qlts-deploy.lock && flock -n 9 || ")
+
+
 _DUMP, _SQL = "prod_20260101_pre_cutover.dump", "backups/pre_deploy_20260101_220000.sql"
 _SQL_DU = "ban sao\n--\n-- PostgreSQL database dump complete\n--\n\n\\unrestrict x\n\n"  # đúng khuôn mấy dòng cuối của pg_dump
+# `nhan` là những gì psql của lượt khôi phục nhận được, `chu-thich` là chú thích của CSDL. `phien` là phiên khôi phục còn chạy khi lệnh đã
+# đỏ: còn bao nhiêu nhịp, rồi COMMIT hay bị huỷ. Mỗi câu hỏi là một nhịp, nên phiên ấy có thể hết đúng vào giữa hai câu.
+_DOCKER_GIA_KHOI_PHUC = r"""#!/usr/bin/env bash
+echo "$*" >> goi
+[ -f docker-compose.yml ] || { echo "docker-compose.yml: no such file or directory" >&2; exit 14; }
+C="compose -f docker-compose.yml --env-file .env.production exec -T"
+commit() { sed -n "s/^COMMENT ON DATABASE \"qlts_production\" IS '\(.*\)'; COMMIT;$/\1/p" nhan > chu-thich; }
+nhip() {
+    [ -e phien ] || return 0
+    IFS=- read -r con ket < phien; echo "$((con - 1))-$ket" > phien
+    if [ "$con" = 1 ]; then rm phien; [ "$ket" != commit ] || commit; fi
+}
+case "$*" in
+    "$C postgres pg_restore -f - --no-owner --no-acl") cat; [ "$HONG" != pg_restore ] ;;
+    "$C -e PGAPPNAME="*" postgres psql -X -q -v ON_ERROR_STOP=1 -U qlts -d qlts_production")
+        echo "${9#PGAPPNAME=}" > ten-phien; cat > nhan
+        case "$HONG" in
+            psql) exit 3 ;;
+            phien-*) echo "${HONG#phien-}" > phien; exit 1 ;;
+        esac
+        commit
+        case "$HONG" in
+            mat-ket-noi) exit 1 ;;
+            tat) touch tat; exit 1 ;;
+        esac ;;
+    "$C postgres psql -X -A -t -v ON_ERROR_STOP=1 -U qlts -d qlts_production -c "*)
+        [ ! -e tat ] || { echo 'service "postgres" is not running' >&2; exit 1; }
+        shift 18
+        for cau in "$@"; do
+            case "$cau" in
+                -c) continue ;;
+                "SELECT 'dang-chay' FROM pg_stat_activity WHERE application_name LIKE 'khoi-phuc-%' LIMIT 1") [ ! -e phien ] || echo dang-chay ;;
+                "SELECT CASE shobj_description(oid, 'pg_database') WHEN '"*"' THEN 'xong' ELSE 'nguyen' END FROM pg_database WHERE datname = current_database()")
+                    if [ -s chu-thich ] && [[ "$cau" == *" WHEN '$(cat chu-thich)' THEN "* ]]; then echo xong; else echo nguyen; fi ;;
+                *) echo "psql giả không hiểu câu này: $cau" >&2; exit 64 ;;
+            esac
+            nhip
+        done ;;
+    *) echo "docker giả không biết lệnh này: $*" >&2; exit 64 ;;
+esac
+"""
+
+
+def _chay_step_3(goc: Path, ban_sao: str = _DUMP, than: str | None = "ban sao\n", hong: str = "", khoa_ban: bool = False):
+    """Chạy nguyên khối Step 3 của sổ, trong một cửa sổ lệnh đang đứng ở thư mục kho."""
+    khoi = _step_3_cua_8_1()
+    gan = "\nBAN_SAO=prod_${DATE}_pre_cutover.dump   # lượt deploy thường: BAN_SAO=backups/pre_deploy_<giờ của lượt ấy>.sql\n"
+    assert khoi.count(gan) == khoi.count("/run/lock/qlts-deploy.lock") == khoi.count("SECONDS + 300") == 1, khoi
+    if ban_sao != _DUMP:
+        khoi = khoi.replace(gan, f"\nBAN_SAO={ban_sao}\n")
+    khoi = khoi.replace("/run/lock/qlts-deploy.lock", "khoa").replace("SECONDS + 300", "SECONDS + 2")
+    if than is not None:
+        _ghi_tep(goc / ban_sao, than)
+    _ghi_tep(goc / "docker-compose.yml", "")
+    for ten, lenh in (("docker", _DOCKER_GIA_KHOI_PHUC), ("flock", f"#!/bin/sh\nexit {int(khoa_ban)}\n"), ("sleep", "#!/bin/sh\n")):
+        _ghi_tep(goc / "bin" / ten, lenh)
+        (goc / "bin" / ten).chmod(0o755)
+    return subprocess.run([_BASH, "-c", f'PATH="$PWD/bin:$PATH"\n{khoi}\ntouch di-tiep'], cwd=str(goc), capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=60, env={**os.environ, "DATE": "20260101", "HONG": hong})
+
+
+def _ket_cua_step_3(goc: Path, kq) -> str:
+    """Khối lệnh kết luận gì. Chỉ `xong` mới được đi tiếp."""
+    loi = {"xong": "KHÔI PHỤC XONG", "nguyen": "KHÔI PHỤC ĐỎ, CSDL còn nguyên như trước", "chua-biet": "CHƯA BIẾT đã khôi phục hay chưa"}
+    ket = [k for k, dong in loi.items() if dong in kq.stdout]
+    assert len(ket) == 1 and (kq.returncode == 0) == (goc / "di-tiep").exists() == (ket == ["xong"]), _ra(kq)
+    return ket[0]
 
 
 @_can_bash_va_git
 @pytest.mark.parametrize("ban_sao, than, hong, csdl_nhan", [
-    pytest.param(_DUMP, "ban sao\n", "", "ban sao\nCOMMIT;\n", id="tron"),
+    pytest.param(_DUMP, "ban sao\n", "", "ban sao\n<chốt>\n", id="tron"),
     pytest.param(_DUMP, "ban sao\n", "pg_restore", "ban sao\n", id="doc-ban-sao-dut"),
-    pytest.param(_DUMP, "ban sao\n", "psql", "ban sao\nCOMMIT;\n", id="csdl-bao-loi"),
+    pytest.param(_DUMP, "ban sao\n", "psql", "ban sao\n<chốt>\n", id="csdl-bao-loi"),
     pytest.param(_DUMP, None, "", "", id="mat-ban-sao"),
-    pytest.param(_SQL, _SQL_DU, "", _SQL_DU + "COMMIT;\n", id="sql-tron"),
+    pytest.param(_SQL, _SQL_DU, "", _SQL_DU + "<chốt>\n", id="sql-tron"),
     pytest.param(_SQL, "ban sao\n", "", "", id="sql-cut"),
     pytest.param(_SQL, None, "", "", id="sql-mat"),
     pytest.param("backups/qlts_20260101_030000.sql.gz", _SQL_DU, "", "", id="loai-tep-la"),
 ])
 def test_doi_ban_buoc_khoi_phuc_csdl_cua_8_1_chi_commit_khi_doc_het_ban_sao(tmp_path, ban_sao, than, hong, csdl_nhan):
-    """Chạy nguyên khối Step 3 của sổ. Chỉ một phần bản sao vào được CSDL mà vẫn COMMIT, hay đỏ mà vẫn đi tiếp, là mất dữ liệu im lặng."""
-    khoi = _doc(_RUNBOOK).split("\n# Step 3: Restore DB", 1)[1].split("\n# khi migration đã chạy dở", 1)[1].split("\n", 1)[1].split("\n\n", 1)[0]
-    gan = "BAN_SAO=prod_${DATE}_pre_cutover.dump   # lượt deploy thường: BAN_SAO=backups/pre_deploy_<giờ của lượt ấy>.sql\n"
-    assert khoi.startswith(gan), "sổ không còn chỉ ra tệp bản sao của từng loại lượt"
-    if ban_sao != _DUMP:
-        khoi = khoi.replace(gan, f"BAN_SAO={ban_sao}\n")
-    if than is not None:
-        _ghi_tep(tmp_path / ban_sao, than)
-    _ghi_tep(tmp_path / "bin" / "docker", """#!/usr/bin/env bash
-case "$*" in
-    "compose -f docker-compose.yml --env-file .env.production exec -T postgres pg_restore -f - --no-owner --no-acl") cat; [ "$HONG" != pg_restore ] ;;
-    "compose -f docker-compose.yml --env-file .env.production exec -T postgres psql -X -q -v ON_ERROR_STOP=1 -U qlts -d qlts_production") cat > nhan; [ "$HONG" != psql ] ;;
-    *) echo "docker giả không biết lệnh này: $*" >&2; exit 64 ;;
-esac
-""")
-    (tmp_path / "bin" / "docker").chmod(0o755)
-    kq = subprocess.run([_BASH, "-c", f'PATH="$PWD/bin:$PATH"\n{khoi}\ntouch di-tiep'], cwd=str(tmp_path), capture_output=True, text=True,
-                        encoding="utf-8", errors="replace", timeout=30, env={**os.environ, "DATE": "20260101", "HONG": hong})
+    """Chỉ một phần bản sao vào được CSDL mà vẫn COMMIT, hay đỏ mà vẫn đi tiếp, là mất dữ liệu im lặng."""
+    kq = _chay_step_3(tmp_path, ban_sao, than, hong)
     nhan = tmp_path / "nhan"  # những gì tới được CSDL
     assert nhan.exists(), _ra(kq)
     mo, _, con = _doc(nhan).partition("\n")
     assert mo.endswith("SET lock_timeout = 60000; BEGIN; DROP SCHEMA public CASCADE; CREATE SCHEMA public;"), f"lệnh mở đầu: {mo}"
-    assert con == csdl_nhan, f"CSDL nhận: {con!r}"
-    xong = csdl_nhan.endswith("COMMIT;\n") and not hong
-    assert (kq.returncode == 0) == (tmp_path / "di-tiep").exists() == ("KHÔI PHỤC XONG" in kq.stdout) == xong, _ra(kq)
+    chot = f"COMMENT ON DATABASE \"qlts_production\" IS '{_doc(tmp_path / 'ten-phien').strip()}'; COMMIT;"
+    assert con == csdl_nhan.replace("<chốt>", chot), f"CSDL nhận: {con!r}"
+    assert _ket_cua_step_3(tmp_path, kq) == ("xong" if csdl_nhan.endswith("<chốt>\n") and not hong else "nguyen"), _ra(kq)
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("hong, ket, hoi_lai", [
+    pytest.param("mat-ket-noi", "xong", None, id="mat-ket-noi-sau-commit"),
+    pytest.param("phien-3-commit", "xong", None, id="phien-con-chay-roi-commit"),
+    pytest.param("phien-3-huy", "nguyen", None, id="phien-con-chay-roi-bi-huy"),
+    pytest.param("phien-9999-commit", "chua-biet", ["dang-chay", "nguyen"], id="phien-chay-mai"),
+    pytest.param("tat", "chua-biet", ["xong"], id="postgres-tat-sau-commit"),
+])
+def test_doi_ban_lenh_khoi_phuc_do_thi_hoi_csdl_roi_moi_ket_luan(tmp_path, hong, ket, hoi_lai):
+    """Mất kết nối đúng lúc COMMIT thì lệnh đỏ mà CSDL có thể đã khôi phục xong. Nói "còn nguyên" khi chưa biết chắc là người trực làm bước
+    sau trên một CSDL khác hẳn cái họ nghĩ."""
+    kq = _chay_step_3(tmp_path, hong=hong)
+    assert _ket_cua_step_3(tmp_path, kq) == ket, _ra(kq)
+    if hoi_lai:
+        assert "còn nguyên" not in kq.stdout + kq.stderr, _ra(kq)
+        (tmp_path / "tat").unlink(missing_ok=True)
+        (tmp_path / "cho-khac").mkdir()
+        lai = subprocess.run([_BASH, "-c", f'PATH="$PWD/../bin:$PATH"\n{kq.stdout.splitlines()[-1]}'], cwd=str(tmp_path / "cho-khac"),
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+        assert lai.stdout.split() == hoi_lai, "câu lệnh in ra phải chạy được trong một cửa sổ khác\n" + _ra(lai)
+
+
+@_can_bash_va_git
+def test_doi_ban_lan_khoi_phuc_sau_do_thi_khong_nhan_dau_cua_lan_truoc(tmp_path):
+    assert _ket_cua_step_3(tmp_path, _chay_step_3(tmp_path)) == "xong"
+    (tmp_path / "di-tiep").unlink()
+    kq = _chay_step_3(tmp_path, hong="psql")
+    assert _ket_cua_step_3(tmp_path, kq) == "nguyen", _ra(kq)
+
+
+@_can_bash_va_git
+def test_doi_ban_khoa_ban_thi_buoc_khoi_phuc_csdl_chua_dung_toi_csdl(tmp_path):
+    kq = _chay_step_3(tmp_path, khoa_ban=True)
+    assert kq.returncode != 0 and "Khoá deploy đang bận" in kq.stdout and not (tmp_path / "goi").exists(), _ra(kq)
+    assert not (tmp_path / "di-tiep").exists()
+
+
+@_can_khoa_that
+def test_doi_ban_dong_lay_khoa_go_lai_trong_cua_so_dang_giu_khoa_van_duoc(tmp_path):
+    """Step 3 chạy ngay trong cửa sổ đã chạy Step 0. Cửa sổ khác thì phải bị chặn."""
+    dong = _lenh_dau(_step_3_cua_8_1()).replace("/run/lock/qlts-deploy.lock", str(tmp_path / "khoa"))
+    kq = subprocess.run([_BASH, "-c", f'{dong}\n{dong}\necho giu-duoc\nbash -c "$1; echo chen-duoc"', "x", dong], capture_output=True, text=True, timeout=30)
+    assert "giu-duoc" in kq.stdout and "Khoá deploy đang bận" in kq.stdout and "chen-duoc" not in kq.stdout, _ra(kq)
 
 
 def test_dien_tap_khoi_phuc_o_5_5_dung_nguyen_lenh_cua_8_1():
     """§5.5 đo khôi phục được không và mất bao lâu: đo một lệnh khác thì kết quả ấy không nói gì về lúc lùi thật."""
-    lenh = re.findall(r"(?ms)^\( set -o pipefail\n.*?^\) \|\| \{ echo \"KHÔI PHỤC ĐỎ", _doc(_RUNBOOK))
+    lenh = re.findall(r"(?ms)^DAU=.*?^\) \|\| \{", _doc(_RUNBOOK))
     assert len(lenh) == 2 and lenh[0].replace("${DB_USER}", "${POSTGRES_USER:-qlts}").replace("${STAGING_DB}", "${POSTGRES_DB:-qlts_production}") == lenh[1], lenh
 
 
