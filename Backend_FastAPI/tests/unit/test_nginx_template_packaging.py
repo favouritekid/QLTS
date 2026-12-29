@@ -7265,8 +7265,8 @@ def test_doi_ban_step_0_cua_8_1_dung_khi_chua_chac_khong_con_ai_dong_vao_csdl(tm
 _DUMP, _SQL = "prod_20260101_pre_cutover.dump", "backups/pre_deploy_20260101_220000.sql"
 _SQL_DU = "ban sao\n--\n-- PostgreSQL database dump complete\n--\n\n\\unrestrict x\n\n"  # đúng khuôn mấy dòng cuối của pg_dump
 # `nhan` là những gì psql của lượt khôi phục nhận được, `chu-thich` là chú thích của CSDL. `phien` là phiên khôi phục còn chạy khi lệnh đã
-# đỏ: còn bao nhiêu nhịp, rồi COMMIT, bị huỷ, hay một lượt khác (`khac`) ghi dấu của nó. Mỗi câu hỏi là một nhịp, nên phiên ấy có thể hết
-# đúng vào giữa hai câu.
+# đỏ: còn bao nhiêu nhịp, rồi COMMIT, bị huỷ, một lượt khác (`khac`) ghi dấu của nó, hay Docker treo từ đó (`treo`). Mỗi câu SELECT là một
+# nhịp, nên phiên ấy có thể hết đúng vào giữa hai câu.
 _DOCKER_GIA_KHOI_PHUC = r"""#!/usr/bin/env bash
 echo "$*" >> goi
 [ -f docker-compose.yml ] || { echo "docker-compose.yml: no such file or directory" >&2; exit 14; }
@@ -7277,7 +7277,7 @@ nhip() {
     IFS=- read -r con ket < phien; echo "$((con - 1))-$ket" > phien
     [ "$con" = 1 ] || return 0
     rm phien
-    case "$ket" in commit) commit ;; khac) echo khoi-phuc-cua-luot-khac > chu-thich ;; esac
+    case "$ket" in commit) commit ;; khac) echo khoi-phuc-cua-luot-khac > chu-thich ;; treo) touch treo ;; esac
 }
 bam() { printf %s "$1" | md5sum | cut -c1-32; }
 DAU="md5(coalesce(shobj_description(oid, 'pg_database'), ''))" CSDL="FROM pg_database WHERE datname = current_database()"
@@ -7307,9 +7307,9 @@ case "$*" in
                 -c) continue ;;
                 "SELECT 'dang-chay' FROM pg_stat_activity WHERE application_name LIKE 'khoi-phuc-%' LIMIT 1") [ ! -e phien ] || echo dang-chay ;;
                 "SELECT $DAU $CSDL") bam "$(cat chu-thich 2> /dev/null)" ;;
-                "SELECT CASE $DAU WHEN md5('"*"') THEN 'xong' WHEN '"*"' THEN 'nguyen' ELSE 'luot-khac' END $CSDL")
-                    moi="${cau#*WHEN md5(\'}" cu="${cau#*THEN \'xong\' WHEN \'}"
-                    case "$(bam "$(cat chu-thich 2> /dev/null)")" in "$(bam "${moi%%\'*}")") echo xong ;; "${cu%%\'*}") echo nguyen ;; *) echo luot-khac ;; esac ;;
+                "SELECT CASE $DAU WHEN md5('"*"') THEN 'xong' WHEN '"*"' THEN 'nguyen' ELSE '"*"' END $CSDL")
+                    moi="${cau#*WHEN md5(\'}" cu="${cau#*THEN \'xong\' WHEN \'}" khac="${cau#*ELSE \'}"
+                    case "$(bam "$(cat chu-thich 2> /dev/null)")" in "$(bam "${moi%%\'*}")") echo xong ;; "${cu%%\'*}") echo nguyen ;; *) echo "${khac%%\'*}" ;; esac ;;
                 *) echo "psql giả không hiểu câu này: $cau" >&2; exit 64 ;;
             esac
             nhip
@@ -7438,7 +7438,7 @@ def test_doi_ban_lenh_khoi_phuc_do_thi_hoi_csdl_roi_moi_ket_luan(tmp_path, hong,
 ])
 def test_doi_ban_step_5b_cua_8_1_ap_dung_anh_nginx(tmp_path, gan, rc_ap, ap):
     """Truyền biến ảnh ghim mà để rỗng, hay gọi trần khi cửa sổ này chưa đọc bản kê, thì thứ được áp là `qlts-nginx:local`: ảnh của bản lỗi."""
-    khoi = _RUNBOOK.read_text(encoding="utf-8").split("# Step 5b — ÁP nginx.")[1].split("# Step 6: Verify smoke")[0]
+    khoi = _doc(_RUNBOOK).split("# Step 5b — ÁP nginx.")[1].split("# Step 6: Verify smoke")[0]
     _ghi_tep(tmp_path / "scripts/nginx-apply.sh", f'echo "$1 ${{QLTS_NGINX_ANH_GHIM-khong-co-bien}}" > ap; exit {rc_ap}\n')
     kq = subprocess.run([_BASH, "-c", f"{gan}\nDOMAIN=ten-mien\n# {khoi}\necho DI-TIEP"], cwd=str(tmp_path), capture_output=True, text=True,
                         encoding="utf-8", errors="replace", timeout=60, env={k: v for k, v in os.environ.items() if "NGINX_ANH_GHIM" not in k})
@@ -7447,9 +7447,10 @@ def test_doi_ban_step_5b_cua_8_1_ap_dung_anh_nginx(tmp_path, gan, rc_ap, ap):
 
 
 @_can_bash_va_git
-@pytest.mark.parametrize("hong", ["treo", "phien-9999-commit"], ids=["docker-treo", "phien-chay-mai"])
+@pytest.mark.parametrize("hong", ["treo", "phien-9999-commit", "phien-18-treo"], ids=["docker-treo", "phien-chay-mai", "docker-treo-sat-han"])
 def test_doi_ban_hoi_lai_csdl_khong_qua_5_phut_nhu_da_hua(tmp_path, hong):
-    """Docker treo mà câu hỏi không có hạn, hay có hạn quá dài, thì người trực ngồi trước một màn hình đứng im trong lúc ứng dụng đang dừng."""
+    """Docker treo mà câu hỏi không có hạn, hay có hạn quá dài, thì người trực ngồi trước một màn hình đứng im trong lúc ứng dụng đang dừng.
+    Lâu nhất là khi nó treo từ sau câu thứ chín: câu thứ mười bắt đầu ở giây 225, ngay trước hạn 230, rồi mới bị cắt."""
     kq = _chay_step_3(tmp_path, hong=hong)
     assert _ket_cua_step_3(tmp_path, kq) == "chua-biet" and "tối đa 5 phút" in kq.stdout, _ra(kq)
     assert not (tmp_path / "hoi-khong-han").exists(), f"câu hỏi không có hạn: {_doc(tmp_path / 'hoi-khong-han')}"
