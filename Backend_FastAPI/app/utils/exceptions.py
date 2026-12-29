@@ -316,6 +316,22 @@ class ProfileLockedByDecisionError(ConflictError):
     detail = "Hồ sơ đã có tên trong Quyết định đã ký — thao tác bị chặn."
 
 
+class ProfileHeldByReviewSession(ProfileLockedByDecisionError):
+    """Hồ sơ đang GIỮ CHỖ ở một lần xét đã khoá: chỉ còn rút được, thao tác làm kết quả của lần xét không còn đúng thì bị
+    chặn (HTTP 409).
+
+    PHẢI là lớp CON của :class:`ProfileLockedByDecisionError`: router gói ``ConflictError`` thành ``HTTPException`` chỉ để
+    lớp ấy đi qua nguyên vẹn, lớp ngang hàng sẽ mất mã lỗi. ``sessions`` là các lần xét đang giữ chỗ (số, không dữ liệu cá
+    nhân), đi ra client; câu lỗi do nơi ném viết. KHÔNG nhận ``context``: duyệt / từ chối theo lô hiện ``str(lỗi)`` ở từng mục."""
+
+    error_code = "PROFILE_HELD_BY_REVIEW_SESSION"
+    detail = "Hồ sơ đang giữ chỗ ở một lần xét đã khoá — thao tác bị chặn."
+
+    def __init__(self, detail: Optional[str] = None, *, sessions: list[Dict[str, int]]):
+        super().__init__(detail, public_payload={"sessions": sessions})
+        self.sessions = sessions
+
+
 #: Owner 22-11 (``QUYET-DINH-OWNER-THCS-CAU-409``) DUYỆT NGUYÊN CÂU — lưu form hồ sơ bằng bản đã cũ (``update_profile``).
 #: Không đổi chữ nào (test khoá nguyên văn).
 PROFILE_VERSION_CONFLICT_SAVE_DETAIL = (

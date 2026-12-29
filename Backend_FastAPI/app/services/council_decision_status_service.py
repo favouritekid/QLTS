@@ -22,19 +22,27 @@ hoặc dấu AppSheet (C4, C5, J1 dòng 12, E1) — trừ cạnh ``withdrawal_pe
 hoàn xong — C3 "trừ khỏi số đã dùng khi rút xong hẳn"). Lần xét mới (dựng bộ, ghi nhận, công bố theo
 nguyện vọng) bị CHẶN khi HL / CQ / dấu AppSheet (N10, C7, N11, N13, E1), và khi em đang giữ chỗ ở một lần xét đã khoá.
 
+Em ĐANG GIỮ CHỖ (``held_session_id``): chỉ còn rút được. Luật viết theo kiểu CHO PHÉP (:data:`HELD_SEAT_ALLOWED_TARGETS`) nên trạng
+thái thêm sau này tự bị chặn. Mọi chốt hỏi KHI ĐANG GIỮ dòng hồ sơ: bước khoá lần xét cũng giữ dòng ấy, nên bên đến sau luôn thấy
+việc bên trước vừa làm.
+
 Tầng chủ sở hữu luật trạng thái: :func:`check_status_transition`, gọi TỪ ``transition`` — chỗ ghi
 ``profile.status`` DUY NHẤT (``admission_state_service.py``; lint ``check_status_assignment``).
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Dict, Iterable, Optional, Sequence
 
+import structlog
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import SYSTEM_CONSULTATION_METHOD
 from app.models.council_document import APPSHEET_MARK_PREFIX, SQL_DECISION_STATE_COLUMNS
 from app.services.council_set_gate_service import decision_state_block_reason
-from app.utils.exceptions import ProfileLockedByDecisionError
+from app.services.quota_occupancy_service import HeldSeat, sessions_holding
+from app.utils.exceptions import ProfileHeldByReviewSession, ProfileLockedByDecisionError
+
+log = structlog.get_logger(__name__)
 
 HAS_EFFECTIVE_DECISION = "co_qd_hieu_luc"
 AWAITING_ADMIN = "cho_admin_quyet"
@@ -45,6 +53,14 @@ NO_DECISION = "chua_co_qd"
 LOCKED_TARGETS = frozenset({"draft", "rejected", "withdrawal_pending", "withdrawn"})
 #: Cạnh được miễn: chốt rút khi hoàn tiền xong (``payment_service`` → ``_finalize_withdrawn``).
 EXEMPT_TRANSITIONS = frozenset({("withdrawal_pending", "withdrawn")})
+#: Hai đích DUY NHẤT còn đi được khi hồ sơ đang giữ chỗ ở một lần xét đã khoá.
+HELD_SEAT_ALLOWED_TARGETS = frozenset({"withdrawal_pending", "withdrawn"})
+#: Thao tác qua được lớp kiểm SỚM khi đang giữ chỗ — đều dẫn tới hai đích trên.
+HELD_SEAT_ALLOWED_OPERATIONS = frozenset({"rut_ho_so", "tao_link_rut"})
+#: Câu 409 của hồ sơ đang giữ chỗ (``%s`` = các lần xét). Nêu lần xét, không nêu họ tên.
+HELD_PROFILE_MESSAGE = (
+    "Hồ sơ đang giữ chỗ ở lần xét %s nên chưa làm được thao tác này. Muốn làm thì mở khoá lần xét ấy trước."
+)
 
 
 @dataclass(frozen=True)
@@ -153,15 +169,46 @@ def _block(state: DecisionState, message: str, operation: str) -> ProfileLockedB
     )
 
 
+def held_seat_error(seats: Iterable[HeldSeat], message: str) -> ProfileHeldByReviewSession:
+    """Lỗi 409 "đang giữ chỗ" — MỘT chỗ dựng cho mọi chốt (hồ sơ, họ tên ở khách). Nêu MỌI lần xét trong ``seats``, mỗi lần một lượt, theo
+    năm rồi số; ``message`` có một chỗ ``%s`` cho danh sách ấy."""
+    unique = sorted(set(seats), key=lambda s: (s.academic_year, s.seq_no, s.session_id))
+    return ProfileHeldByReviewSession(
+        message % ", ".join("số %d năm %d" % (s.seq_no, s.academic_year) for s in unique),
+        sessions=[
+            {"session_id": s.session_id, "seq_no": s.seq_no, "academic_year": s.academic_year} for s in unique
+        ],
+    )
+
+
+async def _raise_if_held(db: AsyncSession, profile_id: int, operation: str) -> None:
+    """Em đang giữ chỗ ⇒ 409 kèm các lần xét. Nơi gọi PHẢI đang giữ dòng hồ sơ."""
+    seats = (await sessions_holding(db, [profile_id])).get(int(profile_id))
+    if seats:
+        log.info(
+            "council_decision_status.held_profile_blocked",
+            profile_id=int(profile_id),
+            operation=operation,
+            session_ids=[s.session_id for s in seats],
+        )
+        raise held_seat_error(seats, HELD_PROFILE_MESSAGE)
+
+
 async def check_status_transition(
     db: AsyncSession, profile_id: int, from_status: Optional[str], to_status: str
 ) -> None:
-    """CHỐT chuyển trạng thái (tầng chủ sở hữu — gọi từ ``transition``): đích bị khoá + hồ sơ HL / dấu
-    AppSheet ⇒ :class:`DecisionLocksProfile`. Khoá hồ sơ ``FOR UPDATE`` trước khi đọc."""
-    if to_status not in LOCKED_TARGETS or (from_status, to_status) in EXEMPT_TRANSITIONS:
+    """CHỐT chuyển trạng thái (tầng chủ sở hữu — gọi từ ``transition``): hồ sơ đang giữ chỗ mà đích không phải hai đích rút, hoặc đích
+    bị khoá + hồ sơ HL / dấu AppSheet ⇒ 409. Khoá hồ sơ ``FOR UPDATE`` trước khi đọc."""
+    held_rule_applies = to_status not in HELD_SEAT_ALLOWED_TARGETS
+    decision_rule_applies = (
+        to_status in LOCKED_TARGETS and (from_status, to_status) not in EXEMPT_TRANSITIONS
+    )
+    if not (held_rule_applies or decision_rule_applies):
         return
     state = await single_profile(db, profile_id, lock=True)
-    if state.locks_status:
+    if held_rule_applies and state.held_session_id is not None:
+        await _raise_if_held(db, profile_id, "chuyen_trang_thai")
+    if decision_rule_applies and state.locks_status:
         raise _block(
             state,
             "Hồ sơ đã có tên trong Quyết định đã ký (hoặc mang dấu đã trúng tuyển theo Quyết định "
@@ -177,6 +224,8 @@ async def early_check_status_lock(
     luật với :func:`check_status_transition`, báo lỗi trước khi tự lập yêu cầu hoàn / từ chối yêu cầu
     hoàn. Tầng chủ sở hữu vẫn là chốt chuyển trạng thái."""
     state = await single_profile(db, profile_id, lock=True)
+    if operation not in HELD_SEAT_ALLOWED_OPERATIONS and state.held_session_id is not None:
+        await _raise_if_held(db, profile_id, operation)
     if state.locks_status:
         raise _block(
             state,
@@ -188,9 +237,12 @@ async def early_check_status_lock(
 
 
 async def check_new_admission(db: AsyncSession, profile_id: int, operation: str) -> None:
-    """Công bố theo nguyện vọng (một lần xét) — chặn HL / CQ / dấu AppSheet (N11, C7, E1)."""
+    """Công bố theo nguyện vọng (một lần xét) — chặn em đang giữ chỗ (nêu lần xét), HL / CQ / dấu AppSheet (N11, C7, E1)."""
     state = await single_profile(db, profile_id, lock=True)
-    if state.blocks_new_admission:
+    if state.held_session_id is not None:
+        await _raise_if_held(db, profile_id, operation)
+    # Lý do "đang giữ chỗ" đã xét ở trên; phần còn lại là các lý do của Quyết định.
+    if replace(state, held_session_id=None).blocks_new_admission:
         raise _block(
             state,
             "Hồ sơ đã có tên trong Quyết định đã ký, đang chờ Admin quyết sau khi Quyết định bị huỷ, "
