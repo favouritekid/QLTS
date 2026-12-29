@@ -27,7 +27,7 @@ Ba luật dễ làm sai:
 * ``admin_add`` KHÔNG trả lời thay câu dân tộc và câu ngành ngừng. Hai câu ấy đọc ở cột ``ethnic_priority_state`` và ở phần tử
   ``per_choice`` của chính nguyện vọng, không đọc ``flags`` hay mã lý do: với em dưới sàn hai nơi ấy không ghi.
 * Câu trả lời ĐÃ CŨ thì vướng, không bị bỏ qua im lặng. "Loại" và điều chỉnh của Admin là quyết định chứ không phải trả lời câu máy hỏi, nên
-  hễ đã cũ là vướng, kể cả khi máy thấy em đạt.
+  hễ đã cũ là vướng, kể cả khi máy thấy em đạt. "Admin loại ra" đã cũ thì chỉ vướng đúng điều ấy tới khi Admin quyết lại.
 * Mã lý do lạ ở dòng ⇒ vướng. Máy xét thêm mã mà quên thêm ở đây thì em ấy không lặng lẽ thành trúng.
 """
 from __future__ import annotations
@@ -378,12 +378,15 @@ def _verdict(
 @dataclass(frozen=True)
 class _Standing:
     """Tình trạng quyết định của em trước khi hỏi từng câu. ``removed_by`` / ``excluded_by``: dòng đang làm em bị loại (bước 1).
-    ``admin_add``: "Admin cho vào" còn dùng được. ``adjustment_stale``: Admin có điều chỉnh mà không còn dùng được."""
+    ``admin_add``: "Admin cho vào" còn dùng được. ``adjustment_stale``: Admin có điều chỉnh mà không còn dùng được. ``only_admin_left``: điều
+    chỉnh đã cũ mà quyết định đang có về em vẫn là "loại" (chính "Admin loại ra" ấy, hoặc "Loại" còn dùng được của Ban thư ký) ⇒ chỉ còn việc
+    của Admin, Ban thư ký không phải trả lời câu nào trong lúc chờ."""
 
     removed_by: Optional[ReadSelection]
     excluded_by: Optional[ReadSelection]
     admin_add: Optional[ReadSelection]
     adjustment_stale: bool
+    only_admin_left: bool = False
 
     @property
     def out(self) -> Optional[ReadSelection]:
@@ -402,7 +405,8 @@ def _standing(row: OutcomeRow, answers: Mapping[str, ReadSelection]) -> _Standin
         # Máy đã xếp em vào một nguyện vọng thì Admin chỉ cho vào chính nguyện vọng ấy; trỏ nguyện vọng khác ⇒ như điều chỉnh đã cũ.
         if row.considered_choice_id is None or adjustment.choice_id == row.considered_choice_id:
             return _Standing(None, None, adjustment, False)
-    return _Standing(None, None, None, True)
+    still_out = adjustment.kind == SELECTION_ADMIN_REMOVE or (exclusion is not None and not exclusion.is_stale)
+    return _Standing(None, None, None, True, only_admin_left=still_out)
 
 
 def _asked_choice(row: OutcomeRow, standing: _Standing) -> Optional[RowChoice]:
@@ -447,19 +451,18 @@ def _blocker_order(blocker: ProfileBlocker) -> Tuple[int, int]:
 
 
 def profile_outcome(row: OutcomeRow, answers: Mapping[str, ReadSelection]) -> ProfileOutcome:
-    """Kết quả cuối của một em (ba bước ở đầu tệp). Nêu HẾT điều vướng, không dừng ở cái đầu."""
+    """Kết quả cuối của một em (ba bước ở đầu tệp). Nêu HẾT điều vướng, không dừng ở cái đầu; trừ khi chỉ còn chờ Admin
+    (``_Standing.only_admin_left``) thì nêu đúng một điều ấy."""
     standing = _standing(row, answers)
     if standing.out is not None:
         source = DECISION_SOURCE_ADMIN if standing.removed_by is not None else DECISION_SOURCE_SECRETARY
         return ProfileOutcome(row.profile_id, REVIEW_OUTCOME_EXCLUDED, source, (standing.out.id,), row.placed)
 
+    if standing.only_admin_left:
+        return ProfileOutcome(row.profile_id, None, None, (), row.placed, (ProfileBlocker(BLOCK_ADJUSTMENT_STALE),))
+
     admin_add, exclusion = standing.admin_add, answers.get(SELECTION_QUESTION_EXCLUDE)
-    blockers: List[ProfileBlocker] = []
-    if standing.adjustment_stale:
-        blockers.append(ProfileBlocker(BLOCK_ADJUSTMENT_STALE))
-        if exclusion is not None and not exclusion.is_stale:
-            # Ban thư ký đã nói "Loại" và câu ấy còn dùng được: việc còn lại chỉ của Admin, đừng bắt Ban thư ký trả lời thêm câu nào.
-            return ProfileOutcome(row.profile_id, None, None, (), row.placed, tuple(blockers))
+    blockers: List[ProfileBlocker] = [ProfileBlocker(BLOCK_ADJUSTMENT_STALE)] if standing.adjustment_stale else []
     if admin_add is None and exclusion is not None:
         blockers.append(ProfileBlocker(BLOCK_ANSWER_STALE, SELECTION_QUESTION_EXCLUDE))
 
@@ -607,10 +610,12 @@ def answers_needed_if_added(
 
 @dataclass(frozen=True)
 class QuestionState:
-    """Một câu hỏi của Ban thư ký trên màn chi tiết của em. ``required``: phải trả lời thì em mới có kết quả. ``in_advance``: em dưới sàn, trả
-    lời trước phòng khi Admin cho vào. ``kinds``: loại ghi được lúc này. ``answer``: câu trả lời đang có, kể cả đã cũ."""
+    """Một câu hỏi của Ban thư ký trên màn chi tiết của em. ``asked``: máy đang hỏi câu này. ``required``: phải trả lời thì em mới có kết quả;
+    máy có hỏi mà "Admin cho vào" đã gỡ câu ấy, hoặc em chỉ còn chờ Admin, thì không. ``in_advance``: em dưới sàn, trả lời trước phòng khi
+    Admin cho vào. ``kinds``: loại ghi được lúc này. ``answer``: câu trả lời đang có, kể cả đã cũ."""
 
     question: str
+    asked: bool
     required: bool
     in_advance: bool
     kinds: Tuple[str, ...]
@@ -618,16 +623,21 @@ class QuestionState:
 
 
 def question_states(row: OutcomeRow, answers: Mapping[str, ReadSelection]) -> Tuple[QuestionState, ...]:
-    """Bốn câu của Ban thư ký, đúng thứ tự. Câu nào ``required`` và ``in_advance`` đều sai, ``kinds`` rỗng, không có câu trả lời thì màn không
-    cần hiện."""
+    """Bốn câu của Ban thư ký, đúng thứ tự. Câu nào máy không hỏi, ``kinds`` rỗng, không có câu trả lời thì màn không cần hiện."""
     standing = _standing(row, answers)
-    asked: Sequence[str] = () if standing.out is not None else asked_questions(row, _asked_choice(row, standing))
+    choice = _asked_choice(row, standing)
+    asked: Sequence[str] = () if standing.out is not None else asked_questions(row, choice)
+    # Cùng phép kiểm với ``profile_outcome``: giả sử chưa có câu trả lời nào, câu này có làm em vướng không.
+    blocking = {
+        q for q in asked if _verdict(q, asked=True, choice=choice, answer=None, admin_add=standing.admin_add).blocker is not None
+    }
     advance = row.considered_choice_id is None and standing.admin_add is None
     applicable = applicable_kinds(row, answers)
     return tuple(
         QuestionState(
             question=question,
-            required=question in asked and not advance,
+            asked=question in asked,
+            required=question in blocking and not advance and not standing.only_admin_left,
             in_advance=question in asked and advance,
             kinds=tuple(k for k in applicable if SELECTION_QUESTION_BY_KIND[k] == question),
             answer=answers.get(question),

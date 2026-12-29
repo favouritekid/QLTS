@@ -656,13 +656,22 @@ def _route_keys(route, path_prefix: str = "") -> tuple:
     return tuple(sorted(f"{m} {path_prefix}{route.path}" for m in (route.methods or ())))
 
 
-#: S1 — route mà thân yêu cầu mang số CCCD (danh sách dán) hoặc có thể mang số CCCD dán nhầm (ô tìm của bảng kiểm): phản hồi 422
-#: không lặp lại giá trị gửi lên (``input`` / ``ctx`` / ``msg`` thô của Pydantic) — cùng cách chuẩn hoá với route nhận mật khẩu. Khoá ``"<METHOD> <path>"``. Nhật ký 422 của MỌI
-#: route vốn đã bỏ giá trị.
+#: Route mà thân yêu cầu có thể mang dữ liệu của một học sinh cụ thể: phản hồi 422 không lặp lại giá trị gửi lên (``input`` / ``ctx`` /
+#: ``msg`` thô của Pydantic) — cùng cách chuẩn hoá với route nhận mật khẩu. Khoá ``"<METHOD> <path>"``. Nhật ký 422 của MỌI route vốn đã
+#: bỏ giá trị. Hai loại:
+#:
+#: * số CCCD: danh sách dán, và ô tìm của bảng kiểm (dán nhầm);
+#: * lý do tự gõ về một em, có thể ghi cả họ tên: lựa chọn của Ban thư ký, điều chỉnh của Admin, bỏ em, sửa dấu "đưa nhầm", huỷ lần xét.
+#:   Lỗi ở một trường khác cũng kéo theo lý do: phép kiểm cả thân đưa nguyên thân vào ``input``.
 NO_ECHO_422_ROUTES: frozenset = frozenset(
     {
         "POST /api/admission-config/review-sessions/{session_id}/members/preview",
         "POST /api/admission-config/review-sessions/{session_id}/members/search",
+        "PUT /api/admission-config/review-sessions/{session_id}/selections/{profile_id}",
+        "PUT /api/admission-config/review-sessions/{session_id}/adjustments/{profile_id}",
+        "POST /api/admission-config/review-sessions/{session_id}/members/{member_id}/remove",
+        "POST /api/admission-config/review-sessions/{session_id}/members/{member_id}/removal-mark",
+        "POST /api/admission-config/review-sessions/{session_id}/cancel",
     }
 )
 

@@ -8,6 +8,7 @@ Luật (ai trúng, vướng gì, chọn được gì) có ca thuần ở ``test_
 """
 from __future__ import annotations
 
+import json
 from functools import partial
 
 import pytest
@@ -57,7 +58,7 @@ from tests.api.s2_tro_giup import (
     sua_dau,
     vuong,
 )
-from tests.fixtures.lan_xet_da_khoa import khoa_tu_luot_kiem
+from tests.fixtures.lan_xet_da_khoa import chep_luot_kiem, khoa_tu_luot_kiem
 
 pytestmark = pytest.mark.integration
 
@@ -263,6 +264,23 @@ async def test_kiem_xong_thi_dem_du_tung_em_tung_nganh_tung_nhom_tung_duong_xet(
     assert [(p["admission_path_id"], p["admitted"], p["would_exceed"]) for p in kq["paths"]] == [(d["duong"]["oto_cd"], 2, False)]
 
 
+async def test_nhom_da_vuot_tran_tu_truoc_thi_bang_va_danh_sach_dieu_vuong_noi_mot(client, admin_token_headers, d):
+    """Trần nhóm Dược hạ xuống dưới số đã dùng, em Dược của lần này lại bị loại: dòng của nhóm báo vượt thì danh sách điều vướng cũng phải
+    nêu, nếu không người bấm thấy "vượt" mà không ai chặn."""
+    h = admin_token_headers
+    nhom = d["nhom"]["duoc_cd"]
+    _, thap = pids = await gieo(d, SACH, DUOI_SAN)
+    await _duyet_kieu_cu(d, "duoc_cd", "duoc_cd")
+    await sql("UPDATE admission_quota_group SET ceiling = 0 WHERE id = :g", g=nhom)
+    sid = await dung(client, h, d, pids)
+    ok(await chon(client, h, sid, thap, LOAI, ly_do=LY_DO))
+    kq = await ket_qua(client, h, sid)
+    assert {g["group_id"]: (g["used"], g["admitted"], g["would_exceed"]) for g in kq["groups"]} == {
+        d["nhom"]["oto_cd"]: (0, 1, False), nhom: (1, 0, True),
+    }
+    assert [(b["group_id"], b["blocks_lock"]) for b in kq["blockers"] if b["code"] == "group_ceiling_exceeded"] == [(nhom, True)]
+
+
 async def test_dieu_vuong_neu_dung_em_kem_ma_ho_so(client, admin_token_headers, d):
     h = admin_token_headers
     _, dan_toc, thieu, thap = pids = await gieo(d, SACH, DAN_TOC, THIEU_HOC_PHI, DUOI_SAN)
@@ -385,6 +403,83 @@ async def test_bo_lua_chon_thi_em_ve_dung_de_xuat_cua_may_va_lich_su_con_nguoi_c
     assert [(x["kind"], x["decided_by_user_id"], x["decided_at"] is not None) for x in su] == [
         ("clear_seat", admin_user_in_db["id"], True), (CHO, admin_user_in_db["id"], True),
     ]
+
+
+async def _co_lua_chon(client, h, sid: int) -> bool:
+    return ok(await client.get(f"{P}/{sid}", headers=h))["has_selections"]
+
+
+async def test_co_lua_chon_hay_chua_doc_thang_o_ban_ghi_lan_xet(client, admin_token_headers, d):
+    """Màn nhắc "sửa danh sách thì phải chọn lại" theo cờ này, không tải cả danh sách lựa chọn về. Câu đã cũ vẫn tính; bỏ hết, hoặc em ấy đã
+    ra khỏi danh sách, thì thôi."""
+    h = admin_token_headers
+    sid, a, b = await tranh_cho(client, h, d)
+    assert await _co_lua_chon(client, h, sid) is False
+    ok(await chon(client, h, sid, a, CHO))
+    assert await _co_lua_chon(client, h, sid) is True
+    await _giam_chi_tieu(client, h, d, sid)
+    assert await _co_lua_chon(client, h, sid) is True
+    await dat_chi_tieu(d, 1)
+    await kiem_lai(client, h, sid)
+    ok(await bo_chon(client, h, sid, a, "seat"))
+    assert await _co_lua_chon(client, h, sid) is False
+    ok(await dieu_chinh(client, h, sid, b, "admin_remove"))
+    assert await _co_lua_chon(client, h, sid) is True
+    assert (await bo_em(client, h, sid, b))["has_selections"] is False
+
+
+async def test_lan_xet_toan_nam_cung_bao_co_lua_chon(client, admin_token_headers, d):
+    h = admin_token_headers
+    a, _ = await gieo(d, SACH, SACH)
+    await dat_chi_tieu(d, 1)
+    sid = await lan_xet_san(client, h, d, scope_kind="year")
+    luot = (await chay(client, h, sid, 2)).json()["id"]
+    assert await _co_lua_chon(client, h, sid) is False
+    bam = (await sql("SELECT row_hash FROM admission_review_row WHERE run_id = :r AND profile_id = :p", r=luot, p=a)).scalar_one()
+    than = {"kind": CHO, "note": None, "based_on_run_id": luot, "based_on_row_hash": bam, "supersedes_id": None}
+    ok(await client.put(f"{P}/{sid}/selections/{a}", headers=h, json=than))
+    assert await _co_lua_chon(client, h, sid) is True
+
+
+async def test_luot_kiem_cua_ban_phan_mem_cu_van_cho_doc_cau_da_tra_loi(client, admin_token_headers, d):
+    """Đổi bản phần mềm giữa lúc đang xét: màn chi tiết vẫn nêu câu đã trả lời và điều chỉnh đang có, chỉ là không nút nào bấm được."""
+    h = admin_token_headers
+    sid, a, _ = await tranh_cho(client, h, d)
+    da_chon = ok(await chon(client, h, sid, a, CHO))
+    vao = ok(await dieu_chinh(client, h, sid, a, "admin_add"))
+    async with csdl.engine.begin() as conn:
+        await chep_luot_kiem(conn, da_chon["based_on_run_id"], luat="gd2c-list-2")
+    khoi = (await em(client, h, sid, a))["decision"]
+    assert (khoi["rule_outdated"], khoi["outcome"], khoi["adjustment"]["current"]["id"]) == (True, None, vao["id"])
+    assert [(q["question"], q["answer"]["id"], q["options"], q["can_clear"]) for q in khoi["questions"]] == [("seat", da_chon["id"], [], False)]
+
+
+# ═══════════════════════════════════════════ lỗi 422 không lặp lại lý do đã gõ ═══════════════════════════════════════════
+HO_TEN_GIA = "Nguyễn Thị Giả Danh"
+LY_DO_DAI = "x" * 501
+
+THAN_HONG = {
+    "chon_so_dong_sai": ("PUT", "/selections/1", {
+        "kind": CHO, "based_on_row_hash": "a" * 64, "supersedes_id": None, "based_on_run_id": 0, "note": HO_TEN_GIA}),
+    "chon_ly_do_qua_dai": ("PUT", "/selections/1", {
+        "kind": CHO, "based_on_row_hash": "a" * 64, "supersedes_id": None, "note": HO_TEN_GIA + LY_DO_DAI}),
+    # Phép kiểm cả thân đưa NGUYÊN thân, kèm lý do, vào lỗi.
+    "dieu_chinh_thieu_nguyen_vong": ("PUT", "/adjustments/1", {
+        "kind": "admin_add", "choice_id": None, "note": HO_TEN_GIA, "based_on_run_id": 1, "based_on_row_hash": "a" * 64, "supersedes_id": None}),
+    "bo_em_ly_do_qua_dai": ("POST", "/members/1/remove", {"reason": HO_TEN_GIA + LY_DO_DAI, "version": 1}),
+    "sua_dau_ly_do_qua_dai": ("POST", "/members/1/removal-mark", {"as_mistake": True, "reason": HO_TEN_GIA + LY_DO_DAI, "version": 1}),
+    "huy_ly_do_qua_dai": ("POST", "/cancel", {"reason": HO_TEN_GIA + LY_DO_DAI * 5, "version": 1}),
+    "huy_khoa_la": ("POST", "/cancel", {"reason": "Lý do giả", "version": 1, "ghi_chu": HO_TEN_GIA}),
+}
+
+
+@pytest.mark.parametrize("ten", THAN_HONG)
+async def test_loi_422_khong_lap_lai_ly_do_da_go(client, admin_token_headers, d, ten):
+    """Lý do tự gõ có thể ghi họ tên một em. Máy chủ từ chối thân thì chỉ nói trường nào sai, không gửi trả lại chữ đã gõ."""
+    phuong_thuc, duoi, than = THAN_HONG[ten]
+    r = await goi(client, admin_token_headers, (phuong_thuc, f"{P}/1{duoi}", than))
+    assert r.status_code == 422, r.text
+    assert HO_TEN_GIA not in json.dumps(r.json(), ensure_ascii=False)
 
 
 async def test_bo_cau_chua_ai_tra_loi_thi_409_khong_ghi(client, admin_token_headers, d):

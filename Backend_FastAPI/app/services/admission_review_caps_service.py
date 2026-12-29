@@ -22,7 +22,7 @@ import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.admission_review import REVIEW_SCOPE_KINDS
-from app.models.admission_review_session_cap import CAP_LABEL_MAX
+from app.models.admission_review_session_cap import CAP_LABEL_MAX, normalized_cap_label
 from app.repositories import admission_review_member_repository as member_repo
 from app.repositories import admission_review_repository as review_repo
 from app.services import admission_review_errors as errors
@@ -136,21 +136,41 @@ def other_on_paper_out(other: Optional[PaperOther]) -> Optional[Dict[str, Any]]:
     }
 
 
+def _free_label(name: str, taken: Set[str]) -> str:
+    """``name`` dưới dạng lưu; đã có trong ``taken`` (tên viết thường) thì thêm " (2)", " (3)"… ở cuối, vẫn trong ``CAP_LABEL_MAX``. Cổng lưu từ
+    chối hai tên trùng nhau, nên tên điền sẵn mà trùng là khoá cả màn nhập."""
+    base, n = normalized_cap_label(name), 1
+    label = normalized_cap_label(base[:CAP_LABEL_MAX])
+    while label.casefold() in taken:
+        n += 1
+        tail = " (%d)" % n
+        label = normalized_cap_label(base[: CAP_LABEL_MAX - len(tail)] + tail)
+    return label
+
+
 def _paper_only(board: PaperBoard) -> List[Dict[str, Any]]:
     """Các dòng theo tên, rồi các dòng theo học vụ mà học vụ nay không còn hợp lệ: tên điền sẵn, lưu lại là thành dòng theo tên. Giữ chúng ở
-    đây để tổng trên màn luôn đủ, và để người nhập không phải gõ lại số đã có."""
-    lost = sorted((board.majors[ai] for ai in set(board.caps.by_academic_info) - board.accepted), key=major_order)
-    return [
-        *({"major_label": label, "max_admissions": n, "from_removed_major": False} for label, n in board.caps.by_label),
-        *(
-            {
-                "major_label": major_name_text(ref)[:CAP_LABEL_MAX],
-                "max_admissions": board.caps.by_academic_info[ref.offering_academic_info_id],
-                "from_removed_major": True,
-            }
-            for ref in lost
-        ),
+    đây để tổng trên màn luôn đủ, và để người nhập không phải gõ lại số đã có. Dòng sau kèm học vụ gốc: màn nhập đang soạn số của chính học
+    vụ ấy thì nối lại được, không mất số vừa gõ."""
+    out: List[Dict[str, Any]] = [
+        {"major_label": label, "max_admissions": n, "from_removed_major": False, "offering_academic_info_id": None}
+        for label, n in board.caps.by_label
     ]
+    taken = {label.casefold() for label, _ in board.caps.by_label}
+    lost = (board.majors[ai] for ai in set(board.caps.by_academic_info) - board.accepted)
+    for ref in sorted(lost, key=major_order):
+        major = ref.offering_academic_info_id
+        label = _free_label(major_name_text(ref), taken)
+        taken.add(label.casefold())
+        out.append(
+            {
+                "major_label": label,
+                "max_admissions": board.caps.by_academic_info[major],
+                "from_removed_major": True,
+                "offering_academic_info_id": major,
+            }
+        )
+    return out
 
 
 def _removed_members(session: Any, board: PaperBoard, *, can_correct: bool) -> List[Dict[str, Any]]:

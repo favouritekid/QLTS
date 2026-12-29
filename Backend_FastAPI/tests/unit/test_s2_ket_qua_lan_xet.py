@@ -184,6 +184,43 @@ def test_em_bi_loai_khong_tinh_vao_cho_cua_nhom():
     assert (kq.blockers, dict(kq.group_admitted)) == ((), {NHOM: 1})
 
 
+NHOM_KHAC = 99
+
+
+def _hai_nhom(em, *, nhom, nhom_khac, **ghi_de):
+    """``HV1`` ở ``NHOM``, ``HV2`` ở nhóm khác."""
+    return _lan_xet(em, group_of_major={HV1: NHOM, HV2: NHOM_KHAC}, groups={NHOM: nhom, NHOM_KHAC: nhom_khac}, **ghi_de)
+
+
+def test_nhom_da_vuot_tran_tu_truoc_thi_chan_ke_ca_khi_moi_em_cua_nhom_ay_bi_loai():
+    """Trần hạ sau khi đã dùng: 6 + 0 vẫn lớn hơn 5. Nhóm kia có em trúng nên lần xét không vướng gì khác."""
+    em = {1: DA_LOAI(1), 2: (_dong_cua(2, (15, HV2)), [])}
+    kq = _hai_nhom(em, first_choices={1: HV1, 2: HV2}, nhom=P.SeatUse(limit=5, used=6), nhom_khac=P.SeatUse(100, 0))
+    assert [(b.code, b.group_id, dict(b.counts)) for b in kq.blockers] == [
+        ("group_ceiling_exceeded", NHOM, {"used": 6, "admitted": 0, "limit": 5})
+    ]
+    assert (kq.exceeded_groups, dict(kq.group_admitted)) == ({NHOM}, {NHOM: 0, NHOM_KHAC: 1})
+
+
+def test_nhom_chi_co_o_nguyen_vong_khac_cua_em_thi_khong_keo_vao():
+    """Em trúng nguyện vọng một; nhóm của nguyện vọng hai đã vượt trần từ trước là chuyện của lần xét khác."""
+    em = {1: (_dong_cua(1, (15, HV1), (15, HV2)), [])}
+    kq = _hai_nhom(em, nhom=P.SeatUse(100, 0), nhom_khac=P.SeatUse(limit=5, used=6))
+    assert (kq.blockers, kq.exceeded_groups) == ((), frozenset())
+
+
+def test_chua_kiem_van_neu_nhom_da_vuot_tran():
+    """Kiểm xong cũng không khoá được: nói sớm để Admin nâng trần trước."""
+    kq = _lan_xet({}, run_blocker="run_missing", first_choices={1: HV1}, groups={NHOM: P.SeatUse(limit=5, used=6)})
+    assert set(_ma(kq)) == {"run_missing", "group_ceiling_exceeded"}
+
+
+def test_duong_xet_da_vuot_tu_truoc_thi_canh_bao_ke_ca_khi_lan_nay_khong_em_nao_trung_o_do():
+    kq = _lan_xet({1: DA_LOAI(1)}, paths={DUONG: P.SeatUse(limit=5, used=6)})
+    assert dict(_muc(kq, "path_over_quota").counts) == {"used": 6, "admitted": 0, "limit": 5}
+    assert (kq.exceeded_paths, _lan_xet({1: DAT(1)}).exceeded_paths) == ({DUONG}, frozenset())
+
+
 @pytest.mark.parametrize(
     "ghi_de, ma",
     [
@@ -273,6 +310,26 @@ def test_nhap_nham_so_cua_hai_nganh_thi_canh_bao_dung_hai_nganh_va_van_de_xuat_d
 def test_nganh_ngoai_danh_sach_nhan_thi_so_gop_mot_hang_khong_ghep_theo_ten():
     giay = _giay({1: HV1, 2: KHAC_NAM, 3: None}, caps={HV1: 1}, theo_ten=[("Tên A", 1), ("Tên B", 1)])
     assert (giay.other, [m.differs for m in giay.majors]) == (P.PaperOther(2, 2, 0, False), [False])
+
+
+def test_hang_gop_chua_nhap_dong_nao_khac_voi_da_nhap_so_0():
+    """Hai ca cùng cộng ra 0. Chỉ một ca là có người đã đọc giấy và ghi 0, dù ghi theo tên hay theo học vụ nay đã xoá."""
+    khac = {1: HV1, 2: KHAC_NAM}
+    assert _giay(khac, caps={HV1: 1}).other == P.PaperOther(None, 1, 0, True)
+    assert _giay(khac, caps={HV1: 1}, theo_ten=[("Tên A", 0)]).other == P.PaperOther(0, 1, 0, True)
+    assert _giay(khac, caps={HV1: 1, KHAC_NAM: 0}).other == P.PaperOther(0, 1, 0, True)
+    assert _giay({1: HV1}, caps={HV1: 1}, theo_ten=[("Tên A", 0)]).other == P.PaperOther(0, 0, 0, False)
+
+
+def test_hang_nao_chua_nhap_so_thi_dieu_lech_khong_ghi_so_0():
+    """Ghi "trên Quyết định 0 em" cho một hàng chưa ai nhập là bịa số của giấy. ``HV2`` chỉ còn em đã bỏ."""
+    giay = _giay({1: HV1, 2: KHAC_NAM}, bo=[(3, HV2, False)], caps={HV1: 2})
+    kq = _lan_xet({1: DAT(1)}, paper=giay, session_caps={HV1: 2})
+    assert {b.offering_academic_info_id: dict(b.counts) for b in kq.blockers if b.code == "session_cap_differs"} == {
+        HV1: {"on_paper": 2, "in_list": 1, "removed_counted": 0},
+        HV2: {"in_list": 0, "removed_counted": 1},
+        None: {"in_list": 1, "removed_counted": 0},
+    }
 
 
 def test_hang_gop_lech_thi_canh_bao_sau_cung_khong_kem_nganh():

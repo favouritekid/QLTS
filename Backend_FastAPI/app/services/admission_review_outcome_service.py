@@ -134,7 +134,7 @@ def _groups_out(seats: _Seats, result: SessionOutcome, *, open_session: bool) ->
                 "used": used["used"],
                 "held": used["held"],
                 "admitted": admitted,
-                "would_exceed": open_session and occupancy.group_over_ceiling(used["used"], admitted, int(g.ceiling)),
+                "would_exceed": open_session and int(g.id) in result.exceeded_groups,
             }
         )
     return out
@@ -154,7 +154,7 @@ def _paths_out(
                 "quota": use.limit,
                 "used": use.used,
                 "admitted": admitted,
-                "would_exceed": open_session and use.limit is not None and use.used + admitted > use.limit,
+                "would_exceed": open_session and path_id in result.exceeded_paths,
             }
         )
     return sorted(

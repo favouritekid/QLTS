@@ -19,7 +19,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import AbstractSet, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import AbstractSet, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from app.models.admission_review import REVIEW_OUTCOME_ADMITTED, REVIEW_OUTCOME_EXCLUDED
 from app.models.admission_review_selection import SELECTION_QUESTIONS
@@ -79,9 +79,9 @@ class PaperMajor:
 
 @dataclass(frozen=True)
 class PaperOther:
-    """Hàng gộp "ngành khác trên giấy"."""
+    """Hàng gộp "ngành khác trên giấy". ``on_paper``: tổng các số đã nhập, ``None`` = chưa nhập dòng nào (khác với đã nhập số 0)."""
 
-    on_paper: int
+    on_paper: Optional[int]
     in_list: int
     removed_counted: int
     differs: bool
@@ -154,11 +154,12 @@ def compare_with_paper(
     )
     other = None
     if other_caps or in_list[None] or removed[None]:
+        on_paper = sum(other_caps) if other_caps else None
         other = PaperOther(
-            on_paper=sum(other_caps),
+            on_paper=on_paper,
             in_list=in_list[None],
             removed_counted=removed[None],
-            differs=compared and sum(other_caps) != in_list[None] + removed[None],
+            differs=compared and (on_paper or 0) != in_list[None] + removed[None],
         )
     return PaperComparison(
         compared=compared,
@@ -233,7 +234,8 @@ class SessionBlocker:
 
 @dataclass(frozen=True)
 class SessionOutcome:
-    """``group_admitted``, ``path_admitted``: {ô: số em trúng của lần này}. Ba số đầu cộng lại đúng bằng số em trong danh sách."""
+    """``group_admitted``, ``path_admitted``: {ô: số em trúng của lần này}, kể cả ô mà mọi em đứng ở đó đều bị loại hay chưa có kết quả (số 0).
+    Ba số đầu cộng lại đúng bằng số em trong danh sách."""
 
     admitted: int
     excluded: int
@@ -250,6 +252,16 @@ class SessionOutcome:
     @property
     def blocks_lock(self) -> bool:
         return any(b.blocks_lock for b in self.blockers)
+
+    @property
+    def exceeded_groups(self) -> FrozenSet[int]:
+        """Nhóm vượt trần. Đọc từ chính danh sách điều vướng: cờ trên bảng và điều phải xử lý không thể nói khác nhau."""
+        return frozenset(b.group_id for b in self.blockers if b.code == BLOCK_GROUP_CEILING_EXCEEDED)
+
+    @property
+    def exceeded_paths(self) -> FrozenSet[int]:
+        """Đường xét vượt chỉ tiêu, như :attr:`exceeded_groups`."""
+        return frozenset(b.admission_path_id for b in self.blockers if b.code == WARN_PATH_OVER_QUOTA)
 
 
 def tie_seats_left(rows: Mapping[int, OutcomeRow], outcomes: Mapping[int, ProfileOutcome]) -> Dict[int, int]:
@@ -339,6 +351,12 @@ def _profile_blockers(outcomes: Mapping[int, ProfileOutcome]) -> List[SessionBlo
     return out
 
 
+def _paper_counts(on_paper: Optional[int], in_list: int, removed_counted: int) -> Dict[str, int]:
+    """Các số của một hàng lệch với giấy. Chưa nhập số thì KHÔNG có khoá ``on_paper``: ghi 0 là nói Quyết định không có em nào."""
+    counts = {"in_list": in_list, "removed_counted": removed_counted}
+    return counts if on_paper is None else {"on_paper": on_paper, **counts}
+
+
 def _paper_blockers(facts: SessionFacts) -> List[SessionBlocker]:
     """Chỉ khi lần xét có Quyết định cũ. Thiếu số chỉ đòi ở ngành có trong nguyện vọng của em trong danh sách MÀ cổng nhập điểm sàn nhận: đòi số
     theo học vụ ở ngành cổng ấy từ chối thì không ai nhập được, kể cả khi em đã bị loại."""
@@ -357,13 +375,16 @@ def _paper_blockers(facts: SessionFacts) -> List[SessionBlocker]:
         out.append(_blocker(BLOCK_SESSION_CAP_TOTAL_MISMATCH, counts=counts))
     for m in paper.majors:
         if m.differs and m.offering_academic_info_id not in missing:
-            counts = {"on_paper": m.on_paper or 0, "in_list": m.in_list, "removed_counted": m.removed_counted}
             out.append(
-                _blocker(WARN_SESSION_CAP_DIFFERS, offering_academic_info_id=m.offering_academic_info_id, counts=counts)
+                _blocker(
+                    WARN_SESSION_CAP_DIFFERS,
+                    offering_academic_info_id=m.offering_academic_info_id,
+                    counts=_paper_counts(m.on_paper, m.in_list, m.removed_counted),
+                )
             )
     if paper.other is not None and paper.other.differs:
         o = paper.other
-        counts = {"on_paper": o.on_paper, "in_list": o.in_list, "removed_counted": o.removed_counted}
+        counts = _paper_counts(o.on_paper, o.in_list, o.removed_counted)
         out.append(_blocker(WARN_SESSION_CAP_DIFFERS, counts=counts))
     return out
 
@@ -371,7 +392,8 @@ def _paper_blockers(facts: SessionFacts) -> List[SessionBlocker]:
 def _seat_blockers(
     facts: SessionFacts, admitted: Mapping[int, int], groups: Mapping[int, int], paths: Mapping[int, int], ties: Mapping[int, int]
 ) -> List[SessionBlocker]:
-    """Trần nhóm chặn; vượt chỉ tiêu ngành, vượt số tối đa, vượt chỉ tiêu đường xét, còn trống chỗ ở nhóm bằng điểm thì chỉ báo."""
+    """Trần nhóm chặn; vượt chỉ tiêu ngành, vượt số tối đa, vượt chỉ tiêu đường xét, còn trống chỗ ở nhóm bằng điểm thì chỉ báo. ``groups``
+    và ``paths`` có cả ô không em nào trúng: "đã dùng + số em trúng > trần" đúng cả khi số em trúng là 0, vì trần có thể đã vượt từ trước."""
     out: List[SessionBlocker] = []
     for group_id, count in groups.items():
         use = facts.groups[group_id]
@@ -426,9 +448,12 @@ def session_outcome(facts: SessionFacts) -> SessionOutcome:
         blockers.append(_blocker(BLOCK_QUOTA_TABLE_NOT_LOCKED))
 
     ties = tie_seats_left(facts.rows, outcomes)
+    majors = _tallies(facts, ties)
     admitted: Dict[int, int] = defaultdict(int)
-    groups: Dict[int, int] = defaultdict(int)
-    paths: Dict[int, int] = defaultdict(int)
+    # Nhóm phải hỏi trần: mọi nhóm đang có em của danh sách đứng ở một ngành của nó.
+    in_groups = (facts.group_of_major.get(m.offering_academic_info_id) for m in majors)
+    groups: Dict[int, int] = defaultdict(int, {g: 0 for g in in_groups if g is not None})
+    paths: Dict[int, int] = defaultdict(int, {p: 0 for p in facts.paths})
     for result in outcomes.values():
         if result.outcome == REVIEW_OUTCOME_ADMITTED:
             major = result.final_choice.offering_academic_info_id
@@ -463,7 +488,7 @@ def session_outcome(facts: SessionFacts) -> SessionOutcome:
         admitted=results.count(REVIEW_OUTCOME_ADMITTED),
         excluded=results.count(REVIEW_OUTCOME_EXCLUDED),
         undecided=results.count(None),
-        majors=_tallies(facts, ties),
+        majors=majors,
         group_admitted=dict(groups),
         path_admitted=dict(paths),
         blockers=tuple(sorted(blockers, key=_blocker_order)),

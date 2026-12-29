@@ -142,6 +142,46 @@ async def test_bo_lua_chon_thi_dung_cau_ay_trong_tro_lai(lx):
     assert (await _chon(lx, em, CHO, thay=bo))["stale_reasons"] == []
 
 
+async def test_cau_hoi_co_lua_chon_hay_chua_khop_cach_doc_chuoi(lx):
+    """Một câu ``EXISTS`` thay cho đọc cả chuỗi: sau mỗi lần ghi, hỏi từng em và hỏi cả lần xét đều phải ra đúng như đọc chuỗi, kể cả khi câu
+    trả lời đã cũ vì bản phần mềm cũ ghi chen vào."""
+    em, khac = lx.em[0], lx.em[1]
+
+    async def so():
+        co = {p for p, _ in await _danh_sach(lx)}
+        async with AsyncSessionLocal() as db:
+            tung_em = {p for p in lx.em if await repo.has_answers(db, lx.sid, profile_ids=[p])}
+            ca_lan = [await repo.has_answers(db, lx.sid, profile_ids=x) for x in (None, lx.em, [])]
+        assert (tung_em, ca_lan) == (co, [bool(co), bool(co), False])
+        return co
+
+    assert await so() == set()
+    cho = await _chon(lx, em, CHO)
+    assert await so() == {em}
+    giu = await _chon(lx, em, GIU, thay=cho["id"])
+    bo_cho = await _chen(lx, em, "clear_seat", thay=giu["id"])
+    assert await so() == {em}  # còn câu ngành ngừng
+    bo_giu = await _chen(lx, em, "clear_inactive", thay=bo_cho)
+    assert await so() == set()
+    loai = await _chen(lx, khac, "admin_remove", thay=None, ly_do="Lý do giả")
+    assert await so() == {khac}
+    bo_loai = await _chen(lx, khac, "clear_admin", thay=loai)
+    cho_lai = await _chen(lx, em, CHO, thay=bo_giu)
+    # Người khác, rồi lần xét khác, trả lời đúng câu ấy sau đó rồi bỏ: không đụng tới câu trả lời của em ở đây.
+    cho_khac = await _chen(lx, khac, CHO, thay=bo_loai)
+    await _chen(lx, khac, "clear_seat", thay=cho_khac)
+    sid_2 = await _lan_xet(lx.d, lx.em)
+    await _nhap_so(lx.d, sid_2, {lx.d["ai"]["oto_cd"]: 2})
+    lx_2 = replace(lx, sid=sid_2, luot=await _kiem(lx.d, sid_2))
+    await _chen(lx_2, em, "clear_seat", thay=await _chen(lx_2, em, CHO, thay=None))
+    await _chen(lx_2, khac, CHO, thay=None)
+    assert await so() == {em}
+    async with csdl.engine.begin() as conn:
+        luot_cu = await chep_luot_kiem(conn, lx.luot, luat="gd2c-list-2")
+    await _chen(lx, em, GIU, thay=cho_lai, luot=luot_cu)
+    assert await so() == {em}
+
+
 async def test_admin_da_cho_vao_thi_khong_ghi_duoc_cau_loai(lx):
     em = lx.em[0]
     cho_vao = await _chen(lx, em, "admin_add", thay=None, ly_do="Đủ điều kiện theo Quyết định")

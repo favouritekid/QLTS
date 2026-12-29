@@ -525,10 +525,13 @@ def test_route_ghi_kiem_phan_hoi_truoc_commit_bang_helper_cua_l4(ten):
 # ``_selections_with_people_and_current_row`` ⇒ ``test_cau_doc_cua_repository_lua_chon_bien_dich_duoc[session_selections]``
 # và ``[selection_history]`` đỏ với ĐÚNG ``InvalidRequestError`` ấy.
 class _KetQuaRong:
-    """Đủ ba cách đọc kết quả mà repository lựa chọn dùng; luôn rỗng."""
+    """Đủ các cách đọc kết quả mà repository lựa chọn dùng; luôn rỗng."""
 
     def all(self):
         return []
+
+    def scalar_one(self):
+        return False
 
     def one_or_none(self):
         return None
@@ -559,6 +562,7 @@ _HAM_DOC = {
     "effective_selection": (1, 7),
     "session_selections": (1,),
     "selection_history": (1, 7),
+    "has_answers": (1, [7, 8]),
     "user_summary": (5,),
 }
 #: Hàm GHI qua ORM (``add`` + ``flush``) — không đi qua ``execute``.

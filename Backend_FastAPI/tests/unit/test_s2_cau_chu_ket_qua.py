@@ -159,11 +159,11 @@ def test_truoc_khi_cho_vao_thay_moi_dieu_dang_vuot(ten, dong, dang_co, mong):
 
 
 def test_cho_em_duoi_san_vao_thi_canh_bao_neu_diem_va_san_cua_tung_nguyen_vong():
+    """Dấu phẩy thập phân, như mọi con số khác trên màn; khuôn dữ liệu thì vẫn dấu chấm."""
     dong = E._dong(B._ho_so(nvs=[B._nv(NV, 1, B.HV1, subject_total=D("10")), B._nv(502, 2, B.HV2, subject_total=D("9"))]))
-    san = {c.display_order: R.format_score(c.floor_score) for c in dong.choices}
-    diem = {c.display_order: R.format_score(c.review_total) for c in dong.choices}
     assert T.add_warnings(dong, {}) == [
-        "Dưới điểm sàn ở nguyện vọng %d: được %s điểm, điểm sàn %s." % (i, diem[i], san[i]) for i in (1, 2)
+        "Dưới điểm sàn ở nguyện vọng 1: được 10,75 điểm, điểm sàn 15,00.",
+        "Dưới điểm sàn ở nguyện vọng 2: được 9,75 điểm, điểm sàn 15,00.",
     ]
 
 
@@ -209,6 +209,10 @@ CAU_VUONG = [
      "Ngành Điều dưỡng (Cao đẳng), mã 6720301: trên Quyết định 5 em, danh sách có 3 em, đã bỏ có lý do 1 em."),
     ("session_cap_differs", dict(counts=dict(on_paper=5, in_list=3, removed_counted=1)),
      "Các ngành khác trên giấy: trên Quyết định 5 em, danh sách có 3 em, đã bỏ có lý do 1 em."),
+    ("session_cap_differs", dict(offering_academic_info_id=5, counts=dict(in_list=0, removed_counted=1)),
+     "Ngành Điều dưỡng (Cao đẳng), mã 6720301: chưa nhập số trên Quyết định, danh sách có 0 em, đã bỏ có lý do 1 em."),
+    ("session_cap_differs", dict(counts=dict(in_list=1, removed_counted=0)),
+     "Các ngành khác trên giấy: chưa nhập số trên Quyết định, danh sách có 1 em, đã bỏ có lý do 0 em."),
     ("tie_seats_left", dict(offering_academic_info_id=5, counts=dict(seats_left=1)),
      "Nhóm bằng điểm của ngành Điều dưỡng (Cao đẳng), mã 6720301 còn trống 1 chỗ."),
     ("below_floor_answers_open", {}, "2 em dưới điểm sàn còn câu Ban thư ký chưa trả lời."),
@@ -351,6 +355,27 @@ def test_luot_kiem_theo_luat_cu_thi_khong_dung_cau_hoi_tu_dong_thieu_du_kien():
     khoi = _khoi(E.DUOI_SAN(), gate=dataclasses.replace(CU, rule_outdated=True), con_dung=False)
     dc = khoi["adjustment"]
     assert (khoi["questions"], dc["add_choices"], dc["add_warnings"], dc["answers_needed"]) == ([], [], [], [])
+
+
+def test_luot_kiem_theo_luat_cu_van_doc_duoc_cau_da_tra_loi_nhung_khong_nut_nao():
+    """Nâng bản phần mềm giữa chừng: câu Ban thư ký đã trả lời không được biến mất khỏi màn, chỉ là chưa trả lời lại được."""
+    khoi = _khoi(E.HET_CHO(), LOAI, CHO, "admin_add", gate=dataclasses.replace(CU, rule_outdated=True), con_dung=False)
+    assert [(q["question"], q["text"], q["answer"]["id"]) for q in khoi["questions"]] == [
+        ("seat", "Có nhận em này vào chỗ còn lại không?", E._cau(CHO).id), ("exclude", "Có loại em này khỏi lần xét không?", E._cau(LOAI).id),
+    ]
+    assert {(q["required"], q["in_advance"], q["can_clear"], len(q["options"])) for q in khoi["questions"]} == {(False, False, False, 0)}
+    assert (khoi["rule_outdated"], khoi["outcome"], khoi["adjustment"]["current"]["id"]) == (True, None, E._cau("admin_add").id)
+
+
+def test_luot_kiem_dung_luat_hien_hanh_thi_khong_bao_luat_cu():
+    assert [_khoi(E.HET_CHO(), gate=g)["rule_outdated"] for g in (MO, CU)] == [False, False]
+
+
+def test_admin_da_cho_vao_thi_cau_ve_cho_giu_loi_hoi_nhung_khong_doi_tra_loi():
+    """Không được đổi thành "Có xét em này ở nguyện vọng kế không?": máy vẫn đang hỏi chuyện chỗ."""
+    khoi = _khoi(E.HET_CHO(), "admin_add")
+    cau = _cau_hoi(khoi)["seat"]
+    assert (khoi["outcome"], cau["text"], cau["required"]) == ("admitted", "Có nhận em này vào chỗ còn lại không?", False)
 
 
 CHI_XEM = dataclasses.replace(MO, can_adjust=False)

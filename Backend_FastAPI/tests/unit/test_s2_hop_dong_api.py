@@ -193,6 +193,50 @@ def test_ten_nganh_tren_giay_1_toi_255_ky_tu(ten):
         PaperOnlyIn(major_label=ten, max_admissions=1)
 
 
+def _dong_theo_ten(theo_ten=(), da_xoa=()):
+    """``paper_only`` của màn nhập: ``theo_ten`` = (tên, số) đã lưu; ``da_xoa`` = (học vụ, tên ngành) đã nhập số rồi bị xoá."""
+    from types import SimpleNamespace
+
+    from app.repositories.admission_review_repository import SessionCaps
+    from app.services.admission_review_caps_service import _paper_only
+    from app.services.admission_review_majors import MajorRef
+
+    return _paper_only(
+        SimpleNamespace(
+            caps=SessionCaps({ai: 1 for ai, _ in da_xoa}, tuple(theo_ten)),
+            accepted=frozenset(),
+            majors={ai: MajorRef(ai, "M%d" % ai, ten, "Cao đẳng") for ai, ten in da_xoa},
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "theo_ten, da_xoa, mong",
+    [
+        ([("dược (CAO ĐẲNG)", 2)], [(7, "Dược")], ["dược (CAO ĐẲNG)", "Dược (Cao đẳng) (2)"]),
+        ([], [(7, "Dược"), (8, "Dược")], ["Dược (Cao đẳng)", "Dược (Cao đẳng) (2)"]),
+        ([("Dược (Cao đẳng) (2)", 2)], [(7, "Dược"), (8, "Dược")], ["Dược (Cao đẳng) (2)", "Dược (Cao đẳng)", "Dược (Cao đẳng) (3)"]),
+        ([("Dược (Cao đẳng)", 2)], [(7, " Dược\u00a0 ")], ["Dược (Cao đẳng)", "Dược (Cao đẳng) (2)"]),
+        ([], [(7, "x" * 300), (8, "x" * 300)], ["x" * 255, "x" * 251 + " (2)"]),
+    ],
+    ids=["trung_dong_theo_ten", "hai_hoc_vu_cung_ten", "so_2_da_co_nguoi_dung", "thua_khoang_trang", "ten_qua_dai"],
+)
+def test_ten_dien_san_cua_nganh_da_xoa_khong_trung_va_gui_lai_duoc(theo_ten, da_xoa, mong):
+    """Cổng lưu từ chối hai tên trùng nhau: điền sẵn tên trùng là khoá cả màn nhập. Tên điền sẵn phải đúng dạng mà cổng lưu sẽ lưu."""
+    from app.schemas.admission_review_outcome import PaperOnlyIn
+    from app.services.admission_review_caps_service import duplicate_caps
+
+    ten = [dong["major_label"] for dong in _dong_theo_ten(theo_ten, da_xoa)]
+    assert ten == mong and duplicate_caps([], ten) == ([], [])
+    assert [PaperOnlyIn(major_label=t, max_admissions=1).major_label for t in ten] == ten
+
+
+def test_dong_cua_nganh_da_xoa_kem_hoc_vu_goc_dong_theo_ten_thi_khong():
+    """Màn nhập đang soạn số của học vụ vừa bị xoá: phải nối được số đang soạn vào đúng dòng ấy."""
+    dong = _dong_theo_ten([("Nghề cũ", 2)], [(7, "Dược")])
+    assert [(x["offering_academic_info_id"], x["from_removed_major"]) for x in dong] == [(None, False), (7, True)]
+
+
 def test_ten_nganh_tren_giay_dem_do_dai_sau_khi_gop_khoang_trang():
     from app.schemas.admission_review_outcome import PaperOnlyIn
 
@@ -271,7 +315,7 @@ def test_ten_truong_phan_hoi_ket_qua_tung_em():
     ky_vong = {
         s.MajorRefOut: nganh,
         s.MemberDecisionOut: {
-            "based_on_run_id", "row_hash", "last_selection_id", "seat_ties", "outcome", "decision_source", "final_choice_id", "questions",
+            "rule_outdated", "based_on_run_id", "row_hash", "last_selection_id", "seat_ties", "outcome", "decision_source", "final_choice_id", "questions",
             "adjustment", "can_answer", "can_adjust",
         },
         s.QuestionOut: {"question", "text", "required", "in_advance", "answer", "options", "can_clear"},
@@ -315,7 +359,7 @@ def test_ten_truong_phan_hoi_ket_qua_ca_lan_xet():
             "totals", "removed_members",
         },
         s.CapRowOut: nganh | {"max_admissions", "in_list", "removed_counted", "differs"},
-        s.PaperOnlyOut: {"major_label", "max_admissions", "from_removed_major"},
+        s.PaperOnlyOut: {"major_label", "max_admissions", "from_removed_major", "offering_academic_info_id"},
         s.RemovedMemberOut: {
             "member_id", "profile_id", "profile_code", "full_name", "removed_at", "removed_by_full_name", "remove_reason",
             "removed_as_mistake", "can_correct_mark",

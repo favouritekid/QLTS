@@ -73,8 +73,10 @@ class AdjustmentOut(BaseModel):
 
 class MemberDecisionOut(BaseModel):
     """``last_selection_id``: gửi lại nguyên ở ``supersedes_id`` của MỌI thao tác ghi cho em này; ``based_on_run_id``, ``row_hash``: gửi lại ở
-    các thao tác ghi dựa vào kết quả kiểm. Lượt kiểm đã cũ ⇒ ``outcome`` là ``null``."""
+    các thao tác ghi dựa vào kết quả kiểm. Lượt kiểm đã cũ ⇒ ``outcome`` là ``null``. ``rule_outdated``: lượt kiểm tính theo bộ luật cũ ⇒
+    ``questions`` chỉ gồm câu ĐÃ có trả lời, để đọc: không nút, không câu nào bắt buộc."""
 
+    rule_outdated: bool
     based_on_run_id: int
     row_hash: str
     last_selection_id: Optional[int]

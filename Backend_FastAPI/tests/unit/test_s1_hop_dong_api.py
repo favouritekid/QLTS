@@ -383,14 +383,26 @@ def test_em_doi_nam_neu_ma_ho_so_trong_cau_nhieu_thi_noi_so_con_lai():
     assert (nhieu.public_payload["count"], len(nhieu.public_payload["profile_codes"])) == (60, 50)
 
 
-# ═══════════════════════════════════════════ 422 không lặp lại CCCD ═══════════════════════════════════════════
-def test_hai_route_co_the_mang_cccd_giau_gia_tri_o_loi_422():
-    """Khoá khai tay phải trỏ route CÓ THẬT (đổi đường dẫn mà quên khoá ⇒ CCCD quay lại trong phản hồi lỗi)."""
+# ═══════════════════════════════════════════ 422 không lặp lại dữ liệu của một em ═══════════════════════════════════════════
+def _co_ly_do_tu_go(route) -> bool:
+    """Thân yêu cầu có ô chữ tự do nói về một em (lý do, ghi chú)."""
+    than = route.body_field.field_info.annotation if route.body_field is not None else None
+    return bool({"reason", "note"} & set(getattr(than, "model_fields", ())))
+
+
+def test_moi_route_mang_du_lieu_cua_mot_em_giau_gia_tri_o_loi_422():
+    """Hai route mang số CCCD, và mọi route của lần xét có ô lý do tự gõ. Khoá khai tay phải trỏ route CÓ THẬT: đổi đường dẫn mà quên khoá,
+    hay thêm một route có lý do mà quên khai, thì dữ liệu của em quay lại trong phản hồi lỗi."""
+    from app.main import fastapi_app
     from app.middleware.exception_handlers import NO_ECHO_422_ROUTES, route_hides_422_input
 
-    bang = dict(_bang_route())
-    assert NO_ECHO_422_ROUTES == {"%s %s" % M4, "%s %s" % TIM}
-    assert {k for k, r in bang.items() if route_hides_422_input(r)} == {M4, TIM}
+    bang = {
+        (m, r.path): r for r in fastapi_app.routes if isinstance(r, APIRoute) and r.path.startswith(P) for m in r.methods or ()
+    }
+    ly_do = {k for k, r in bang.items() if _co_ly_do_tu_go(r)}
+    assert {M6, SUA_DAU} < ly_do and len(ly_do) == 5
+    assert {k for k, r in bang.items() if route_hides_422_input(r)} == {M4, TIM} | ly_do
+    assert NO_ECHO_422_ROUTES == {"%s %s" % k for k in {M4, TIM} | ly_do}
 
 
 # ═══════════════════════════════════════════ kiểm phản hồi TRƯỚC commit ═══════════════════════════════════════════

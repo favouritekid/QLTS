@@ -17,13 +17,14 @@ from __future__ import annotations
 
 from typing import Any, Dict, Iterable, List, Optional
 
-from sqlalchemy import and_, func, select, text
+from sqlalchemy import and_, case, func, select, text
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app import models
 from app.models.admission_review import REVIEW_RUN_DONE, REVIEW_RUN_KIND_EVALUATE
+from app.models.admission_review_selection import SELECTION_KINDS_CLEAR, SELECTION_QUESTION_BY_KIND
 from app.repositories.document_bulk_repository import db_clock  # noqa: F401 — một nguồn đồng hồ CSDL
 
 Sel = models.AdmissionReviewSelection
@@ -121,6 +122,25 @@ async def effective_selection(db: AsyncSession, session_id: int, profile_id: int
             select(Sel).where(Sel.session_id == session_id, Sel.profile_id == profile_id, _is_effective()).limit(2)
         )
     ).scalar_one_or_none()
+
+
+async def has_answers(db: AsyncSession, session_id: int, profile_ids: Optional[Iterable[int]]) -> bool:
+    """Có ít nhất một câu trả lời chưa bị bỏ không, kể cả câu đã cũ: dòng MỚI NHẤT của một em ở một câu hỏi không phải ``clear_*``. Cùng cách
+    đọc với ``admission_review_answers.read_answers``, viết bằng MỘT câu ``EXISTS`` để không phải nạp cả chuỗi của mọi em (có ca so hai bên).
+    ``profile_ids``: chỉ hỏi các em này; ``None`` = mọi em của lần xét."""
+    later = aliased(Sel)
+    newer_on_same_question = select(later.id).where(
+        later.session_id == Sel.session_id,
+        later.profile_id == Sel.profile_id,
+        later.id > Sel.id,
+        case(SELECTION_QUESTION_BY_KIND, value=later.kind) == case(SELECTION_QUESTION_BY_KIND, value=Sel.kind),
+    )
+    answered = select(Sel.id).where(
+        Sel.session_id == session_id, Sel.kind.not_in(SELECTION_KINDS_CLEAR), ~newer_on_same_question.exists()
+    )
+    if profile_ids is not None:
+        answered = answered.where(Sel.profile_id.in_(sorted({int(p) for p in profile_ids})))
+    return bool((await db.execute(select(answered.exists()))).scalar_one())
 
 
 async def insert_selection(db: AsyncSession, values: dict) -> models.AdmissionReviewSelection:

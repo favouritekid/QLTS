@@ -167,7 +167,7 @@ def test_hd1_ghim_ten_truong_phan_hoi():
             "cancelled_at", "cancel_reason", "quota_table", "floors", "latest_run", "latest_done_run_id", "available_actions",
             "scope_kind", "old_decision", "member_count", "can_view_runs",  # S1
             "locked_by_user_id", "locked_by_full_name", "locked_at",  # S2
-            "unlocked_by_user_id", "unlocked_by_full_name", "unlocked_at", "unlock_reason",  # S2
+            "unlocked_by_user_id", "unlocked_by_full_name", "unlocked_at", "unlock_reason", "has_selections",  # S2
         },
         s.OldDecisionOut: {"number", "signed_on"},  # S1
         s.AdmissionRoundRefOut: {"id", "round_code", "round_name"},

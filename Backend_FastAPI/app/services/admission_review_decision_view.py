@@ -23,6 +23,7 @@ from app.services import admission_review_outcome_text as texts
 from app.services.admission_review_answers import ReadSelection, SelectionChain
 from app.services.admission_review_majors import MajorRef, major_out
 from app.services.admission_review_outcome import (
+    SECRETARY_QUESTIONS,
     OutcomeRow,
     ProfileOutcome,
     QuestionState,
@@ -55,7 +56,7 @@ def outcome_fields(result: Optional[ProfileOutcome]) -> Dict[str, Any]:
 class DecisionGate:
     """Người xem ghi được gì ở lần xét này. ``can_answer`` / ``can_adjust``: theo vai và trạng thái lần xét. ``blocked_text``: vì sao lúc này
     không ai ghi được gì (lần xét đã khoá hay đã huỷ, lượt kiểm đã cũ); ``None`` = ghi được. ``rule_outdated``: lượt kiểm tính theo bộ luật
-    cũ, dòng của nó thiếu dữ kiện để dựng câu hỏi."""
+    cũ, dòng của nó thiếu dữ kiện để dựng câu hỏi ⇒ chỉ nêu các câu đã có trả lời, để đọc (:func:`_answered_questions`)."""
 
     can_answer: bool
     can_adjust: bool
@@ -68,15 +69,13 @@ def _question_shown(state: QuestionState, asked_if_kept: Optional[QuestionState]
     chưa bị loại: người muốn đổi ý phải thấy câu nào đang chờ, kèm lời "bỏ lựa chọn loại trước"."""
     if state.question == SELECTION_QUESTION_EXCLUDE:
         return True
-    return any(
-        s.required or s.in_advance or bool(s.kinds) or s.answer is not None for s in (state, asked_if_kept) if s is not None
-    )
+    return any(s.asked or bool(s.kinds) or s.answer is not None for s in (state, asked_if_kept) if s is not None)
 
 
 def _question_out(
     state: QuestionState,
     *,
-    asks: bool,
+    asked: bool,
     row: OutcomeRow,
     answers: Mapping[str, ReadSelection],
     answer_view: Optional[Mapping[str, Any]],
@@ -96,7 +95,7 @@ def _question_out(
         )
     return {
         "question": state.question,
-        "text": texts.question_text(state.question, required=asks),
+        "text": texts.question_text(state.question, asked=asked),
         "required": state.required,
         "in_advance": state.in_advance,
         "answer": answer_view,
@@ -122,13 +121,31 @@ def _questions(
         kept_state = if_kept.get(state.question)
         if not _question_shown(state, kept_state):
             continue
-        asks = any(s.required or s.in_advance for s in (state, kept_state) if s is not None)
+        asked = any(s.asked for s in (state, kept_state) if s is not None)
         out.append(
             _question_out(
-                state, asks=asks, row=row, answers=answers, answer_view=answer_views.get(state.question), gate=gate
+                state, asked=asked, row=row, answers=answers, answer_view=answer_views.get(state.question), gate=gate
             )
         )
     return out
+
+
+def _answered_questions(answer_views: Mapping[str, Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """Các câu Ban thư ký ĐÃ trả lời, chỉ để đọc. Dùng khi dòng kiểm không đủ dữ kiện để biết máy đang hỏi gì: không nút nào, không nói câu
+    nào bắt buộc."""
+    return [
+        {
+            "question": question,
+            "text": texts.question_text(question, asked=True),
+            "required": False,
+            "in_advance": False,
+            "answer": answer_views[question],
+            "options": [],
+            "can_clear": False,
+        }
+        for question in SECRETARY_QUESTIONS
+        if question in answer_views
+    ]
 
 
 def adjustment_out(
@@ -184,6 +201,7 @@ def member_decision(
     result = profile_outcome(row, chain.answers) if not gate.rule_outdated else None
     shown = result if results_current else None
     return {
+        "rule_outdated": gate.rule_outdated,
         "based_on_run_id": int(run_id),
         "row_hash": row.row_hash,
         "last_selection_id": chain.last_selection_id,
@@ -196,7 +214,7 @@ def member_decision(
         "decision_source": shown.decision_source if shown is not None else None,
         "final_choice_id": shown.final_choice.choice_id if shown is not None and shown.final_choice is not None else None,
         "questions": (
-            []
+            _answered_questions(answer_views)
             if result is None
             else _questions(
                 row,

@@ -19,6 +19,8 @@ Bản cho ``create_all()`` (CSDL test không chạy Alembic). Bản thật: migr
 ``tests/unit/test_s2_khoa_ddl_lockin.py`` so tên + chữ, ``tests/integration/test_s2_khoa_migration.py`` so lược đồ thật. Chữ CHECK KHÔNG
 dùng ``%`` và ``::``.
 """
+import unicodedata
+
 from sqlalchemy import (
     CheckConstraint,
     Column,
@@ -35,6 +37,12 @@ from .base import Base
 
 #: Độ dài tối đa của tên ngành gõ tay.
 CAP_LABEL_MAX = 255
+
+
+def normalized_cap_label(label: str) -> str:
+    """Dạng lưu của tên ngành trên giấy: gộp khoảng trắng, một dạng chữ có dấu ⇒ hai cách gõ của cùng một tên không thành hai dòng."""
+    return " ".join(unicodedata.normalize("NFC", label).split())
+
 
 # ── Chữ CHECK — MỘT bản; migration chép nguyên (test lock-in so theo tên) ──────────────────────────────────────────────
 #: Đúng một trong hai dạng; tên không trắng.

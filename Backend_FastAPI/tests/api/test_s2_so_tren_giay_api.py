@@ -339,14 +339,47 @@ async def test_hoc_vu_bi_xoa_sau_khi_da_nhap_thi_so_sang_phan_theo_ten_luu_lai_d
     ok(await luu_so(client, h, sid, hoc_vu={d["oto"]: 2, d["duoc"]: 1}))
     await _xoa_hoc_vu(d["duoc"])
     man = await so_giay(client, h, sid)
-    assert man["paper_only"] == [{"major_label": "Dược (Cao đẳng)", "max_admissions": 1, "from_removed_major": True}]
+    assert man["paper_only"] == [
+        {"major_label": "Dược (Cao đẳng)", "max_admissions": 1, "from_removed_major": True, "offering_academic_info_id": d["duoc"]}
+    ]
     assert (man["totals"]["paper_total"], man["totals"]["matches"], man["other_on_paper"]["differs"]) == (3, True, False)
     luu = await luu_so(
         client, h, sid, hoc_vu={r["offering_academic_info_id"]: r["max_admissions"] for r in man["rows"]},
         theo_ten=[(p["major_label"], p["max_admissions"]) for p in man["paper_only"]],
     )
-    assert ok(luu)["paper_only"] == [{"major_label": "Dược (Cao đẳng)", "max_admissions": 1, "from_removed_major": False}]
+    assert ok(luu)["paper_only"] == [
+        {"major_label": "Dược (Cao đẳng)", "max_admissions": 1, "from_removed_major": False, "offering_academic_info_id": None}
+    ]
     assert ok(luu)["totals"] == man["totals"]
+
+
+async def test_ten_dien_san_trung_ten_da_ghi_tay_thi_man_van_luu_lai_duoc(client, admin_token_headers, d):
+    """Màn gửi lại nguyên các dòng đang thấy: máy chủ điền sẵn hai tên trùng nhau thì chính cổng lưu của nó từ chối."""
+    h = admin_token_headers
+    sid = await dung(client, h, d, d["em"], kiem=False, **QUYET_DINH_CU)
+    ok(await luu_so(client, h, sid, hoc_vu={d["oto"]: 2, d["duoc"]: 1}, theo_ten=[("dược (cao đẳng)", 4)]))
+    await _xoa_hoc_vu(d["duoc"])
+    man = await so_giay(client, h, sid)
+    theo_ten = [(p["major_label"], p["max_admissions"]) for p in man["paper_only"]]
+    assert theo_ten == [("dược (cao đẳng)", 4), ("Dược (Cao đẳng) (2)", 1)]
+    luu = ok(await luu_so(client, h, sid, hoc_vu={d["oto"]: 2}, theo_ten=theo_ten))
+    assert (luu["totals"]["paper_total"], [p["major_label"] for p in luu["paper_only"]]) == (7, [t for t, _ in theo_ten])
+
+
+async def test_hang_nganh_khac_phan_biet_chua_nhap_voi_da_nhap_so_0(client, admin_token_headers, d):
+    """Hai màn (số trên giấy, bảng tổng) đọc cùng một số. Chưa nhập ⇒ ``null``, và câu báo lệch không nói "trên Quyết định 0 em"."""
+    h = admin_token_headers
+    sid = await dung(client, h, d, d["em"], kiem=False, **QUYET_DINH_CU)
+    await _xoa_hoc_vu(d["duoc"])
+    ok(await luu_so(client, h, sid, hoc_vu={d["oto"]: 2}))
+    for theo_ten, so, cau in (
+        ([], None, "Các ngành khác trên giấy: chưa nhập số trên Quyết định, danh sách có 1 em, đã bỏ có lý do 0 em."),
+        ([("Dược cũ", 0)], 0, "Các ngành khác trên giấy: trên Quyết định 0 em, danh sách có 1 em, đã bỏ có lý do 0 em."),
+    ):
+        ok(await luu_so(client, h, sid, hoc_vu={d["oto"]: 2}, theo_ten=theo_ten))
+        kq = await ket_qua(client, h, sid)
+        assert [x["other_on_paper"]["paper_total"] for x in (kq, await so_giay(client, h, sid))] == [so, so]
+        assert [b["text"] for b in kq["blockers"] if b["code"] == "session_cap_differs"] == [cau]
 
 
 # ═══════════════════════════════════════════ dấu "đưa nhầm" ═══════════════════════════════════════════

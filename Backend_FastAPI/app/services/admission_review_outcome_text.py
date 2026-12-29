@@ -8,6 +8,7 @@ không họ tên, không số CCCD.
 """
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from app.models.admission_review import DECISION_SOURCE_ADMIN, REVIEW_OUTCOME_EXCLUDED
@@ -96,8 +97,9 @@ BLOCKED_NO_NEXT_CHOICE = "Em không còn nguyện vọng nào sau nguyện vọn
 BLOCKED_NOT_ASKED = "Lựa chọn này không áp dụng cho em ở kết quả kiểm hiện tại."
 
 
-def question_text(question: str, *, required: bool) -> str:
-    if question == SELECTION_QUESTION_SEAT and not required:
+def question_text(question: str, *, asked: bool) -> str:
+    """``asked``: máy đang hỏi câu ấy."""
+    if question == SELECTION_QUESTION_SEAT and not asked:
         return SEAT_QUESTION_NEXT_CHOICE_ONLY
     return QUESTION_TEXT[question]
 
@@ -121,7 +123,7 @@ def answer_blocked_text(kind: str, row: OutcomeRow, answers: Mapping[str, ReadSe
     result = outcome.profile_outcome(row, answers)
     if result.outcome == REVIEW_OUTCOME_EXCLUDED:
         return BLOCKED_REMOVED_BY_ADMIN if result.decision_source == DECISION_SOURCE_ADMIN else BLOCKED_EXCLUDED
-    asked = {s.question for s in outcome.question_states(row, answers) if s.required or s.in_advance}
+    asked = {s.question for s in outcome.question_states(row, answers) if s.asked}
     if kind == SELECTION_ADMIT_OVER_MAJOR_QUOTA and SELECTION_QUESTION_BY_KIND[kind] in asked:
         return BLOCKED_GROUP_FULL
     if kind == SELECTION_CONSIDER_NEXT_CHOICE and SELECTION_QUESTION_BY_KIND[kind] in asked:
@@ -179,6 +181,11 @@ def add_blocked_text(row: OutcomeRow, answers: Mapping[str, ReadSelection]) -> O
     return adjustment_refusal_text(refusals[0])
 
 
+def _score_text(value: Optional[Decimal]) -> str:
+    """Điểm để đọc trong câu: dấu phẩy thập phân, như mọi chỗ khác trên màn. Khuôn dữ liệu (``format_score``) vẫn là dấu chấm."""
+    return str(format_score(value)).replace(".", ",")
+
+
 def add_warnings(row: OutcomeRow, answers: Mapping[str, ReadSelection]) -> List[str]:
     """Mọi điều đang vượt nếu Admin cho em vào, để người bấm thấy trước. Rỗng khi không cho vào được."""
     choices = add_choices(row, answers)
@@ -195,7 +202,7 @@ def add_warnings(row: OutcomeRow, answers: Mapping[str, ReadSelection]) -> List[
     if row.considered_choice_id is None:
         out.extend(
             "Dưới điểm sàn ở nguyện vọng %d: được %s điểm, điểm sàn %s."
-            % (c.display_order, format_score(c.review_total), format_score(c.floor_score))
+            % (c.display_order, _score_text(c.review_total), _score_text(c.floor_score))
             for c in choices
         )
     if SELECTION_QUESTION_EXCLUDE in answers:
@@ -245,8 +252,11 @@ def _over(name: str, b: SessionBlocker, limit_name: str) -> str:
 
 def _cap_differs(b: SessionBlocker, major: Optional[str]) -> str:
     c = b.counts
-    return "%s: trên Quyết định %d em, danh sách có %d em, đã bỏ có lý do %d em." % (
-        "Ngành " + major if major is not None else "Các ngành khác trên giấy", c["on_paper"], c["in_list"], c["removed_counted"],
+    return "%s: %s, danh sách có %d em, đã bỏ có lý do %d em." % (
+        "Ngành " + major if major is not None else "Các ngành khác trên giấy",
+        "trên Quyết định %d em" % c["on_paper"] if "on_paper" in c else "chưa nhập số trên Quyết định",
+        c["in_list"],
+        c["removed_counted"],
     )
 
 

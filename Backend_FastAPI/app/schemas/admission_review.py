@@ -285,6 +285,9 @@ class SessionOut(BaseModel):
     member_count: Optional[int]
     #: ``False`` ⇒ người gọi không gọi được E7–E9.
     can_view_runs: bool
+    #: S2 — có ít nhất một câu trả lời của Ban thư ký hoặc điều chỉnh của Admin chưa bị bỏ, của em đang trong danh sách (toàn năm: của mọi em).
+    #: Giao diện dùng để nhắc trước khi sửa danh sách; không phải tải cả danh sách lựa chọn về chỉ để biết có hay không.
+    has_selections: bool
 
 
 class SessionListItemOut(BaseModel):

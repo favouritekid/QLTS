@@ -8,13 +8,12 @@ Mọi danh sách mã đóng có ca so với hằng của dịch vụ: sót một
 """
 from __future__ import annotations
 
-import unicodedata
 from datetime import datetime
 from typing import List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from ..models.admission_review_session_cap import CAP_LABEL_MAX
+from ..models.admission_review_session_cap import CAP_LABEL_MAX, normalized_cap_label
 from .admission_review import SessionAction, SessionStatus
 from .admission_review_decision import MajorRefOut
 from .admission_review_member import MemberRunRefOut, OwnerGroup
@@ -71,7 +70,7 @@ class PaperOnlyIn(BaseModel):
     @field_validator("major_label")
     @classmethod
     def _major_label(cls, v: str) -> str:
-        v = " ".join(unicodedata.normalize("NFC", v).split())
+        v = normalized_cap_label(v)
         if not v:
             raise ValueError("tên ngành không được để trống")
         if len(v) > CAP_LABEL_MAX:
@@ -103,9 +102,10 @@ class CapTotalsOut(BaseModel):
 
 
 class OtherOnPaperOut(BaseModel):
-    """Hàng gộp "ngành khác trên giấy": mọi ngành mà cổng nhập điểm sàn không nhận, và em không có nguyện vọng nào."""
+    """Hàng gộp "ngành khác trên giấy": mọi ngành mà cổng nhập điểm sàn không nhận, và em không có nguyện vọng nào. ``paper_total``: ``null`` =
+    chưa nhập dòng nào; ``0`` = đã nhập số 0."""
 
-    paper_total: int
+    paper_total: Optional[int]
     in_list: int
     removed_counted: int
     differs: bool
@@ -211,11 +211,13 @@ class CapRowOut(MajorRefOut):
 
 
 class PaperOnlyOut(BaseModel):
-    """``from_removed_major``: số đã nhập theo học vụ mà học vụ ấy nay không còn hợp lệ; tên điền sẵn, lưu lại là thành dòng theo tên."""
+    """``from_removed_major``: số đã nhập theo học vụ mà học vụ ấy nay không còn hợp lệ; tên điền sẵn, lưu lại là thành dòng theo tên.
+    ``offering_academic_info_id``: học vụ gốc của dòng ấy, ``null`` ở dòng nhập theo tên. Trong một danh sách không có hai tên trùng nhau."""
 
     major_label: str
     max_admissions: int
     from_removed_major: bool
+    offering_academic_info_id: Optional[int]
 
 
 class RemovedMemberOut(BaseModel):

@@ -234,6 +234,16 @@ def test_ban_thu_ky_da_loai_ma_dieu_chinh_cua_admin_da_cu_thi_chi_cho_admin():
     assert _vuong(_kq(HET_CHO(), LOAI, _cau("admin_add", cu=CU))) == {("adjustment_stale", None)}
 
 
+@pytest.mark.parametrize("dong", MOI_DONG, ids=TEN_MOI_DONG)
+def test_admin_loai_ra_da_cu_thi_chi_vuong_dung_dieu_chinh_ay(dong):
+    """Kiểm lại mà thấy em vượt chỗ, dưới sàn hay thiếu học phí: em vẫn đang bị Admin loại ra, nên việc kế tiếp chỉ là của Admin."""
+    assert _vuong(_kq(dong(), _cau("admin_remove", cu=CU))) == {("adjustment_stale", None)}
+
+
+def test_loai_va_admin_loai_ra_deu_da_cu_thi_chi_cho_admin():
+    assert _vuong(_kq(HET_CHO(), _cau(LOAI, cu=CU), _cau("admin_remove", cu=CU))) == {("adjustment_stale", None)}
+
+
 # ═══════════════════════════════════════════ dưới điểm sàn, giới hạn cứng, mã lạ ═══════════════════════════════════════════
 def test_duoi_san_chua_ai_cho_vao_thi_cho_admin():
     assert _vuong(_kq(DUOI_SAN())) == {("below_floor", None)}
@@ -482,6 +492,38 @@ def test_man_chi_tiet_cua_em_het_cho():
 
 def test_man_chi_tiet_cua_em_dang_bi_loai_khong_con_cau_bat_buoc():
     assert not any(bat_buoc for bat_buoc, _, _ in _man(HET_CHO(), LOAI).values())
+
+
+@pytest.mark.parametrize("dieu_chinh", [("admin_add", ()), ("admin_remove", CU)], ids=["admin_da_cho_vao", "admin_loai_ra_da_cu"])
+def test_cau_ve_cho_may_van_hoi_ma_khong_con_phai_tra_loi(dieu_chinh):
+    """"Cho vào" đã gỡ câu về chỗ; "Loại ra" đã cũ thì chờ Admin. Câu vẫn hiện và vẫn trả lời được, chỉ không đòi nữa."""
+    loai, cu = dieu_chinh
+    cau = {q.question: q for q in O.question_states(HET_CHO(), _tra_loi(_cau(loai, cu=cu)))}["seat"]
+    assert (cau.asked, cau.required, cau.kinds) == (True, False, (CHO,))
+
+
+def _moi_tinh_huong_tra_loi():
+    """Mỗi câu hỏi: chưa trả lời, hoặc một loại của câu ấy, còn mới hay đã cũ; ghép mọi cách."""
+    theo_cau = {q: [None] for q in m.SELECTION_QUESTIONS}
+    for loai, cau in m.SELECTION_QUESTION_BY_KIND.items():
+        if loai not in m.SELECTION_KINDS_CLEAR:
+            theo_cau[cau] += [_cau(loai), _cau(loai, cu=CU)]
+    for bo in itertools.product(*theo_cau.values()):
+        yield {c.question: c for c in bo if c is not None}
+
+
+def test_vet_can_man_doi_tra_loi_dung_nhung_cau_dang_lam_em_vuong():
+    """Mọi dòng × mọi tình huống trả lời: màn ghi "phải trả lời" ở đúng những câu mà kết quả của em nêu là còn thiếu hay đã cũ."""
+    dong = [lam() for lam in (*MOI_DONG, *(d for d, _, _ in DUOI_SAN_CON_CAU))]
+    dong.append(_dong(_chua_ro_dan_toc(), hv1=dict(used=10, offering_inactive=True)))
+    so_ca = co_vuong = 0
+    for d, tra_loi in itertools.product(dong, list(_moi_tinh_huong_tra_loi())):
+        kq = O.profile_outcome(d, tra_loi)
+        vuong = {b.question for b in kq.blockers if b.code in ("answer_missing", "answer_stale") and b.question != "exclude"}
+        doi = {q.question for q in O.question_states(d, tra_loi) if q.required and (q.answer is None or q.answer.is_stale)}
+        assert doi == vuong, (d.reason_codes, {q: (c.kind, c.is_stale) for q, c in tra_loi.items()})
+        so_ca, co_vuong = so_ca + 1, co_vuong + bool(vuong)
+    assert so_ca == 10 * 5 * 5 * 3 * 3 * 5 and co_vuong > 0
 
 
 # ═══════════════════════════════════════════ danh mục điều vướng ═══════════════════════════════════════════

@@ -61,6 +61,7 @@ from app.models.admission_review import (
 )
 from app.repositories import admission_review_load_repository as load_repo
 from app.repositories import admission_review_repository as review_repo
+from app.repositories import admission_review_selection_repository as selection_repo
 from app.repositories.council_candidate_repository import read_only_transaction
 from app.services import admission_review_errors as errors
 from app.services.admission_quota_table_service import quota_fingerprint_of
@@ -491,6 +492,9 @@ async def build_session_out(
         ),
         **_scope_out(session, current),
         "can_view_runs": bool(can_manage),
+        "has_selections": await selection_repo.has_answers(
+            db, sid, profile_ids=current.member_ids if session.scope_kind == REVIEW_SCOPE_LIST else None
+        ),
     }
 
 
