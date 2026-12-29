@@ -25,6 +25,16 @@ import pytest
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def _ho_so_khong_giu_cho(monkeypatch):
+    """Phiên giả ở tệp này trả kết quả theo THỨ TỰ câu, nên hai câu của chốt "đang giữ chỗ" sẽ lấy mất lượt của câu sau. Chốt ấy có ca
+    riêng trên CSDL thật: ``tests/api/test_s2_chan_du_kien_api.py``."""
+    from app.services import council_decision_status_service, priority_override_service
+
+    for mo_dun in (council_decision_status_service, priority_override_service):
+        monkeypatch.setattr(mo_dun, "check_profile_not_held", AsyncMock())
+
+
 # ---------------------------------------------------------------------------
 # Mock helpers
 # ---------------------------------------------------------------------------

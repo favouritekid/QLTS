@@ -124,5 +124,6 @@ class ThcsMappingApplyResult(BaseModel):
     skipped_year_profiles: int = Field(description="Hồ sơ đúng trạng thái nhưng khác năm tuyển sinh — không chạm")
     skipped_year_rows: int
     skipped_decision_profiles: int = Field(description="Hồ sơ gắn Quyết định / dấu AppSheet — không chạm")
+    skipped_held_profiles: int = Field(description="Hồ sơ đang giữ chỗ ở một lần xét đã khoá — không chạm")
     unmapped_rows: int = Field(description="Dòng THCS gõ tay ở hồ sơ đủ điều kiện mà nhóm chưa ghép (dùng được)")
     unusable_mappings: int = Field(description="Dòng ghép trỏ tới trường đã ngừng / sai cấp — bỏ qua")

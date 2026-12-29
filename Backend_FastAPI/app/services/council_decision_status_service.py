@@ -23,8 +23,8 @@ hoàn xong — C3 "trừ khỏi số đã dùng khi rút xong hẳn"). Lần xé
 nguyện vọng) bị CHẶN khi HL / CQ / dấu AppSheet (N10, C7, N11, N13, E1), và khi em đang giữ chỗ ở một lần xét đã khoá.
 
 Em ĐANG GIỮ CHỖ (``held_session_id``): chỉ còn rút được. Luật viết theo kiểu CHO PHÉP (:data:`HELD_SEAT_ALLOWED_TARGETS`) nên trạng
-thái thêm sau này tự bị chặn. Mọi chốt hỏi KHI ĐANG GIỮ dòng hồ sơ: bước khoá lần xét cũng giữ dòng ấy, nên bên đến sau luôn thấy
-việc bên trước vừa làm.
+thái thêm sau này tự bị chặn; dữ kiện dùng để tính điểm cũng không đổi được (:func:`check_profile_not_held`). Mọi chốt hỏi KHI ĐANG
+GIỮ dòng hồ sơ: bước khoá lần xét cũng giữ dòng ấy, nên bên đến sau luôn thấy việc bên trước vừa làm.
 
 Tầng chủ sở hữu luật trạng thái: :func:`check_status_transition`, gọi TỪ ``transition`` — chỗ ghi
 ``profile.status`` DUY NHẤT (``admission_state_service.py``; lint ``check_status_assignment``).
@@ -249,6 +249,14 @@ async def check_new_admission(db: AsyncSession, profile_id: int, operation: str)
             "hoặc mang dấu đã trúng tuyển theo Quyết định cũ — không công bố theo nguyện vọng.",
             operation,
         )
+
+
+async def check_profile_not_held(db: AsyncSession, profile_id: int, operation: str) -> None:
+    """Chốt cho đường ghi DỮ KIỆN dùng để tính điểm (khu vực, diện ưu tiên và minh chứng của nó, thông tư áp dụng): em đang giữ chỗ
+    ở một lần xét đã khoá ⇒ 409, không thì điểm trên hồ sơ lệch với điểm mà lần xét đã chốt. Tự khoá hồ sơ rồi mới hỏi. Gọi SAU
+    phép kiểm phiên bản và quyền, TRƯỚC mọi thứ được ghi (kể cả tệp)."""
+    await lock_profiles(db, [profile_id])
+    await _raise_if_held(db, profile_id, operation)
 
 
 async def attach_decision_state(db: AsyncSession, profiles: Sequence[Any]) -> None:

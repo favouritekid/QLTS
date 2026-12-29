@@ -9289,6 +9289,9 @@ async def upload_priority_evidence_document(
 
     # Guard 1–3: MỘT nguồn với đường ghi nhận bản giấy (GĐ2-0) — ``_priority_evidence_write_guards``.
     await _priority_evidence_write_guards(db, profile, sub_code, verb="upload")
+    from .council_decision_status_service import check_profile_not_held
+
+    await check_profile_not_held(db, profile_id, "upload_priority_evidence")
 
     # File validation (mirror upload_document)
     ALLOWED_CONTENT_TYPES = ["application/pdf", "image/jpeg", "image/png"]
@@ -9639,6 +9642,9 @@ async def mark_priority_evidence_paper_submitted(
     # Các kiểm có câu riêng ở trên đi trước; tới đây chỉ còn phạm vi người bấm ⇒ 404 như IDOR.
     if not priority_evidence_paper_recordable(viewer_policy, has_row=existing is not None):
         raise PermissionDeniedError("Không có quyền ghi nhận minh chứng bản giấy cho hồ sơ này.")
+    from .council_decision_status_service import check_profile_not_held
+
+    await check_profile_not_held(db, profile_id, "mark_priority_evidence_paper")
     now = datetime.now(timezone.utc)
     db.add(
         models.ProfileDocument(

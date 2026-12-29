@@ -64,6 +64,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import models
 from app.core.events import SystemEvents
 from app.services.admission_service import _strip_display_fields_from_evidence
+from app.services.council_decision_status_service import check_profile_not_held
 from app.utils.exceptions import (
     ProfileVersionConflict,
     BusinessRuleViolation,
@@ -410,6 +411,9 @@ async def override_kv(
             "allowed only for draft/submitted/reviewing/revision_requested; "
             "admin required for post-publish overrides."
         )
+
+    # Em đang giữ chỗ ở một lần xét đã khoá: khu vực đã vào điểm mà lần xét chốt.
+    await check_profile_not_held(db, profile.id, "override_kv")
 
     # ---- Step 4: Snapshot a deep copy of current state for audit log
     prev_snapshot: dict[str, Any] = dict(profile.priority_resolution_snapshot or {})
@@ -804,6 +808,7 @@ async def verify_object_evidence(
         profile, sub_code, actor, expected_version,
         acknowledge_post_publish=acknowledge_post_publish,
     )
+    await check_profile_not_held(db, profile.id, "verify_priority_evidence")
 
     # Phase E.4 PR-2 P1 fix (audit cycle 2026-05-20) — server-side document
     # binding. Spec: lookup ProfileDocument by (profile_id, category=
@@ -976,6 +981,7 @@ async def reject_object_evidence(
         profile, sub_code, actor, expected_version,
         acknowledge_post_publish=acknowledge_post_publish,
     )
+    await check_profile_not_held(db, profile.id, "reject_priority_evidence")
     reason_clean = (reject_reason or "").strip()
     if len(reason_clean) < _MIN_REJECT_REASON_LEN:
         raise BusinessRuleViolation(
@@ -1140,6 +1146,7 @@ async def untick_priority_evidence(
         profile, sub_code, actor, expected_version,
         acknowledge_post_publish=acknowledge_post_publish,
     )
+    await check_profile_not_held(db, profile.id, "untick_priority_evidence")
 
     # Find ProfileDocument row to delete (if exists)
     doc_q = await db.execute(
