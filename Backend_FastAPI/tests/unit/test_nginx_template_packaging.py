@@ -7228,6 +7228,20 @@ def test_doi_ban_lan_khoi_phuc_sau_do_thi_khong_nhan_dau_cua_lan_truoc(tmp_path)
 
 
 @_can_bash_va_git
+@pytest.mark.parametrize("tep, than", [
+    pytest.param("phien", "9-commit", id="phien-cua-luot-truoc-con-chay"),
+    pytest.param("tat", "", id="khong-hoi-duoc-csdl"),
+])
+def test_doi_ban_chua_chac_luot_khoi_phuc_truoc_da_het_thi_luot_sau_khong_bat_dau(tmp_path, tep, than):
+    """Cửa sổ của lượt trước đóng thì khoá nhả, mà phiên của nó có thể còn chạy. Nó COMMIT trong lúc lượt sau đang chờ khoá bảng rồi lượt
+    sau báo "còn nguyên" là sai."""
+    _ghi_tep(tmp_path / tep, than)
+    kq = _chay_step_3(tmp_path)
+    assert kq.returncode != 0 and "CHƯA BẮT ĐẦU" in kq.stdout and not (tmp_path / "nhan").exists(), _ra(kq)
+    assert not (tmp_path / "di-tiep").exists() and "KHÔI PHỤC" not in kq.stdout, _ra(kq)
+
+
+@_can_bash_va_git
 def test_doi_ban_khoa_ban_thi_buoc_khoi_phuc_csdl_chua_dung_toi_csdl(tmp_path):
     kq = _chay_step_3(tmp_path, khoa_ban=True)
     assert kq.returncode != 0 and "Khoá deploy đang bận" in kq.stdout and not (tmp_path / "goi").exists(), _ra(kq)
@@ -7244,8 +7258,9 @@ def test_doi_ban_dong_lay_khoa_go_lai_trong_cua_so_dang_giu_khoa_van_duoc(tmp_pa
 
 def test_dien_tap_khoi_phuc_o_5_5_dung_nguyen_lenh_cua_8_1():
     """§5.5 đo khôi phục được không và mất bao lâu: đo một lệnh khác thì kết quả ấy không nói gì về lúc lùi thật."""
-    lenh = re.findall(r"(?ms)^DAU=.*?^\) \|\| \{", _doc(_RUNBOOK))
-    assert len(lenh) == 2 and lenh[0].replace("${DB_USER}", "${POSTGRES_USER:-qlts}").replace("${STAGING_DB}", "${POSTGRES_DB:-qlts_production}") == lenh[1], lenh
+    lenh = re.findall(r"(?ms)^DAU=[^\n]*|^\( set -o pipefail.*?^\) \|\| \{", _doc(_RUNBOOK))
+    o_5_5 = [doan.replace("${DB_USER}", "${POSTGRES_USER:-qlts}").replace("${STAGING_DB}", "${POSTGRES_DB:-qlts_production}") for doan in lenh[:2]]
+    assert len(lenh) == 4 and o_5_5 == lenh[2:], lenh
 
 
 def _chuyen_han_sang_tag(may, tu: str, sang: str) -> None:

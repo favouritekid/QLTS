@@ -1042,6 +1042,12 @@ BAN_SAO=prod_${DATE}_pre_cutover.dump   # lượt deploy thường: BAN_SAO=back
 # DAU là dấu của riêng lượt này, câu cuối trước COMMIT ghi nó vào chú thích của CSDL. Mất kết nối sau khi PostgreSQL đã nhận COMMIT
 # thì lệnh cũng đỏ, mà CSDL đã khôi phục xong: có dấu là xong. Phiên khôi phục còn chạy thì chưa kết luận được, phải đợi nó hết.
 DAU=khoi-phuc-$(date +%s%N)
+# Hai câu riêng, hỏi phiên TRƯỚC rồi mới hỏi dấu: không còn phiên nào thì dấu đọc sau đó là lời cuối.
+HOI="(cd $PWD && timeout 60 docker compose -f docker-compose.yml --env-file .env.production exec -T postgres psql -X -A -t -v ON_ERROR_STOP=1 \
+-U ${POSTGRES_USER:-qlts} -d ${POSTGRES_DB:-qlts_production} -c \"SELECT 'dang-chay' FROM pg_stat_activity WHERE application_name LIKE 'khoi-phuc-%' LIMIT 1\" \
+-c \"SELECT CASE shobj_description(oid, 'pg_database') WHEN '$DAU' THEN 'xong' ELSE 'nguyen' END FROM pg_database WHERE datname = current_database()\" < /dev/null)"
+# Cửa sổ của lượt trước đã đóng mà phiên của nó có thể còn chạy. Nó COMMIT trong lúc lượt này chờ thì câu "còn nguyên" ở dưới là sai.
+[ "$(eval "$HOI")" = nguyen ] || { echo "CHƯA BẮT ĐẦU: postgres không trả lời, hoặc phiên của một lượt khôi phục trước còn chạy. Đợi rồi chạy lại cả bước này"; exit 1; }
 ( set -o pipefail
   { echo 'SET client_min_messages = warning; SET lock_timeout = 60000; BEGIN; DROP SCHEMA public CASCADE; CREATE SCHEMA public;'
     case "$BAN_SAO" in
@@ -1052,10 +1058,6 @@ DAU=khoi-phuc-$(date +%s%N)
   } | docker compose -f docker-compose.yml --env-file .env.production exec -T -e PGAPPNAME="$DAU" postgres psql -X -q -v ON_ERROR_STOP=1 \
         -U ${POSTGRES_USER:-qlts} -d ${POSTGRES_DB:-qlts_production} > /dev/null
 ) || {
-    # Hai câu riêng, hỏi phiên TRƯỚC rồi mới hỏi dấu: không còn phiên nào thì dấu đọc sau đó là lời cuối.
-    HOI="(cd $PWD && timeout 60 docker compose -f docker-compose.yml --env-file .env.production exec -T postgres psql -X -A -t -v ON_ERROR_STOP=1 \
--U ${POSTGRES_USER:-qlts} -d ${POSTGRES_DB:-qlts_production} -c \"SELECT 'dang-chay' FROM pg_stat_activity WHERE application_name LIKE 'khoi-phuc-%' LIMIT 1\" \
--c \"SELECT CASE shobj_description(oid, 'pg_database') WHEN '$DAU' THEN 'xong' ELSE 'nguyen' END FROM pg_database WHERE datname = current_database()\" < /dev/null)"
     echo "Lệnh khôi phục đỏ. Đang hỏi lại CSDL, tối đa 5 phút, đừng ngắt"
     HAN=$((SECONDS + 300))
     until TRA_LOI=$(eval "$HOI" 2> /dev/null); [[ "$TRA_LOI" == *xong ]]; do
