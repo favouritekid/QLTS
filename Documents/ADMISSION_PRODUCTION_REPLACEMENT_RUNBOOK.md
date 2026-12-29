@@ -540,7 +540,8 @@ TAG_BE=$(docker image inspect -f '{{.Id}}' qlts-backend:latest) \
 [ -n "$TRUOC_BE" ] && [ "$TAG_BE" = "$TRUOC_BE" ] \
     || { echo "DUNG LAI: tag qlts-backend:latest LỆCH ảnh backend đang chạy (ảnh ứng viên của một lượt deploy dở?) — dựng lại sẽ ĐỔI ẢNH. KHÔNG dựng lại; báo owner."; exit 1; }
 docker compose -f docker-compose.yml --env-file .env.production --profile production up -d --no-deps --no-build --wait backend
-QLTS_NGINX_ANH_GHIM="$ANH_NGINX" bash scripts/nginx-apply.sh "$DOMAIN"
+QLTS_NGINX_ANH_GHIM="$ANH_NGINX" bash scripts/nginx-apply.sh "$DOMAIN" \
+    || { echo "DUNG LAI: nginx CHƯA áp cần gạt, mới chỉ có backend. 503 đo lúc này là của backend, không nói gì về nginx."; exit 1; }
 
 # 3. CHỨNG MINH bằng request thật. Không dòng log nào được tính là bằng chứng.
 curl -s -o /dev/null -w 'POST v1 admissions   -> %{http_code}\n' -X POST "https://$DOMAIN/api/admissions/"
@@ -817,7 +818,8 @@ T+0:15   Edit .env.production: ADMISSION_FROZEN=true + NGINX_ADMISSION_FROZEN=tr
            [ -n "$TRUOC_BE" ] && [ "$TAG_BE" = "$TRUOC_BE" ] \
                || { echo "DUNG LAI: tag qlts-backend:latest LỆCH ảnh backend đang chạy — dựng lại sẽ ĐỔI ẢNH. KHÔNG dựng lại; báo owner."; exit 1; }
            docker compose -f docker-compose.yml --env-file .env.production --profile production up -d --no-deps --no-build --wait backend
-           QLTS_NGINX_ANH_GHIM="$ANH_NGINX" bash scripts/nginx-apply.sh "$DOMAIN"
+           QLTS_NGINX_ANH_GHIM="$ANH_NGINX" bash scripts/nginx-apply.sh "$DOMAIN" \
+               || { echo "DUNG LAI: nginx CHƯA áp cần gạt, mới chỉ có backend."; exit 1; }
          # TRUOC_BE / TAG_BE / phép so + `--no-build`: cần gạt đổi ENV, KHÔNG đổi ẢNH
          # (§6.1b "Vì sao `--no-build` + so TAG"). Ảnh MỚI chỉ lên ở T+1:00 qua
          # deploy.sh; lỡ build sẵn ảnh mới trước T+0:15 thì tag đã trỏ ảnh ấy ⇒
