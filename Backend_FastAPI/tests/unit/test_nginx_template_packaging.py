@@ -5845,7 +5845,7 @@ def test_can_gat_ap_nginx_bang_anh_dang_chay_khong_build():
 
     `build nginx` làm ảnh đổi mã kể cả khi `nginx/` nguyên vẹn ⇒ `deploy.sh` kế
     tiếp dừng vì lệch marker. Ảnh phải được đọc TRƯỚC `up` (đọc hỏng thì chưa
-    đổi gì), truyền bằng tiền tố, không `export`.
+    đổi gì), truyền bằng tiền tố, không `export`. nginx từ chối thì khối phải dừng.
     """
     pham = []
     for muc, lenh in _khoi_can_gat():
@@ -5872,6 +5872,11 @@ def test_can_gat_ap_nginx_bang_anh_dang_chay_khong_build():
                     )
                 elif goi["ten"] not in san_sang_truoc_up:
                     pham.append(f"{muc}:{so}: phép đọc/kiểm ảnh nginx KHÔNG đứng trước lệnh `up` đầu tiên")
+                elif not _la_lenh_chan(dong):
+                    pham.append(
+                        f"{muc}:{so}: nginx từ chối mà khối vẫn chạy tiếp — backend đã đóng nên "
+                        "mọi phép đo sau đó vẫn ra 503, người trực tưởng cả hai tầng đã đóng"
+                    )
                 else:
                     hop_le = True
         if not hop_le:
