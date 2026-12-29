@@ -1798,15 +1798,19 @@ jobs:
           # danh sách, ba cột lần xét, trigger, sáu dòng Casbin xem của Ban thư ký). Lát RIÊNG như 5k / 5l / 5m; ngoài mọi tier thì
           # required check vẫn xanh mà không chạy (CLAUDE.md §11). Ghim WHOLE-FILE. Tên 5p (5n, 5o đã dùng). Tệp cũ bị chạm nằm sẵn ở
           # tier của chúng. Mười ba mục kiểm bắt buộc của gói ⇒ tên ca: bàn giao máy chủ S1.
+          # `test_s2_khoa_*`: khoá lần xét (migration s2lock20261229, trigger, bảng số trên giấy) nối thẳng sau S1, dùng lại trợ giúp của
+          # hai tệp `test_s1_*_lockin` / `test_s1_migration` ⇒ cùng lát.
           - tier: Tier 5p — S1 lần xét theo danh sách
             tests: >-
               tests/unit/test_s1_bang_tra_ly_do.py
               tests/unit/test_s1_ddl_lockin.py
               tests/unit/test_s1_hop_dong_api.py
               tests/unit/test_s1_luat_thuan.py
+              tests/unit/test_s2_khoa_ddl_lockin.py
               tests/integration/test_s1_dem_cau_db.py
               tests/integration/test_s1_migration.py
               tests/integration/test_s1_rang_buoc_db.py
+              tests/integration/test_s2_khoa_migration.py
               tests/api/test_s1_cho_rut_api.py
               tests/api/test_s1_danh_sach_api.py
               tests/api/test_s1_hai_phien_api.py

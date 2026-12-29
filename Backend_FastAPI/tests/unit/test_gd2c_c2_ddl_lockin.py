@@ -4,8 +4,9 @@
 - Bản ``create_all()`` (``app/models/admission_review_selection.py`` + ``admission_review_selection_ddl.py``) và bản thật ở
   migration ``gd2cs20261122`` không được trôi khỏi nhau (khuôn ``test_gd2c_c1_ddl_lockin.py``): từng câu hàm / trigger, tên + chữ
   CHECK, cột của UNIQUE / khoá ngoại / chỉ mục; lược đồ THẬT so ở ``tests/integration/test_gd2c_c2_migration.py``.
-- Sáu loại lựa chọn (ĐT3 §3 năm loại + thiết kế GĐ2-C §2.2 / owner C5 loại thứ sáu) MỘT nguồn cho CHECK, schema API, dịch vụ.
-- Owner C6: lý do bắt buộc đúng hai loại; owner C5: cờ "đang ngừng" chỉ hai loại xử lý được.
+- Sáu loại lựa chọn (ĐT3 §3 năm loại + thiết kế GĐ2-C §2.2 / owner C5 loại thứ sáu) MỘT nguồn cho CHECK, schema API, dịch vụ. CHECK từ S2
+  rộng hơn (loại của Admin, loại bỏ câu trả lời): phần thêm khoá ở ``test_s2_khoa_ddl_lockin.py``.
+- Owner C6: lý do bắt buộc đúng hai loại trong sáu loại ấy; owner C5: cờ "đang ngừng" chỉ hai loại xử lý được.
 - Chuỗi Alembic một đầu; SQLSTATE mới chỉ ở đúng tệp; cờ hạ cấp mang nghĩa CHO PHÉP; Casbin template == migration; Casbin trỏ
   đúng route thật và route ấy đi qua ``deps.require_review_secretary``; sổ K4; kiểm kê đóng băng.
 - Luật thuần: bảng chân trị "loại áp được cho dòng", "dòng cờ đang ngừng đã xử lý chưa"; thứ tự khoá của đường ghi (đọc mã).
@@ -40,6 +41,15 @@ SAU_LOAI = (
     "exclude_this_session",
     "keep_despite_inactive",
 )
+#: Hai tệp của ``s2lock20261229`` mang bản MỚI của hàm lựa chọn (và bản cũ để trả lại lúc hạ cấp).
+TEP_S2 = {"app/models/admission_review_lock_ddl.py", "alembic/versions/s2lock20261229_review_session_lock.py"}
+#: CHECK mà S2 thêm vào bảng — gõ TAY: mọc thêm CHECK lạ khác thì các ca dưới vẫn đỏ.
+CHECK_CUA_S2 = {"ck_admission_review_selection_clear_supersedes"}
+#: Hai CHECK mà S2 THAY CHỮ, giữ tên: migration này vẫn mang chữ dưới đây, và hạ cấp của S2 trả lại đúng nó.
+CHECK_S2_THAY_CHU = {
+    "ck_admission_review_selection_kind": "kind IN (%s)" % ",".join("'%s'" % k for k in SAU_LOAI),
+    "ck_admission_review_selection_note_required": "kind NOT IN ('exclude_this_session','defer_supplement') OR note IS NOT NULL",
+}
 
 
 def _chuan_hoa(sql: str) -> str:
@@ -55,7 +65,7 @@ def _mig():
 
 def _rang_buoc_model():
     t = m.AdmissionReviewSelection.__table__
-    ra = {c.name: c for c in t.constraints if c.name}
+    ra = {c.name: c for c in t.constraints if c.name and c.name not in CHECK_CUA_S2}
     ra.update({i.name: i for i in t.indexes})
     return ra
 
@@ -123,7 +133,7 @@ def test_sqlstate_trigger_khop_hang():
 @pytest.mark.parametrize(
     "ma, duoc_phep",
     [
-        ("QLC22", {"app/models/admission_review_selection_ddl.py", "alembic/versions/gd2cs20261122_review_selection.py"}),
+        ("QLC22", {"app/models/admission_review_selection_ddl.py", "alembic/versions/gd2cs20261122_review_selection.py", *TEP_S2}),
         ("QLC23", {"alembic/versions/gd2cs20261122_review_selection.py"}),
         ("QLC24", {"alembic/versions/gd2cs20261122_review_selection.py"}),
     ],
@@ -154,7 +164,7 @@ def test_ten_rang_buoc_va_chi_muc_model_bang_migration():
 
 def test_chu_check_model_bang_migration():
     nguon = _MIGRATION.read_text(encoding="utf-8")
-    checks = {ten: c for ten, c in _rang_buoc_model().items() if isinstance(c, CheckConstraint)}
+    checks = {ten: str(c.sqltext) for ten, c in _rang_buoc_model().items() if isinstance(c, CheckConstraint)}
     assert set(checks) == {
         "ck_admission_review_selection_kind",
         "ck_admission_review_selection_row_hash",
@@ -162,8 +172,8 @@ def test_chu_check_model_bang_migration():
         "ck_admission_review_selection_note_required",
         "ck_admission_review_selection_supersedes_order",
     }
-    for ten, c in checks.items():
-        assert _chuan_hoa(_check_trong_migration(nguon, ten)) == _chuan_hoa(str(c.sqltext)), ten
+    for ten, chu in {**checks, **CHECK_S2_THAY_CHU}.items():
+        assert _chuan_hoa(_check_trong_migration(nguon, ten)) == _chuan_hoa(chu), ten
 
 
 def test_unique_khoa_ngoai_chi_muc_model_bang_migration():
@@ -222,14 +232,12 @@ def test_sau_loai_lua_chon_mot_nguon_cho_check_va_schema():
 
     assert m.SELECTION_KINDS == SAU_LOAI
     assert get_args(SelectionKind) == SAU_LOAI
-    assert m.CHECK_SELECTION_KIND == "kind IN (%s)" % ",".join("'%s'" % k for k in SAU_LOAI)
+    assert set(SAU_LOAI) < set(re.findall(r"kind = '(\w+)'", m.CHECK_SELECTION_KIND))  # đủ tập: ``test_s2_khoa_ddl_lockin.py``
 
 
 def test_owner_c6_bat_buoc_ly_do_dung_hai_loai():
-    assert set(m.SELECTION_KINDS_REASON_REQUIRED) == {"exclude_this_session", "defer_supplement"}
-    assert m.CHECK_SELECTION_NOTE_REQUIRED == (
-        "kind NOT IN ('exclude_this_session','defer_supplement') OR note IS NOT NULL"
-    )
+    """Trong sáu loại của Ban thư ký. Loại Admin điều chỉnh (S2) cũng bắt buộc, và cả bốn khớp CHECK: ``test_s2_khoa_ddl_lockin.py``."""
+    assert set(m.SELECTION_KINDS_REASON_REQUIRED) & set(SAU_LOAI) == {"exclude_this_session", "defer_supplement"}
 
 
 def test_owner_c5_co_dang_ngung_chi_hai_loai_xu_ly():

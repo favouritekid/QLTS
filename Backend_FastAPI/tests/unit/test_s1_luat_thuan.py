@@ -370,11 +370,11 @@ def test_inputs_cua_luot_danh_sach_them_dung_ba_khoa():
 
 
 # ═══════════════════════════════════════════ câu "kết quả đã cũ" ═══════════════════════════════════════════
-def _bang_cu(*, dau_vao, luat, kiem_lai_duoc):
+def _bang_cu(*, dau_vao, luat, kiem_lai_duoc, lan_xet="draft"):
     from types import SimpleNamespace
 
     return SimpleNamespace(
-        session=SimpleNamespace(status="draft"), items=(1,), run=object(), input_outdated=dau_vao, rule_outdated=luat,
+        session=SimpleNamespace(status=lan_xet), items=(1,), run=object(), input_outdated=dau_vao, rule_outdated=luat,
         can_recheck=kiem_lai_duoc,
     )
 
@@ -394,6 +394,16 @@ def test_ket_qua_con_dung_thi_khong_cau_nao(kiem_lai_duoc):
 
     con_dung = _bang_cu(dau_vao=False, luat=False, kiem_lai_duoc=kiem_lai_duoc)
     assert (svc.board_notice(con_dung), svc.export_blocked_text(con_dung)) == (None, None)
+
+
+@pytest.mark.parametrize("dau_vao, luat", [(True, False), (False, True), (True, True)])
+@pytest.mark.parametrize("lan_xet, tai", [("locked", None), ("cancelled", "Lần xét đã huỷ, không tải được bảng kiểm.")])
+def test_lan_xet_khong_con_nhap_thi_khong_bao_cu_va_chi_da_huy_moi_khong_tai_duoc(lan_xet, tai, dau_vao, luat):
+    """Đang khoá: kết quả đã đứng yên, đòi kiểm lại là đòi việc không làm được; bảng kiểm vẫn cần để lập văn bản."""
+    from app.services import admission_review_member_service as svc
+
+    bang = _bang_cu(dau_vao=dau_vao, luat=luat, kiem_lai_duoc=True, lan_xet=lan_xet)
+    assert (svc.board_notice(bang), svc.export_blocked_text(bang)) == (None, tai)
 
 
 # ═══════════════════════════════════════════ lựa chọn cũ theo đầu vào ═══════════════════════════════════════════
