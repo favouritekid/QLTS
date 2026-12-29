@@ -13,7 +13,6 @@ import {
   adjustmentClearBodySchema,
   adjustmentPutBodySchema,
   selectionClearBodySchema,
-  selectionHistorySchema,
   selectionPutBodySchema,
   selectionSchema,
 } from "./review-selections"
@@ -34,21 +33,6 @@ describe("đọc một lựa chọn", () => {
     const thieu = thieuTungKhoa(luaChonGia())
     expect(thieu.length).toBeGreaterThan(10)
     expect(thieu.filter(([, o]) => duoc(selectionSchema, o)).map(([d]) => d)).toEqual([])
-  })
-
-  it("lịch sử: dòng cuối và câu trả lời đang có của từng câu hỏi", () => {
-    const than = {
-      session_id: 3,
-      profile_id: 1001,
-      effective_selection_id: 9,
-      current_answers: [
-        { question: "seat", selection_id: 1 },
-        { question: "admin", selection_id: 9 },
-      ],
-      items: [luaChonGia({ id: 9, question: "admin", kind: "admin_remove" }), luaChonGia()],
-    }
-    expect(selectionHistorySchema.parse(than).current_answers).toEqual(than.current_answers)
-    expect(thieuTungKhoa(than).filter(([, o]) => duoc(selectionHistorySchema, o)).map(([d]) => d)).toEqual([])
   })
 })
 

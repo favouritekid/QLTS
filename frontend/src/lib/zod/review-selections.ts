@@ -118,13 +118,3 @@ export const selectionSchema = z.object({
   stale_reasons: z.array(staleReasonSchema),
 })
 export type Selection = z.infer<typeof selectionSchema>
-
-/** `effective_selection_id`: dòng CUỐI của em, mọi câu hỏi — gửi lại ở `supersedes_id`. `items`: cả lịch sử, mới trước, gồm lần bỏ lựa chọn. */
-export const selectionHistorySchema = z.object({
-  session_id: id,
-  profile_id: id,
-  effective_selection_id: id.nullable(),
-  current_answers: z.array(z.object({ question: selectionQuestionSchema, selection_id: id })),
-  items: z.array(selectionSchema),
-})
-export type SelectionHistory = z.infer<typeof selectionHistorySchema>
