@@ -26,6 +26,10 @@ export interface CapDraft {
   baseVersion: number
   /** ô số người dùng đã gõ, theo `offering_academic_info_id` */
   typed: Readonly<Record<number, string>>
+  /** tên ngành (kèm trình độ) của từng ô đã gõ, để còn gọi được tên khi ngành đã rời danh mục */
+  names: Readonly<Record<number, string>>
+  /** dòng ghi theo tên dựng từ ô đã gõ mà người dùng đã sửa: tách hẳn khỏi ô của ngành */
+  detached: Readonly<Record<number, PaperText>>
   /** ngành thêm tay từ `other_majors` */
   added: readonly number[]
   /** dòng theo tên đang có mà người dùng đã sửa, khoá = `savedPaperRows` */
@@ -43,6 +47,8 @@ export function newCapDraft(version: number): CapDraft {
   return {
     baseVersion: version,
     typed: {},
+    names: {},
+    detached: {},
     added: [],
     paperEdits: {},
     paperRemoved: [],
@@ -102,7 +108,11 @@ export function addableMajors(caps: ReviewCaps, draft: CapDraft): MajorRef[] {
 export interface PaperDraftRow extends PaperText {
   /** khoá ổn định của dòng trên màn */
   id: string
-  source: { kind: "saved"; key: string } | { kind: "new"; key: number }
+  source:
+    | { kind: "saved"; key: string; majorId: number | null }
+    | { kind: "new"; key: number }
+    /** ngành đã rời cả bảng lẫn danh mục, chưa từng lưu số */
+    | { kind: "gone"; majorId: number }
   fromRemovedMajor: boolean
 }
 
@@ -120,32 +130,69 @@ const labelOfKey = (key: string) => key.split("\n")[0]
 export function paperDraftRows(caps: ReviewCaps, draft: CapDraft): PaperDraftRow[] {
   const rows: PaperDraftRow[] = []
   const saved = new Set<string>()
+  const placed = new Set<number>()
   for (const p of savedPaperRows(caps)) {
     saved.add(p.key)
+    const majorId = p.offering_academic_info_id
+    if (majorId !== null) placed.add(majorId)
     if (draft.paperRemoved.includes(p.key)) continue
     const own = draft.paperEdits[p.key]
+    // Số đã gõ ở ô ngành đi theo ngành sang dòng này.
+    const typed = majorId === null ? undefined : draft.typed[majorId]
     rows.push({
       id: `luu:${p.key}`,
-      source: { kind: "saved", key: p.key },
+      source: { kind: "saved", key: p.key, majorId },
       label: own?.label ?? p.major_label,
-      count: own?.count ?? String(p.max_admissions),
+      count: own?.count ?? typed ?? String(p.max_admissions),
       fromRemovedMajor: p.from_removed_major,
     })
   }
   // Dòng đã sửa mà người khác vừa xoá: giữ chữ đã gõ.
   for (const [key, own] of Object.entries(draft.paperEdits)) {
     if (saved.has(key) || draft.paperRemoved.includes(key)) continue
-    rows.push({ id: `luu:${key}`, source: { kind: "saved", key }, ...own, fromRemovedMajor: false })
+    rows.push({ id: `luu:${key}`, source: { kind: "saved", key, majorId: null }, ...own, fromRemovedMajor: false })
   }
-  for (const a of draft.paperAdded) {
-    rows.push({ id: `moi:${a.key}`, source: { kind: "new", key: a.key }, label: a.label, count: a.count, fromRemovedMajor: false })
+  const added: PaperDraftRow[] = draft.paperAdded.map((a) => ({
+    id: `moi:${a.key}`,
+    source: { kind: "new", key: a.key },
+    label: a.label,
+    count: a.count,
+    fromRemovedMajor: false,
+  }))
+
+  const shown = new Set([...caps.rows, ...caps.other_majors].map((m) => m.offering_academic_info_id))
+  const taken = new Set([...rows, ...added].map((r) => normalizeLabel(r.label)))
+  const ids = [...new Set([...Object.keys(draft.typed), ...Object.keys(draft.detached)].map(Number))].sort((x, y) => x - y)
+  for (const majorId of ids) {
+    const own = draft.detached[majorId]
+    if (own !== undefined) {
+      rows.push({ id: `bo:${majorId}`, source: { kind: "gone", majorId }, ...own, fromRemovedMajor: true })
+      continue
+    }
+    const count = draft.typed[majorId]
+    if (shown.has(majorId) || placed.has(majorId) || count === undefined || count.trim() === "") continue
+    // Trùng tên một dòng đang có ⇒ đánh số, như máy chủ làm.
+    const name = draft.names[majorId] ?? `#${majorId}`
+    let label = name
+    for (let n = 2; taken.has(normalizeLabel(label)); n += 1) label = `${name} (${n})`
+    taken.add(normalizeLabel(label))
+    rows.push({ id: `bo:${majorId}`, source: { kind: "gone", majorId }, label, count, fromRemovedMajor: true })
   }
-  return rows
+  return [...rows, ...added]
 }
 
 // ───────────────────────────── sửa bản soạn ─────────────────────────────
-export function setCapText(draft: CapDraft, id: number, text: string): CapDraft {
-  return { ...draft, typed: { ...draft.typed, [id]: text } }
+export function setCapText(draft: CapDraft, id: number, text: string, name: string): CapDraft {
+  return { ...draft, typed: { ...draft.typed, [id]: text }, names: { ...draft.names, [id]: name } }
+}
+
+/** Quên chữ đã gõ ở ô của một ngành. */
+function dropTyped(draft: CapDraft, id: number): CapDraft {
+  const typed = { ...draft.typed }
+  const names = { ...draft.names }
+  delete typed[id]
+  delete names[id]
+  return { ...draft, typed, names }
 }
 
 export function addMajor(draft: CapDraft, id: number): CapDraft {
@@ -153,9 +200,7 @@ export function addMajor(draft: CapDraft, id: number): CapDraft {
 }
 
 export function removeMajor(draft: CapDraft, id: number): CapDraft {
-  const typed = { ...draft.typed }
-  delete typed[id]
-  return { ...draft, typed, added: draft.added.filter((x) => x !== id) }
+  return { ...dropTyped(draft, id), added: draft.added.filter((x) => x !== id) }
 }
 
 export function addPaperRow(draft: CapDraft): CapDraft {
@@ -169,16 +214,29 @@ export function addPaperRow(draft: CapDraft): CapDraft {
 export function setPaperRow(draft: CapDraft, row: PaperDraftRow, patch: Partial<PaperText>): CapDraft {
   const text: PaperText = { label: patch.label ?? row.label, count: patch.count ?? row.count }
   const source = row.source
-  if (source.kind === "saved") return { ...draft, paperEdits: { ...draft.paperEdits, [source.key]: text } }
+  if (source.kind === "saved") {
+    const next = source.majorId === null ? draft : dropTyped(draft, source.majorId)
+    return { ...next, paperEdits: { ...next.paperEdits, [source.key]: text } }
+  }
+  if (source.kind === "gone") {
+    const next = dropTyped(draft, source.majorId)
+    return { ...next, detached: { ...next.detached, [source.majorId]: text } }
+  }
   return { ...draft, paperAdded: draft.paperAdded.map((a) => (a.key === source.key ? { key: a.key, ...text } : a)) }
 }
 
 export function removePaperRow(draft: CapDraft, row: PaperDraftRow): CapDraft {
   const source = row.source
   if (source.kind === "new") return { ...draft, paperAdded: draft.paperAdded.filter((a) => a.key !== source.key) }
-  const paperEdits = { ...draft.paperEdits }
+  if (source.kind === "gone") {
+    const detached = { ...draft.detached }
+    delete detached[source.majorId]
+    return { ...dropTyped(draft, source.majorId), detached }
+  }
+  const next = source.majorId === null ? draft : dropTyped(draft, source.majorId)
+  const paperEdits = { ...next.paperEdits }
   delete paperEdits[source.key]
-  return { ...draft, paperEdits, paperRemoved: [...draft.paperRemoved, source.key] }
+  return { ...next, paperEdits, paperRemoved: [...next.paperRemoved, source.key] }
 }
 
 // ───────────────────────────── kiểm + thân gửi ─────────────────────────────
@@ -264,6 +322,20 @@ export function capDraftConflicts(caps: ReviewCaps, draft: CapDraft): CapConflic
     const v = parseCap(own.count)
     if (own.label === label && v.kind === "ok" && v.value === saved) continue
     out.push({ id: `ten:${key}`, target: label, mine: `${own.label}: ${own.count}`, saved })
+  }
+  // Số đã gõ ở ô ngành nay nằm ở dòng theo tên (máy chủ chuyển sang, hoặc chưa từng lưu).
+  for (const row of paperDraftRows(caps, draft)) {
+    const source = row.source
+    if (source.kind === "gone") {
+      out.push({ id: row.id, target: row.label, mine: `${row.label}: ${row.count}`, saved: null })
+      continue
+    }
+    if (source.kind !== "saved" || source.majorId === null || draft.typed[source.majorId] === undefined) continue
+    if (draft.paperEdits[source.key] !== undefined) continue
+    const saved = savedPaper.get(source.key) ?? null
+    const v = parseCap(row.count)
+    if (v.kind === "ok" && v.value === saved) continue
+    out.push({ id: `ten:${source.key}`, target: row.label, mine: `${row.label}: ${row.count}`, saved })
   }
   for (const key of draft.paperRemoved) {
     const saved = savedPaper.get(key)

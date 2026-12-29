@@ -136,7 +136,7 @@ export function ReviewSessionCapsEditor({ sessionId, caps, busy, draft, onDraftC
                     className="w-24"
                     value={r.text}
                     disabled={off}
-                    onChange={(e) => change((d) => setCapText(d, id, e.target.value))}
+                    onChange={(e) => change((d) => setCapText(d, id, e.target.value, label))}
                   />
                   {invalid ? (
                     <p id={`so-em-o-loi-${id}`} className="text-xs text-destructive" data-testid={`so-em-o-loi-${id}`}>

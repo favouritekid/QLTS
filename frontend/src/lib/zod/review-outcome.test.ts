@@ -39,7 +39,7 @@ describe("bảng tổng của lần xét", () => {
 })
 
 describe("số em trên Quyết định cũ", () => {
-  const DAY_DU = capsGia({ other_on_paper: KHAC, paper_only: [{ major_label: "<ngành cũ>", max_admissions: 2, from_removed_major: true }] })
+  const DAY_DU = capsGia({ other_on_paper: KHAC, paper_only: [{ major_label: "<ngành cũ>", max_admissions: 2, from_removed_major: true, offering_academic_info_id: 41 }] })
 
   it("giữ nguyên mọi giá trị; chưa nhập là null, khác 0", () => {
     expect(capsSchema.parse(DAY_DU)).toEqual(DAY_DU)

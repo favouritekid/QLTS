@@ -149,7 +149,13 @@ export const capRowSchema = majorRefSchema.extend({
 export type CapRow = z.infer<typeof capRowSchema>
 
 /** `from_removed_major`: số đã nhập theo học vụ nay không còn hợp lệ; tên điền sẵn, lưu lại là thành dòng theo tên. */
-export const paperOnlySchema = z.object({ major_label: z.string(), max_admissions: int, from_removed_major: z.boolean() })
+export const paperOnlySchema = z.object({
+  major_label: z.string(),
+  max_admissions: int,
+  from_removed_major: z.boolean(),
+  /** Học vụ gốc của dòng `from_removed_major`; `null` ở dòng ghi theo tên. */
+  offering_academic_info_id: int.nullable(),
+})
 export type PaperOnly = z.infer<typeof paperOnlySchema>
 
 /** Lần bỏ GẦN NHẤT của một em không còn trong danh sách. */

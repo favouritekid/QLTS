@@ -100,7 +100,7 @@ describe("thẻ số em — xem", () => {
       sessionDanhSachGia(),
       capsGia({
         rows: [capRowGia({ max_admissions: null, differs: true }), capRowGia({ offering_academic_info_id: 42, max_admissions: 0 })],
-        paper_only: [{ major_label: "<tên trên giấy>", max_admissions: 4, from_removed_major: true }],
+        paper_only: [{ major_label: "<tên trên giấy>", max_admissions: 4, from_removed_major: true, offering_academic_info_id: null }],
         other_on_paper: { paper_total: 4, in_list: 1, removed_counted: 0, differs: true },
         totals: capTotalsGia({ removed_as_mistake: 2, matches: false }),
       }),
