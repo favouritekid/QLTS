@@ -182,11 +182,12 @@ async def test_cau_hoi_co_lua_chon_hay_chua_khop_cach_doc_chuoi(lx):
     assert await so() == {em}
 
 
-async def test_admin_da_cho_vao_thi_khong_ghi_duoc_cau_loai(lx):
+@pytest.mark.parametrize("loai", [LOAI, CHO], ids=["loai", "cau_ve_cho"])
+async def test_admin_da_cho_vao_thi_khong_ghi_duoc_cau_loai_va_cau_ve_cho(lx, loai):
     em = lx.em[0]
     cho_vao = await _chen(lx, em, "admin_add", thay=None, ly_do="Đủ điều kiện theo Quyết định")
     with pytest.raises(svc.SelectionValidationError) as e:
-        await _chon(lx, em, LOAI, thay=cho_vao, ly_do="Thử loại")
+        await _chon(lx, em, loai, thay=cho_vao, ly_do="Thử bấm")
     assert e.value.reason_code == "admin_add_in_force"
     assert await _ket_qua(lx, em) == (None, [("answer_missing", "inactive")])  # "Cho vào" gỡ câu về chỗ, không trả lời thay câu kia
 

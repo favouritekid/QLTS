@@ -66,6 +66,7 @@ VI_SAO_TAT = [
     ("admin_da_loai", CHO, E.HET_CHO, ("admin_remove",), "Admin đã loại em này ra. Admin bỏ điều chỉnh trước rồi chọn lại."),
     ("admin_da_cho_vao", LOAI, E.HET_CHO, ("admin_add",),
      "Admin đã cho em này vào, nên chưa loại được — Admin bỏ điều chỉnh trước rồi chọn lại."),
+    ("admin_da_cho_vao_cau_ve_cho", CHO, NHOM_DAY, ("admin_add",), "Admin đã cho em này vào, nên không cần trả lời câu này."),
     ("nhom_het_cho", CHO, NHOM_DAY, (), "Nhóm ngành đã hết chỗ, không cho trúng thêm được."),
     ("khong_con_nguyen_vong", "consider_next_choice", E.HET_CHO, (), "Em không còn nguyện vọng nào sau nguyện vọng đang xét."),
     ("may_khong_hoi", CHO, E.SACH, (), "Lựa chọn này không áp dụng cho em ở kết quả kiểm hiện tại."),
@@ -149,6 +150,8 @@ CANH_BAO = [
     ("nhom_het_cho", NHOM_DAY, (),
      ["Ngành đã hết chỉ tiêu.", "Nhóm ngành đã hết chỗ. Cho vào thì lần xét vượt trần nhóm, phải bớt em khác mới khoá được."]),
     ("ban_thu_ky_da_loai", E.SACH, (LOAI,), ['Ban thư ký đã chọn "Loại khỏi lần này".']),
+    ("ban_thu_ky_cho_nguyen_vong_ke", E.HET_CHO, ("consider_next_choice",),
+     ["Ngành đã hết chỉ tiêu.", 'Ban thư ký đã chọn "Xét nguyện vọng kế".']),
     ("khong_cho_vao_duoc", E.TRUOT_CHUNG, (LOAI,), []),
 ]
 

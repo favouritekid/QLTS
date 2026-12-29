@@ -92,6 +92,7 @@ OPTION_LABEL_ADMIT = "Cho trúng"
 BLOCKED_EXCLUDED = "Em đang bị loại khỏi lần này. Bỏ lựa chọn loại trước rồi chọn lại."
 BLOCKED_REMOVED_BY_ADMIN = "Admin đã loại em này ra. Admin bỏ điều chỉnh trước rồi chọn lại."
 BLOCKED_ADMIN_ADD_IN_FORCE = "Admin đã cho em này vào, nên chưa loại được — Admin bỏ điều chỉnh trước rồi chọn lại."
+BLOCKED_SEAT_BY_ADMIN = "Admin đã cho em này vào, nên không cần trả lời câu này."
 BLOCKED_GROUP_FULL = "Nhóm ngành đã hết chỗ, không cho trúng thêm được."
 BLOCKED_NO_NEXT_CHOICE = "Em không còn nguyện vọng nào sau nguyện vọng đang xét."
 BLOCKED_NOT_ASKED = "Lựa chọn này không áp dụng cho em ở kết quả kiểm hiện tại."
@@ -119,7 +120,7 @@ def answer_blocked_text(kind: str, row: OutcomeRow, answers: Mapping[str, ReadSe
     if refusal is None:
         return None
     if refusal == outcome.REFUSE_ADMIN_ADD_IN_FORCE:
-        return BLOCKED_ADMIN_ADD_IN_FORCE
+        return BLOCKED_ADMIN_ADD_IN_FORCE if kind == SELECTION_EXCLUDE_THIS_SESSION else BLOCKED_SEAT_BY_ADMIN
     result = outcome.profile_outcome(row, answers)
     if result.outcome == REVIEW_OUTCOME_EXCLUDED:
         return BLOCKED_REMOVED_BY_ADMIN if result.decision_source == DECISION_SOURCE_ADMIN else BLOCKED_EXCLUDED
@@ -140,6 +141,7 @@ def kinds_of(question: str) -> List[str]:
 ADD_NOT_NEEDED = "Em này không vượt chỗ, không dưới điểm sàn và không bị loại, nên không cần Admin cho vào."
 ADD_HARD_LIMIT = "Không cho em này vào được, kể cả Admin: %s."
 WARN_ADD_OVERRIDES_EXCLUSION = 'Ban thư ký đã chọn "Loại khỏi lần này".'
+WARN_ADD_OVERRIDES_NEXT_CHOICE = 'Ban thư ký đã chọn "Xét nguyện vọng kế".'
 WARN_ADD_GROUP_FULL = "Nhóm ngành đã hết chỗ. Cho vào thì lần xét vượt trần nhóm, phải bớt em khác mới khoá được."
 _SEAT_OVER_TEXT: Mapping[str, str] = {
     SEAT_LIMIT_MAJOR_QUOTA: "Ngành đã hết chỉ tiêu.",
@@ -205,6 +207,8 @@ def add_warnings(row: OutcomeRow, answers: Mapping[str, ReadSelection]) -> List[
             % (c.display_order, _score_text(c.review_total), _score_text(c.floor_score))
             for c in choices
         )
+    if outcome.waits_next_choice(answers):
+        out.append(WARN_ADD_OVERRIDES_NEXT_CHOICE)
     if SELECTION_QUESTION_EXCLUDE in answers:
         out.append(WARN_ADD_OVERRIDES_EXCLUSION)
     return out

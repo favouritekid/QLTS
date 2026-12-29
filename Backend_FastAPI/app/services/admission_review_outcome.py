@@ -535,7 +535,8 @@ def answer_refusal(kind: str, row: OutcomeRow, answers: Mapping[str, ReadSelecti
     """``None`` = Ban thư ký ghi được loại ``kind`` cho em lúc này; ngược lại mã từ chối. MỘT vị từ cho cổng ghi và cho danh sách nút trên màn.
 
     Em đang bị loại thì không nhận câu nào khác (một lần bấm không trả lời ngầm hai câu): muốn đổi thì bỏ lựa chọn "Loại" trước. Đang có
-    "Admin cho vào", kể cả đã cũ, thì ngược lại: "Loại" bị từ chối vì bấm cũng không có tác dụng, Admin phải bỏ điều chỉnh trước."""
+    "Admin cho vào" thì "Loại" (kể cả khi điều chỉnh ấy đã cũ) và câu về chỗ bị từ chối vì bấm cũng không có tác dụng; Admin bỏ điều chỉnh
+    thì hai câu ấy mở lại."""
     if kind not in SELECTION_KINDS:
         return REFUSE_KIND_NOT_APPLICABLE
     standing = _standing(row, answers)
@@ -544,6 +545,8 @@ def answer_refusal(kind: str, row: OutcomeRow, answers: Mapping[str, ReadSelecti
         if adjustment is not None and adjustment.kind == SELECTION_ADMIN_ADD:
             return REFUSE_ADMIN_ADD_IN_FORCE
         return REFUSE_KIND_NOT_APPLICABLE if standing.removed_by is not None else None
+    if standing.admin_add is not None and SELECTION_QUESTION_BY_KIND[kind] == SELECTION_QUESTION_SEAT:
+        return REFUSE_ADMIN_ADD_IN_FORCE
     if standing.out is not None or not _row_accepts(kind, row, _asked_choice(row, standing)):
         return REFUSE_KIND_NOT_APPLICABLE
     return None
@@ -573,11 +576,18 @@ class Refusal:
     codes: Tuple[str, ...] = ()
 
 
+def waits_next_choice(answers: Mapping[str, ReadSelection]) -> bool:
+    """Ban thư ký đang chọn "Xét nguyện vọng kế" ⇒ em vướng ở câu về chỗ, kể cả khi máy không hỏi câu ấy vì ngành còn chỗ."""
+    seat = answers.get(SELECTION_QUESTION_SEAT)
+    return seat is not None and seat.kind == SELECTION_CONSIDER_NEXT_CHOICE and not seat.is_stale
+
+
 def adjustment_refusal(
     kind: str, choice_id: Optional[int], row: OutcomeRow, answers: Mapping[str, ReadSelection]
 ) -> Optional[Refusal]:
     """``None`` = Admin ghi được điều chỉnh này. "Loại ra" luôn ghi được. "Cho vào" phải trỏ đúng nguyện vọng máy xếp (không có thì một nguyện
-    vọng dưới sàn), không chạm giới hạn cứng, và phải có việc để làm: em có câu về chỗ, dưới sàn, hoặc đang bị Ban thư ký loại."""
+    vọng dưới sàn), không chạm giới hạn cứng, và phải có việc để làm: em có câu về chỗ, dưới sàn, hoặc Ban thư ký đang loại em hay chọn
+    "Xét nguyện vọng kế"."""
     if kind == SELECTION_ADMIN_REMOVE:
         return None
     if kind != SELECTION_ADMIN_ADD:
@@ -592,6 +602,7 @@ def adjustment_refusal(
         SELECTION_QUESTION_SEAT in asked_questions(row, choice)
         or choice.status == CHOICE_BELOW_FLOOR
         or SELECTION_QUESTION_EXCLUDE in answers
+        or waits_next_choice(answers)
     )
     return None if needed else Refusal(REFUSE_ADJUSTMENT_NOT_NEEDED)
 

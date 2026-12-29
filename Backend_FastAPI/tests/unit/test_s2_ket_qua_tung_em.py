@@ -26,6 +26,7 @@ CHO, DAN_TOC, NGUNG, LOAI = (
     "keep_despite_inactive",
     "exclude_this_session",
 )
+HAI_LOAI_VE_CHO = (CHO, "consider_next_choice")
 CU = ("row_changed",)
 
 
@@ -44,6 +45,11 @@ def _duoi_san(ho_so=B._ho_so, **kw):
 def _chua_ro_dan_toc(**kw):
     """Em khai dân tộc thiểu số mà xã thường trú không tra ra khu vực ⇒ máy chưa biết có được cộng điểm hay không."""
     return B._dtts(area=None, **kw)
+
+
+def _con_nguyen_vong_hai(*, ho_so=B._ho_so, **hv1):
+    """Máy xếp em ở nguyện vọng một; nguyện vọng hai cũng đủ điều kiện nên còn nút "Xét nguyện vọng kế" khi máy có câu phải hỏi."""
+    return _dong(ho_so(nvs=[B._nv(NV, 1, B.HV1), B._nv(502, 2, B.HV2)]), hv1=hv1)
 
 
 def _cau(loai, *, so=None, nv=NV, cu=()):
@@ -417,6 +423,17 @@ def test_admin_da_cho_vao_thi_ban_thu_ky_van_tra_loi_duoc_cau_cua_minh():
     assert loai in O.applicable_kinds(dong(), _tra_loi("admin_add"))
 
 
+def test_admin_da_cho_vao_thi_tu_choi_cau_ve_cho():
+    """Admin đã gỡ câu ấy, Ban thư ký bấm cũng không đổi gì."""
+    dong = _con_nguyen_vong_hai(used=10)
+    assert [O.answer_refusal(k, dong, {}) for k in HAI_LOAI_VE_CHO] == [None, None]
+    assert [O.answer_refusal(k, dong, _tra_loi("admin_add")) for k in HAI_LOAI_VE_CHO] == ["admin_add_in_force"] * 2
+
+
+def test_dieu_chinh_cho_vao_da_cu_thi_van_tra_loi_duoc_cau_ve_cho():
+    assert CHO in O.applicable_kinds(HET_CHO(), _tra_loi(_cau("admin_add", cu=CU)))
+
+
 @pytest.mark.parametrize("dong, cau_hoi, loai", DUOI_SAN_CON_CAU, ids=TEN_DUOI_SAN)
 def test_em_duoi_san_van_ghi_truoc_duoc_cau_tra_loi(dong, cau_hoi, loai):
     assert loai in O.applicable_kinds(dong(), {})
@@ -448,11 +465,15 @@ def test_nguyen_vong_ghi_kem_cau_tra_loi_dung_luat_cua_csdl(dong, loai, mong):
 
 
 # ═══════════════════════════════════════════ Admin điều chỉnh: nhận hay từ chối ═══════════════════════════════════════════
+CON_CHO_CON_NV_HAI = lambda: _con_nguyen_vong_hai(ho_so=_chua_ro_dan_toc)  # noqa: E731
 TU_CHOI = [
     ("loai_ra_luon_nhan", "admin_remove", TRUOT_CHUNG, None, (), None),
     ("cho_vao_khi_het_cho", "admin_add", HET_CHO, NV, (), None),
     ("cho_vao_khi_duoi_san", "admin_add", DUOI_SAN, NV, (), None),
     ("cho_vao_khi_ban_thu_ky_da_loai", "admin_add", SACH, NV, (LOAI,), None),
+    ("cho_vao_khi_ban_thu_ky_cho_nguyen_vong_ke", "admin_add", CON_CHO_CON_NV_HAI, NV, ("consider_next_choice", DAN_TOC), None),
+    ("cho_vao_khi_cau_nguyen_vong_ke_da_cu", "admin_add", CON_CHO_CON_NV_HAI, NV, (_cau("consider_next_choice", cu=CU),),
+     ("adjustment_not_needed", ())),
     ("cho_vao_khi_khong_can", "admin_add", SACH, NV, (), ("adjustment_not_needed", ())),
     ("cho_vao_ho_so_truot_chung", "admin_add", TRUOT_CHUNG, NV, (), ("adjustment_hard_limit", ("thieu_hoc_phi_hk1",))),
     ("cho_vao_ho_so_lech_hoc_phi", "admin_add", LECH_HOC_PHI, NV, (LOAI,), ("adjustment_hard_limit", ("tuition_major_mismatch",))),
@@ -524,12 +545,13 @@ def test_cau_loai_da_cu_la_cau_phai_tra_loi_lai():
     assert {q for q, (bat_buoc, _, _) in _man(SACH(), _cau(LOAI, cu=CU)).items() if bat_buoc} == {"exclude"}
 
 
-@pytest.mark.parametrize("dieu_chinh", [("admin_add", ()), ("admin_remove", CU)], ids=["admin_da_cho_vao", "admin_loai_ra_da_cu"])
-def test_cau_ve_cho_may_van_hoi_ma_khong_con_phai_tra_loi(dieu_chinh):
-    """"Cho vào" đã gỡ câu về chỗ; "Loại ra" đã cũ thì chờ Admin. Câu vẫn hiện và vẫn trả lời được, chỉ không đòi nữa."""
-    loai, cu = dieu_chinh
+@pytest.mark.parametrize(
+    "loai, cu, bam_duoc", [("admin_add", (), ()), ("admin_remove", CU, (CHO,))], ids=["admin_da_cho_vao", "admin_loai_ra_da_cu"]
+)
+def test_cau_ve_cho_may_van_hoi_ma_khong_con_phai_tra_loi(loai, cu, bam_duoc):
+    """Câu vẫn hiện mà không đòi nữa. "Cho vào" đã gỡ câu ấy nên không bấm được; "Loại ra" đã cũ thì trả lời trước được, trong lúc chờ Admin."""
     cau = {q.question: q for q in O.question_states(HET_CHO(), _tra_loi(_cau(loai, cu=cu)))}["seat"]
-    assert (cau.asked, cau.required, cau.kinds) == (True, False, (CHO,))
+    assert (cau.asked, cau.required, cau.kinds) == (True, False, bam_duoc)
 
 
 def _dong_moi_loai():
@@ -558,6 +580,36 @@ def test_vet_can_man_doi_tra_loi_dung_nhung_cau_dang_lam_em_vuong():
         assert doi == vuong | bo_di, (d.reason_codes, {q: (c.kind, c.is_stale) for q, c in tra_loi.items()})
         so_ca, co_vuong = so_ca + 1, co_vuong + bool(vuong)
     assert so_ca == 10 * 5 * 5 * 3 * 3 * 5 and co_vuong > 0
+
+
+def _ket_luan(dong, tra_loi):
+    kq = O.profile_outcome(dong, tra_loi)
+    return kq.outcome, kq.blockers, kq.open_in_advance
+
+
+def _them(tra_loi, loai):
+    return {**tra_loi, m.SELECTION_QUESTION_BY_KIND[loai]: _cau(loai)}
+
+
+def test_vet_can_chi_noi_khong_can_cho_vao_khi_cho_vao_khong_doi_gi():
+    """Mọi dòng × mọi tình huống trả lời mà Admin chưa điều chỉnh: từ chối vì "không cần" thì cho vào thật cũng ra đúng kết quả ấy."""
+    so_tu_choi = 0
+    for d, tra_loi in itertools.product([*_dong_moi_loai(), CON_CHO_CON_NV_HAI()], list(_moi_tinh_huong_tra_loi())):
+        if "admin" in tra_loi or O.adjustment_refusal("admin_add", NV, d, tra_loi) != O.Refusal("adjustment_not_needed"):
+            continue
+        so_tu_choi += 1
+        assert _ket_luan(d, _them(tra_loi, "admin_add")) == _ket_luan(d, tra_loi), {q: c.kind for q, c in tra_loi.items()}
+    assert so_tu_choi > 0
+
+
+def test_vet_can_chi_tu_choi_cau_ve_cho_vi_admin_khi_bam_khong_doi_gi():
+    so_tu_choi = 0
+    for d, tra_loi, loai in itertools.product(_dong_moi_loai(), list(_moi_tinh_huong_tra_loi()), HAI_LOAI_VE_CHO):
+        if O.answer_refusal(loai, d, tra_loi) != "admin_add_in_force":
+            continue
+        so_tu_choi += 1
+        assert _ket_luan(d, _them(tra_loi, loai)) == _ket_luan(d, tra_loi), (loai, {q: c.kind for q, c in tra_loi.items()})
+    assert so_tu_choi > 0
 
 
 # ═══════════════════════════════════════════ danh mục điều vướng ═══════════════════════════════════════════
