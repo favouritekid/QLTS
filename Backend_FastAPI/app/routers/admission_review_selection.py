@@ -1,6 +1,6 @@
 # app/routers/admission_review_selection.py
 """API GĐ2-C C2 — lựa chọn của Ban thư ký (ĐT3 §11: ``PUT /review-sessions/{id}/selections/{profile_id}`` — Ban thư ký) + hai
-route đọc (danh sách lựa chọn hiệu lực của lần xét; lịch sử lựa chọn của một hồ sơ). Router MỎNG: quyền ở ``deps``, luật ở
+route đọc (câu trả lời đang có của mọi hồ sơ trong lần xét; lịch sử lựa chọn của một hồ sơ). Router MỎNG: quyền ở ``deps``, luật ở
 ``admission_review_selection_service``, router commit.
 
 Dưới tiền tố ``/api/admission-config`` — tiền tố ĐÃ nằm trong ``FROZEN_PREFIXES`` (``app/middleware/admission_freeze.py``) và
@@ -40,7 +40,7 @@ router = APIRouter(prefix=ROUTER_PREFIX, tags=["Lần xét tuyển GĐ2-C — l�
 @router.get(
     "/review-sessions/{session_id}/selections",
     response_model=SelectionListOut,
-    summary="Lựa chọn HIỆU LỰC của Ban thư ký cho mọi hồ sơ của lần xét (kèm cờ 'đã cũ' so với lượt kiểm mới nhất)",
+    summary="Câu trả lời đang có của từng câu hỏi, cho mọi hồ sơ của lần xét (kèm lý do 'đã cũ')",
 )
 @limiter.limit(RateLimits.DATA_READ)
 async def list_review_selections(
@@ -56,7 +56,7 @@ async def list_review_selections(
 @router.get(
     "/review-sessions/{session_id}/selections/{profile_id}",
     response_model=SelectionHistoryOut,
-    summary="Lịch sử lựa chọn của Ban thư ký cho MỘT hồ sơ trong lần xét (mới trước) + lựa chọn hiệu lực",
+    summary="Lịch sử lựa chọn cho MỘT hồ sơ trong lần xét (mới trước) + câu trả lời đang có của từng câu hỏi",
 )
 @limiter.limit(RateLimits.DATA_READ)
 async def get_review_selection_history(

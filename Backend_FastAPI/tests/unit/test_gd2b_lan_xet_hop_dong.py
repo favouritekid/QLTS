@@ -179,6 +179,7 @@ def test_hd1_ghim_ten_truong_phan_hoi():
         s.RunInputsOut: {
             "academic_year", "session_version", "floors", "quota_table", "fee_gate_mode", "snapshot_at",
             "scope_kind", "member_count", "member_set_sha256",  # S1 — VẮNG ở lượt toàn năm (``test_s1_hop_dong_api.py``)
+            "session_caps", "session_caps_unmatched",  # S2 — số tối đa từng ngành theo Quyết định cũ; cũng VẮNG ở lượt toàn năm
         },
         s.RunSummaryCountsOut: {"rows_total", "pool_total", "tab_counts", "reason_counts", "flag_counts", "warnings"},
         s.QuotaViewOut: {"majors", "groups"},

@@ -131,6 +131,24 @@ async def _xong(c, rid: int) -> None:
     )
 
 
+async def chep_luot_kiem(c, kiem: int, *, luat: str) -> int:
+    """Lượt kiểm mà một bản phần mềm KHÁC đã chạy trên cùng số liệu: cùng ``inputs``, cùng các dòng, khác bộ luật. Trả số lượt mới."""
+    rid = await _mot(
+        c,
+        "INSERT INTO admission_review_run (session_id, kind, status, rule_version, requested_by_user_id, started_at, inputs) "
+        "SELECT session_id, kind, 'running', :luat, requested_by_user_id, clock_timestamp(), inputs FROM admission_review_run "
+        "WHERE id = :kiem AND kind = 'evaluate' RETURNING id",
+        luat=luat, kiem=kiem,
+    )
+    chep = ", ".join('"%s"' % x for x in ROW_INSERT_COLUMNS)
+    await c.execute(
+        text("INSERT INTO admission_review_row (run_id, %s) SELECT :moi, %s FROM admission_review_row WHERE run_id = :kiem" % (chep, chep)),
+        {"moi": rid, "kiem": kiem},
+    )
+    await _xong(c, rid)
+    return rid
+
+
 async def dung_lan_xet_da_khoa(
     c, em: Sequence[EmLanXet], *, nam: int, dot: int, nguoi_de_xuat: Optional[int] = None, nguoi_khoa: Optional[int] = None
 ) -> LanXetDaKhoa:

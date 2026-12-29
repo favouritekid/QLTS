@@ -10,7 +10,8 @@ hàng C2; owner C2 (toàn trường), C5 (cờ "đang ngừng": "Vẫn giữ" / 
 2. Quyền: Thư ký (Quản lý / Cán bộ được gán) + Admin (luôn là Thư ký) ⇒ được; Cán bộ / Quản lý chưa gán, Kế toán (vai khác), quyền
    đã thu hồi ⇒ 404 CÙNG thân cổng ở cả ba route lựa chọn và GET bảng chỉ tiêu, không ghi gì; thu hồi giữa hai lần bấm ⇒ lần sau 404.
 3. Đóng băng tuyển sinh chặn route ghi (503), đọc vẫn được. 4. K4: người từng ghi lựa chọn không xoá được.
-5. Cờ "đang ngừng" (hàm cho C4): chưa xử lý / lựa chọn khác / lựa chọn cũ ⇒ chặn; "Vẫn giữ" / "Loại khỏi lần này" còn khớp ⇒ qua.
+5. Câu hỏi "ngành đang ngừng": chưa trả lời / chỉ trả lời câu khác / câu trả lời đã cũ ⇒ em còn vướng; "Vẫn giữ" / "Loại khỏi lần này"
+   còn khớp ⇒ hết vướng ở câu ấy.
 6. Thứ tự khoá (hai phiên, ``pg_blocking_pids``): lượt chạy đang ghi kết quả (giữ dòng lần xét) ⇒ lần bấm CHỜ rồi thấy lượt mới ⇒
    409 ``SELECTION_STALE``; hồ sơ đang bị giữ ⇒ lần bấm CHỜ.
 
@@ -26,7 +27,7 @@ Biến thể kiểm ngược (phải ĐỎ, mỗi lượt một; gỡ bằng Edi
 - V5 bỏ ``Depends(deps.require_review_secretary)`` ở route ghi ⇒ ``test_khong_phai_thu_ky_thi_404_khong_ghi`` đỏ;
 - V6 cho mọi vai qua cổng ⇒ ca ấy đỏ ở ``ke_toan`` / ``can_bo_chua_gan``;
 - V7 bỏ so ``supersedes_id`` ⇒ ``test_hai_nguoi_bam_cung_ho_so_nguoi_sau_409`` đỏ;
-- V8 thêm loại khác vào tập xử lý cờ đang ngừng / bỏ so mã băm trong phép kiểm cờ ⇒ ca mục 5 tương ứng đỏ;
+- V8 cho "Trúng vượt chỉ tiêu" trả lời luôn câu ngành đang ngừng / bỏ so mã băm lúc đọc câu trả lời ⇒ ca mục 5 tương ứng đỏ;
 - V9 bỏ precheck "nháp" ở dịch vụ ⇒ ``test_lan_xet_khong_con_nhap_409`` đỏ (trigger trả câu chung, không ``status``).
 """
 from __future__ import annotations
@@ -47,6 +48,7 @@ from tests.api.gd2b_lan_xet_tro_giup import client_500
 from tests.api.gd2c_thu_ky_tro_giup import gan, thu_hoi
 from tests.fixtures.constants import AdminURLs
 from tests.fixtures.hoi_dong_seed import ho_so, ma_gia
+from tests.fixtures.ket_qua_tung_em import ket_qua_em
 from tests.integration.test_gd2b_rang_buoc_db import CHEN_LAN_XET, HUY, XONG, _cau_dong
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -59,6 +61,15 @@ H = {k: c * 64 for k, c in (("A1", "1"), ("B1", "2"), ("C1", "3"), ("B2", "4"), 
 
 
 # ── dữ liệu giả ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+def _nguyen_vong(nv: int, **sua) -> dict:
+    """Một nguyện vọng trong ``per_choice``, đủ khoá như lượt kiểm thật ghi ra."""
+    return {
+        "choice_id": nv, "display_order": 1, "status": "passed_floor", "reason_codes": [], "offering_academic_info_id": 501,
+        "offering_id": 601, "admission_path_id": 701, "review_total": "18.50", "floor_score": "15.00",
+        "tuition_major_matches": True, "offering_inactive": False, "major_inactive": False, **sua,
+    }
+
+
 def _dong_auto(pid: int, nv: int, bam: str, **sua) -> dict:
     return {
         "profile_id": pid, "profile_status": "submitted", "tab": "auto", "reason_codes": [],
@@ -66,7 +77,7 @@ def _dong_auto(pid: int, nv: int, bam: str, **sua) -> dict:
         "considered_offering_id": 601, "considered_admission_path_id": 701, "review_total": Decimal("18.50"),
         "floor_score": Decimal("15.00"),
         "rank_in_major": 1, "within_seats": True, "ethnic_priority_state": "not_applicable",
-        "per_choice": [{"choice_id": nv, "status": "passed_floor"}], "row_hash": bam, **sua,
+        "per_choice": [_nguyen_vong(nv)], "row_hash": bam, **sua,
     }
 
 
@@ -75,14 +86,15 @@ def _dong_can_quyet_dang_ngung(pid: int, nv: int, bam: str) -> dict:
     return _dong_auto(
         pid, nv, bam, tab="needs_decision", reason_codes=["over_major_quota"], flags=["offering_inactive"],
         rank_in_major=4, within_seats=False, decision_hints=["admit_over_major_quota"],
+        per_choice=[_nguyen_vong(nv, offering_inactive=True)],
     )
 
 
 def _dong_chua_dat(pid: int, bam: str) -> dict:
     return {
         "profile_id": pid, "profile_status": "submitted", "tab": "not_passed", "reason_codes": ["all_choices_failed"],
-        "ethnic_priority_state": "not_applicable", "per_choice": [{"choice_id": 901, "status": "below_floor"}],
-        "row_hash": bam,
+        "ethnic_priority_state": "not_applicable", "row_hash": bam,
+        "per_choice": [_nguyen_vong(901, status="below_floor", reason_codes=["below_floor"], review_total="12.00")],
     }
 
 
@@ -212,6 +224,21 @@ async def test_luot_moi_cung_ma_bam_thi_khong_cu_va_dua_vao_luot_moi(client, nen
 
 
 async def test_doi_y_la_dong_moi_thay_dong_cu(client, nen, thu_ky):
+    """Đổi ý trong CÙNG một câu hỏi: câu trả lời đang có là dòng mới, dòng cũ chỉ còn trong lịch sử."""
+    h = await dn(client, thu_ky)
+    sid, a = nen["sid"], nen["hs"]["A"]
+    loai = {"kind": "exclude_this_session", "based_on_row_hash": H["A1"]}
+    x = (await _put(client, h, sid, a, note="Lý do giả một", **loai)).json()["id"]
+    r = await _put(client, h, sid, a, note="Lý do giả hai", supersedes_id=x, **loai)
+    assert r.status_code == 200, r.text
+    y = r.json()["id"]
+    ls = (await client.get(f"{P}/{sid}/selections/{a}", headers=h)).json()
+    assert ls["effective_selection_id"] == y and [i["id"] for i in ls["items"]] == [y, x]
+    assert [i["id"] for i in (await client.get(f"{P}/{sid}/selections", headers=h)).json()["items"]] == [y]
+
+
+async def test_tra_loi_cau_thu_hai_thi_cau_thu_nhat_van_con(client, nen, thu_ky):
+    """Dòng B có hai câu hỏi: chỗ, và ngành đang ngừng. Trả lời câu sau nối tiếp chuỗi mà KHÔNG thay câu trước."""
     h = await dn(client, thu_ky)
     sid, b = nen["sid"], nen["hs"]["B"]
     x = (await _put(client, h, sid, b, based_on_row_hash=H["B1"])).json()["id"]
@@ -220,7 +247,10 @@ async def test_doi_y_la_dong_moi_thay_dong_cu(client, nen, thu_ky):
     y = r.json()["id"]
     ls = (await client.get(f"{P}/{sid}/selections/{b}", headers=h)).json()
     assert ls["effective_selection_id"] == y and [i["id"] for i in ls["items"]] == [y, x]
-    assert [i["id"] for i in (await client.get(f"{P}/{sid}/selections", headers=h)).json()["items"]] == [y]
+    assert ls["current_answers"] == [{"question": "seat", "selection_id": x}, {"question": "inactive", "selection_id": y}]
+    ds = (await client.get(f"{P}/{sid}/selections", headers=h)).json()["items"]
+    assert [(i["id"], i["question"]) for i in ds] == [(x, "seat"), (y, "inactive")]
+    assert await ket_qua_em(sid, b) == ("admitted", [])
 
 
 async def test_hai_nguoi_bam_cung_ho_so_nguoi_sau_409(client, nen, thu_ky, admin_user_in_db):
@@ -459,49 +489,39 @@ async def test_k4_nguoi_chi_con_dong_lua_chon_khong_xoa_duoc(client, nen, admin_
     assert await mot('SELECT count(*) FROM "user" WHERE id = :u', u=x) == 1
 
 
-# ═════════════════════════════════════════════ 5. cờ "đang ngừng" (hàm cho C4) ═══════════════════════════════════════
-async def _chan(sid):
-    from app.services.admission_review_selection_service import inactive_flag_blockers
-
-    async with AsyncSessionLocal() as s:
-        return [(b.profile_id, b.problem) for b in await inactive_flag_blockers(s, sid)]
+# ═════════════════════════════════════════════ 5. câu hỏi "ngành đang ngừng" ═════════════════════════════════════════
+CHUA_CHO, CHUA_NGUNG, NGUNG_CU = ("answer_missing", "seat"), ("answer_missing", "inactive"), ("answer_stale", "inactive")
 
 
-async def test_co_dang_ngung_chua_xu_ly_thi_chan_de_xuat(nen):
-    from app.services.admission_review_selection_service import SelectionConflict, assert_inactive_flags_resolved
-
-    assert await _chan(nen["sid"]) == [(nen["hs"]["B"], "missing")]
-    async with AsyncSessionLocal() as s:
-        with pytest.raises(SelectionConflict) as e:
-            await assert_inactive_flags_resolved(s, nen["sid"])
-    assert e.value.error_code == "INACTIVE_FLAG_UNRESOLVED"
+async def test_nganh_dang_ngung_chua_tra_loi_thi_con_vuong(nen):
+    assert await ket_qua_em(nen["sid"], nen["hs"]["B"]) == (None, [CHUA_CHO, CHUA_NGUNG])
 
 
-@pytest.mark.parametrize("loai, ly_do", [("keep_despite_inactive", None), ("exclude_this_session", "Ngành ngừng tuyển")])
-async def test_co_dang_ngung_van_giu_hoac_loai_khoi_thi_qua(client, nen, thu_ky, loai, ly_do):
-    from app.services.admission_review_selection_service import assert_inactive_flags_resolved
-
+@pytest.mark.parametrize(
+    "loai, ly_do, con_lai",
+    [("keep_despite_inactive", None, (None, [CHUA_CHO])), ("exclude_this_session", "Ngành ngừng tuyển", ("excluded", []))],
+)
+async def test_nganh_dang_ngung_van_giu_hoac_loai_thi_het_vuong_cau_ay(client, nen, thu_ky, loai, ly_do, con_lai):
+    """Owner C5: đúng hai lựa chọn xử lý được. "Vẫn giữ" chỉ trả lời câu này, câu về chỗ còn nguyên; "Loại" thì không còn câu nào."""
     r = await _put(client, await dn(client, thu_ky), nen["sid"], nen["hs"]["B"], kind=loai, based_on_row_hash=H["B1"],
                    note=ly_do)
     assert r.status_code == 200, r.text
-    assert await _chan(nen["sid"]) == []
-    async with AsyncSessionLocal() as s:
-        await assert_inactive_flags_resolved(s, nen["sid"])
+    assert await ket_qua_em(nen["sid"], nen["hs"]["B"]) == con_lai
 
 
-async def test_co_dang_ngung_lua_chon_loai_khac_khong_tinh(client, nen, thu_ky):
-    """Owner C5: ĐÚNG hai lựa chọn xử lý cờ — "Trúng vượt chỉ tiêu" (hay "Xét NV kế") KHÔNG xử lý cờ đang ngừng."""
+async def test_nganh_dang_ngung_lua_chon_loai_khac_khong_tinh(client, nen, thu_ky):
+    """"Trúng vượt chỉ tiêu" (hay "Xét NV kế") KHÔNG trả lời câu ngành đang ngừng."""
     assert (await _put(client, await dn(client, thu_ky), nen["sid"], nen["hs"]["B"], based_on_row_hash=H["B1"])).status_code == 200
-    assert await _chan(nen["sid"]) == [(nen["hs"]["B"], "not_resolving")]
+    assert await ket_qua_em(nen["sid"], nen["hs"]["B"]) == (None, [CHUA_NGUNG])
 
 
-async def test_co_dang_ngung_lua_chon_cu_khong_tinh(client, nen, thu_ky):
-    """"Vẫn giữ" dựa dòng cũ; lượt mới đổi dữ liệu hồ sơ (vẫn mang cờ) ⇒ lựa chọn cũ không còn xử lý cờ."""
+async def test_nganh_dang_ngung_lua_chon_cu_khong_tinh(client, nen, thu_ky):
+    """"Vẫn giữ" dựa dòng cũ; lượt mới đổi dữ liệu hồ sơ (ngành vẫn ngừng) ⇒ câu trả lời ấy không còn dùng được."""
     b = nen["hs"]["B"]
     r = await _put(client, await dn(client, thu_ky), nen["sid"], b, kind="keep_despite_inactive", based_on_row_hash=H["B1"])
     assert r.status_code == 200, r.text
     await _luot_xong(nen["sid"], nen["admin"], [_dong_can_quyet_dang_ngung(b, nen["nv"]["B"], H["B2"])])
-    assert await _chan(nen["sid"]) == [(b, "stale")]
+    assert await ket_qua_em(nen["sid"], b) == (None, [CHUA_CHO, NGUNG_CU])
 
 
 # ═════════════════════════════════════════════ 6. thứ tự khoá — hai phiên ═════════════════════════════════════════════
@@ -615,7 +635,7 @@ async def test_r20_chay_lai_theo_luat_hien_hanh_thi_ghi_duoc(client, nen, thu_ky
 
 
 
-# ═══════════════════ R32 / W3 (Codex 27-11) — lựa chọn tính trên kết quả theo luật CŨ cũng báo "cũ" (đọc + C4) ═══════════════════
+# ═══════════════════ R32 / W3 (Codex 27-11) — lựa chọn tính trên kết quả theo luật CŨ cũng báo "cũ" ở mọi đường đọc ═══════════════════
 async def _is_stale_trong_ds_va_lich_su(client, h, sid, pid) -> tuple:
     ds = (await client.get(f"{P}/{sid}/selections", headers=h)).json()
     ls = (await client.get(f"{P}/{sid}/selections/{pid}", headers=h)).json()
@@ -626,17 +646,17 @@ async def _is_stale_trong_ds_va_lich_su(client, h, sid, pid) -> tuple:
 
 
 async def test_w3_luot_moi_nhat_theo_luat_cu_thi_lua_chon_bao_cu(client, nen, thu_ky):
-    """"Vẫn giữ" ghi trên lượt theo luật HIỆN HÀNH (không cũ, C4 coi cờ đã xử lý); sau đó có lượt MỚI NHẤT theo luật cũ ``gd2b-1``
-    mà mã băm dòng VẪN khớp ⇒ danh sách + lịch sử báo ``is_stale`` = true và C4 coi cờ là ``stale``. Mã băm khớp không cứu được."""
+    """"Vẫn giữ" ghi trên lượt theo luật HIỆN HÀNH (không cũ, câu ngành đang ngừng đã xong); sau đó có lượt MỚI NHẤT theo luật cũ
+    ``gd2b-1`` mà mã băm dòng VẪN khớp ⇒ danh sách + lịch sử báo ``is_stale`` = true và câu ấy lại vướng. Mã băm khớp không cứu được."""
     b = nen["hs"]["B"]
     h = await dn(client, thu_ky)
     r = await _put(client, h, nen["sid"], b, kind="keep_despite_inactive", based_on_row_hash=H["B1"])
     assert r.status_code == 200 and r.json()["is_stale"] is False, r.text
     assert await _is_stale_trong_ds_va_lich_su(client, h, nen["sid"], b) == ([False], [False])
-    assert await _chan(nen["sid"]) == []
+    assert await ket_qua_em(nen["sid"], b) == (None, [CHUA_CHO])
     await _luot_xong(nen["sid"], nen["admin"], [_dong_can_quyet_dang_ngung(b, nen["nv"]["B"], H["B1"])], luat="gd2b-1")
     assert await _is_stale_trong_ds_va_lich_su(client, h, nen["sid"], b) == ([True], [True])
-    assert await _chan(nen["sid"]) == [(b, "stale")]
+    assert await ket_qua_em(nen["sid"], b) == (None, [CHUA_CHO, NGUNG_CU])
 
 
 async def _chen_lua_chon_tay(sid: int, nam: int, pid: int, nv: int, rid: int, bam: str, nguoi: int) -> int:
@@ -657,14 +677,14 @@ async def _chen_lua_chon_tay(sid: int, nam: int, pid: int, nv: int, rid: int, ba
 
 async def test_w3_lua_chon_dua_vao_luot_luat_cu_thi_bao_cu_du_luot_moi_nhat_hien_hanh(client, nen, thu_ky):
     """Lựa chọn DỰA VÀO lượt theo luật cũ (dựng tay — dữ liệu trước khi có cổng R20); lượt MỚI NHẤT theo luật hiện hành, cùng mã băm
-    ⇒ vẫn ``is_stale`` = true và C4 coi là ``stale``: người chọn đã nhìn kết quả theo luật cũ."""
+    ⇒ vẫn ``is_stale`` = true và câu ấy vẫn vướng: người chọn đã nhìn kết quả theo luật cũ."""
     b = nen["hs"]["B"]
     rid_cu = await _luot_xong(nen["sid"], nen["admin"], [_dong_can_quyet_dang_ngung(b, nen["nv"]["B"], H["B1"])], luat="gd2b-1")
     await _chen_lua_chon_tay(nen["sid"], NAM, b, nen["nv"]["B"], rid_cu, H["B1"], nen["admin"])
     await _luot_xong(nen["sid"], nen["admin"], [_dong_can_quyet_dang_ngung(b, nen["nv"]["B"], H["B1"])])
     h = await dn(client, thu_ky)
     assert await _is_stale_trong_ds_va_lich_su(client, h, nen["sid"], b) == ([True], [True])
-    assert await _chan(nen["sid"]) == [(b, "stale")]
+    assert await ket_qua_em(nen["sid"], b) == (None, [CHUA_CHO, NGUNG_CU])
 
 
 

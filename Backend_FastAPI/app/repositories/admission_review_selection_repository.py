@@ -6,15 +6,16 @@ KHÔNG luật nghiệp vụ: không kiểm ``draft``, không so mã băm, không
 theo ĐÚNG thứ tự khoá (lần xét ``FOR UPDATE`` qua ``admission_review_repository.lock_session`` → hồ sơ ``FOR UPDATE`` →
 đọc → chèn). Bất biến CSDL do trigger giữ (``app/models/admission_review_selection_ddl.py``) — hàm ở đây không lách được.
 
-"Lựa chọn HIỆU LỰC" của (lần xét, hồ sơ) = dòng cuối chuỗi thay thế: không dòng nào có ``supersedes_id`` trỏ tới nó (MỘT vị từ
-:func:`_is_effective` cho mọi câu đọc). "Dòng hiện tại" = dòng của lượt ``evaluate`` ĐÃ XONG mới nhất của lần xét (MỘT câu con
-:func:`latest_done_evaluate_run_id_sql`).
+Mọi lựa chọn của một em nối thành MỘT chuỗi. Tệp này trả NGUYÊN chuỗi; dòng nào đang là câu trả lời của câu hỏi nào, đã cũ hay chưa thì
+``admission_review_answers.read_answers`` nói. Dòng CUỐI chuỗi (:func:`effective_selection`) chỉ dùng để so ``supersedes_id`` lúc ghi, không
+phải "lựa chọn đang hiệu lực": trả lời câu này không thay câu kia. "Dòng hiện tại" = dòng của lượt ``evaluate`` ĐÃ XONG mới nhất của lần xét
+(MỘT câu con :func:`latest_done_evaluate_run_id_sql`).
 
 Không ``commit`` (router commit). Mỗi bước có thể cần chen / bơm lỗi trong test là MỘT hàm cấp module.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Optional
 
 from sqlalchemy import and_, func, select, text
 from sqlalchemy.engine import Row
@@ -46,7 +47,7 @@ def _rule_versions(session_id: int):
     (``max(id)`` trên ``R``) phải giữ ``FROM`` riêng — đo bằng biên dịch 28-11 (SQLAlchemy 2.0.44): kể cả câu ngoài dùng ``R`` không
     bí danh thì nó cũng KHÔNG bị tương quan (bí danh ở đây là phòng xa, không phải điều kiện đúng); khoá ở
     ``test_w3_cau_doc_lua_chon_mang_nhan_luat_cua_luot_moi_nhat_va_luot_dua_vao``. Câu dựa-vào TƯƠNG QUAN với dòng lựa chọn của câu
-    ngoài (NULL khi không có lựa chọn — câu cờ "đang ngừng" nối NGOÀI)."""
+    ngoài."""
     r_latest, r_based = aliased(R), aliased(R)
     latest = select(r_latest.rule_version).where(r_latest.id == latest_done_evaluate_run_id_sql(session_id))
     based = select(r_based.rule_version).where(r_based.id == Sel.based_on_run_id)
@@ -86,22 +87,30 @@ async def run_inputs(db: AsyncSession, run_ids: Iterable[int]) -> Dict[int, Any]
     return {int(r.id): r.inputs for r in (await db.execute(select(R.id, R.inputs).where(R.id.in_(ids)))).all()}
 
 
+#: Cột của dòng kiểm mà ``admission_review_outcome.row_from_columns`` cần — MỘT danh sách cho mọi nơi tính kết quả từng em.
+OUTCOME_ROW_COLUMNS = (
+    W.profile_id,
+    W.row_hash,
+    W.reason_codes,
+    W.decision_hints,
+    W.considered_choice_id,
+    W.ethnic_priority_state,
+    W.per_choice,
+    W.seat_ties,
+)
+
+
 async def get_row(db: AsyncSession, run_id: int, profile_id: int) -> Optional[Row]:
-    """Dòng kết quả (lượt, hồ sơ) — cột cần cho lựa chọn: ``row_hash``, ``considered_choice_id``, ``tab``, ``flags``,
-    ``decision_hints`` (gợi ý của máy xét GĐ2-B — nguồn của "loại áp được", CLAUDE.md §7)."""
+    """Dòng kiểm của (lượt, hồ sơ), đúng các cột :data:`OUTCOME_ROW_COLUMNS`."""
     return (
-        await db.execute(
-            select(W.row_hash, W.considered_choice_id, W.tab, W.flags, W.decision_hints).where(
-                W.run_id == run_id, W.profile_id == profile_id
-            )
-        )
+        await db.execute(select(*OUTCOME_ROW_COLUMNS).where(W.run_id == run_id, W.profile_id == profile_id))
     ).one_or_none()
 
 
 async def effective_selection(db: AsyncSession, session_id: int, profile_id: int) -> Optional[models.AdmissionReviewSelection]:
-    """Lựa chọn hiệu lực của (lần xét, hồ sơ) — đọc thường. Người gọi đã giữ dòng lần xét ``FOR UPDATE`` (mọi đường ghi lựa
-    chọn lấy cùng khoá ⇒ không ai chèn chen giữa lúc đọc và lúc ghi). ``limit(2)`` + ``scalar_one_or_none``: hai dòng "hiệu lực"
-    (chuỗi thay thế rẽ nhánh — CSDL đã chặn bằng UNIQUE) ⇒ ném lỗi, không chọn bừa một dòng."""
+    """Dòng CUỐI chuỗi của (lần xét, hồ sơ), mọi loại — đọc thường, để so ``supersedes_id``. Người gọi đã giữ dòng lần xét ``FOR
+    UPDATE`` (mọi đường ghi lựa chọn lấy cùng khoá ⇒ không ai chèn chen giữa lúc đọc và lúc ghi). ``limit(2)`` +
+    ``scalar_one_or_none``: hai dòng cuối (chuỗi rẽ nhánh — CSDL đã chặn bằng UNIQUE) ⇒ ném lỗi, không chọn bừa một dòng."""
     return (
         await db.execute(
             select(Sel).where(Sel.session_id == session_id, Sel.profile_id == profile_id, _is_effective()).limit(2)
@@ -139,11 +148,12 @@ def _selections_with_people_and_current_row(session_id: int):
     )
 
 
-async def list_effective_selections(db: AsyncSession, session_id: int) -> List[Row]:
-    """Mọi lựa chọn HIỆU LỰC của lần xét (một dòng / hồ sơ), sắp ``profile_id`` tăng. Mỗi hàng: (lựa chọn, ``row_hash`` của dòng
-    hiện tại hoặc NULL, tên đăng nhập, họ tên người ghi, ``rule_version`` của lượt mới nhất, ``rule_version`` của lượt dựa vào)."""
-    q = _selections_with_people_and_current_row(session_id).where(Sel.session_id == session_id, _is_effective())
-    return list((await db.execute(q.order_by(Sel.profile_id))).all())
+async def session_selections(db: AsyncSession, session_id: int) -> List[Row]:
+    """MỌI lựa chọn của MỌI hồ sơ trong lần xét, sắp ``profile_id`` rồi ``id`` tăng: chuỗi của từng em nằm liền nhau, đúng thứ tự ghi. Đọc
+    trọn chuỗi chứ không lọc ở SQL, vì "dòng nào còn là câu trả lời" phụ thuộc cả những dòng đứng sau nó. Mỗi hàng: (lựa chọn, ``row_hash``
+    của dòng hiện tại hoặc NULL, tên đăng nhập, họ tên người ghi, ``rule_version`` của lượt mới nhất, ``rule_version`` của lượt dựa vào)."""
+    q = _selections_with_people_and_current_row(session_id).where(Sel.session_id == session_id)
+    return list((await db.execute(q.order_by(Sel.profile_id, Sel.id))).all())
 
 
 async def selection_history(db: AsyncSession, session_id: int, profile_id: int) -> List[Row]:
@@ -157,30 +167,3 @@ async def selection_history(db: AsyncSession, session_id: int, profile_id: int) 
 
 async def user_summary(db: AsyncSession, user_id: int) -> Optional[Row]:
     return (await db.execute(select(U.username, U.full_name).where(U.id == user_id))).one_or_none()
-
-
-async def rows_with_flags_and_effective_selection(
-    db: AsyncSession, session_id: int, flags: Sequence[str]
-) -> List[Row]:
-    """MỘT câu: các dòng của lượt ``evaluate`` mới nhất mang ÍT NHẤT một cờ trong ``flags`` + lựa chọn HIỆU LỰC (nếu có) của hồ
-    sơ ấy. Mỗi hàng: ``profile_id``, ``flags``, ``row_hash``, ``selection_id``, ``selection_kind``, ``selection_row_hash``,
-    ``selection_run_id`` (S1 — lượt mà lựa chọn dựa vào), ``latest_run_rule_version``, ``based_on_run_rule_version`` (R32 / W3; NULL
-    khi chưa có lựa chọn). Chưa có lượt xong ⇒ rỗng. Sắp ``profile_id`` tăng."""
-    latest = latest_done_evaluate_run_id_sql(session_id)
-    q = (
-        select(
-            W.profile_id,
-            W.flags,
-            W.row_hash,
-            Sel.id.label("selection_id"),
-            Sel.kind.label("selection_kind"),
-            Sel.based_on_row_hash.label("selection_row_hash"),
-            Sel.based_on_run_id.label("selection_run_id"),
-            *_rule_versions(session_id),
-        )
-        .select_from(W)
-        .outerjoin(Sel, and_(Sel.session_id == session_id, Sel.profile_id == W.profile_id, _is_effective()))
-        .where(W.run_id == latest, W.flags.overlap(list(flags)))
-        .order_by(W.profile_id)
-    )
-    return list((await db.execute(q)).all())
