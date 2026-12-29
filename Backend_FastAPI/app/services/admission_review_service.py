@@ -51,6 +51,7 @@ from app import models
 from app.core.review_year_lock import lock_review_year, lock_review_years_shared
 from app.models.admission_review import (
     REVIEW_RUN_DONE,
+    REVIEW_RUN_KIND_EVALUATE,
     REVIEW_SCOPE_KINDS,
     REVIEW_SCOPE_LIST,
     REVIEW_SCOPE_YEAR,
@@ -749,11 +750,11 @@ async def list_runs(db: AsyncSession, session_id: int, *, page: int, page_size: 
 
 
 async def _run_or_404(db: AsyncSession, session_id: int, run_id: int) -> Tuple[models.AdmissionReviewSession, Any]:
-    """Lần xét không có ⇒ 404 ``review_session_not_found``; run không có HOẶC thuộc lần xét khác ⇒ 404 ``review_run_not_found`` —
-    CÙNG thân (không lộ run có tồn tại ở lần xét khác)."""
+    """Lần xét không có ⇒ 404 ``review_session_not_found``; run không có, thuộc lần xét khác, HOẶC không phải lượt kiểm ⇒ 404
+    ``review_run_not_found`` — CÙNG thân (không lộ run có tồn tại ở lần xét khác)."""
     session = await session_or_404(db, session_id, scope_kinds=REVIEW_SCOPE_KINDS)  # E7–E9 chỉ Admin
     run = await review_repo.get_run(db, session_id, run_id)
-    if run is None:
+    if run is None or run.kind != REVIEW_RUN_KIND_EVALUATE:
         raise errors.review_run_not_found()
     return session, run
 
