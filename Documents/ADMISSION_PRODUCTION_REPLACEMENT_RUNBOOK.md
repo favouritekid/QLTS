@@ -1052,14 +1052,23 @@ BAN_SAO=prod_${DATE}_pre_cutover.dump   # lượt deploy thường: BAN_SAO=back
 # ấy. Lệnh trước đi tiếp, để bảng ấy giữ nguyên dữ liệu đang có; lệnh sau dừng khi đã gỡ gần hết khoá ngoại và chỉ mục.
 # Báo `lock timeout` ⇒ ứng dụng giữ một bảng quá 1 phút: chạy lại, vẫn vậy thì dừng backend và hai celery trước.
 # DAU là dấu của riêng lượt này, câu cuối trước COMMIT ghi nó vào chú thích của CSDL. Mất kết nối sau khi PostgreSQL đã nhận COMMIT
-# thì lệnh cũng đỏ, mà CSDL đã khôi phục xong: có dấu là xong. Phiên khôi phục còn chạy thì chưa kết luận được, phải đợi nó hết.
+# thì lệnh cũng đỏ, mà CSDL đã khôi phục xong: thấy dấu ấy là xong. DAU_CU là dấu đang có, đọc trước khi gửi gì: vẫn thấy nó thì CSDL
+# còn nguyên. Không phải dấu nào trong hai dấu ấy là đã có một lượt khôi phục khác chạy sau lượt này. So bằng md5 vì chú thích đang có
+# có thể là chữ bất kỳ, hay để trống. Phiên khôi phục còn chạy thì chưa kết luận được, phải đợi nó hết.
 DAU=khoi-phuc-$(date +%s%N)
+PSQL="cd $PWD && timeout 60 docker compose -f docker-compose.yml --env-file .env.production exec -T postgres psql -X -A -t -v ON_ERROR_STOP=1 \
+-U ${POSTGRES_USER:-qlts} -d ${POSTGRES_DB:-qlts_production}"
+CHU_THICH="md5(coalesce(shobj_description(oid, 'pg_database'), ''))"
+DAU_CU=$(eval "$PSQL -c \"SELECT $CHU_THICH FROM pg_database WHERE datname = current_database()\" < /dev/null")
 # Hai câu riêng, hỏi phiên TRƯỚC rồi mới hỏi dấu: không còn phiên nào thì dấu đọc sau đó là lời cuối.
-HOI="(cd $PWD && timeout 60 docker compose -f docker-compose.yml --env-file .env.production exec -T postgres psql -X -A -t -v ON_ERROR_STOP=1 \
--U ${POSTGRES_USER:-qlts} -d ${POSTGRES_DB:-qlts_production} -c \"SELECT 'dang-chay' FROM pg_stat_activity WHERE application_name LIKE 'khoi-phuc-%' LIMIT 1\" \
--c \"SELECT CASE shobj_description(oid, 'pg_database') WHEN '$DAU' THEN 'xong' ELSE 'nguyen' END FROM pg_database WHERE datname = current_database()\" < /dev/null)"
+HOI="($PSQL -c \"SELECT 'dang-chay' FROM pg_stat_activity WHERE application_name LIKE 'khoi-phuc-%' LIMIT 1\" \
+-c \"SELECT CASE $CHU_THICH WHEN md5('$DAU') THEN 'xong' WHEN '$DAU_CU' THEN 'nguyen' ELSE 'luot-khac' END FROM pg_database WHERE datname = current_database()\" < /dev/null)"
+# Khối này đỏ là đóng luôn cửa sổ, tức là nhả khoá: một lượt khác có thể chen vào, ứng dụng có thể được mở lại và có ghi mới. Nên không
+# chạy thẳng lại nó, mà đo và đối soát lại từ đầu.
+TU_DAU="làm lại TỪ ĐẦU: từ Step 0, hoặc từ đầu phần PHỤC HỒI CÓ ĐỐI SOÁT mà deploy.sh in ra nếu tới đây từ đó"
+LUOT_KHAC="một lượt khôi phục KHÁC đã chạy sau lượt này. KHÔNG chạy lại bước này, KHÔNG mở ứng dụng dựa trên lượt này: hỏi người đã chạy lượt kia"
 # Cửa sổ của lượt trước đã đóng mà phiên của nó có thể còn chạy. Nó COMMIT trong lúc lượt này chờ thì câu "còn nguyên" ở dưới là sai.
-[ "$(eval "$HOI")" = nguyen ] || { echo "CHƯA BẮT ĐẦU: postgres không trả lời, hoặc phiên của một lượt khôi phục trước còn chạy. Đợi rồi chạy lại cả bước này"; exit 1; }
+[ "$(eval "$HOI")" = nguyen ] || { echo "CHƯA BẮT ĐẦU: postgres không trả lời, hoặc một lượt khôi phục trước còn chạy hay vừa mới xong. Đợi rồi $TU_DAU"; exit 1; }
 ( set -o pipefail
   { echo 'SET client_min_messages = warning; SET lock_timeout = 60000; BEGIN; DROP SCHEMA public CASCADE; CREATE SCHEMA public;'
     case "$BAN_SAO" in
@@ -1073,8 +1082,15 @@ HOI="(cd $PWD && timeout 60 docker compose -f docker-compose.yml --env-file .env
     echo "Lệnh khôi phục đỏ. Đang hỏi lại CSDL, tối đa 5 phút, đừng ngắt"
     HAN=$((SECONDS + 300))
     until TRA_LOI=$(eval "$HOI" 2> /dev/null); [[ "$TRA_LOI" == *xong ]]; do
-        [ "$TRA_LOI" != nguyen ] || { echo "KHÔI PHỤC ĐỎ, CSDL còn nguyên như trước: sửa lỗi ở trên rồi chạy lại cả bước này. Không thấy lỗi nào thì bản sao .sql bị cụt"; exit 1; }
-        [ "$SECONDS" -lt "$HAN" ] || { echo "CHƯA BIẾT đã khôi phục hay chưa: postgres không trả lời, hoặc lượt khôi phục vẫn còn chạy. ĐỪNG khôi phục lại, ĐỪNG mở ứng dụng trước khi hỏi được bằng lệnh dưới đây. Có chữ xong là đã khôi phục xong: lấy lại khoá rồi làm bước kế tiếp. Chỉ có chữ nguyen là chưa khôi phục gì: chạy lại cả bước này. Có dang-chay mà chưa có xong thì đợi rồi hỏi lại"; echo "$HOI"; exit 1; }
+        [ "$TRA_LOI" != nguyen ] || { echo "KHÔI PHỤC ĐỎ, CSDL còn nguyên như trước. Sửa lỗi ở trên rồi $TU_DAU. Không thấy lỗi nào thì bản sao .sql bị cụt"; exit 1; }
+        [ "$TRA_LOI" != luot-khac ] || { echo "CSDL KHÔNG phải của lượt này: $LUOT_KHAC"; exit 1; }
+        [ "$SECONDS" -lt "$HAN" ] || {
+            echo "CHƯA BIẾT đã khôi phục hay chưa: postgres không trả lời, hoặc lượt khôi phục vẫn còn chạy. ĐỪNG khôi phục lại, ĐỪNG mở ứng dụng trước khi hỏi được. Mở cửa sổ khác, chạy dòng lấy khoá ở đầu bước này TRƯỚC, rồi mới chạy lệnh ở dưới. Nó trả lời:
+  xong       đã khôi phục xong bằng lượt này: làm bước kế tiếp trong chính cửa sổ ấy
+  nguyen     lượt này chưa khôi phục gì: $TU_DAU
+  luot-khac  $LUOT_KHAC
+  dang-chay  mà không kèm xong, hoặc không trả lời gì: đợi rồi hỏi lại"
+            echo "$HOI"; exit 1; }
         sleep 5
     done
 }

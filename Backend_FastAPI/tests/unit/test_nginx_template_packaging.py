@@ -7216,7 +7216,8 @@ def test_doi_ban_buoc_khoi_phuc_csdl_cua_8_1_lay_khoa_bang_dung_dong_cua_step_0(
 _DUMP, _SQL = "prod_20260101_pre_cutover.dump", "backups/pre_deploy_20260101_220000.sql"
 _SQL_DU = "ban sao\n--\n-- PostgreSQL database dump complete\n--\n\n\\unrestrict x\n\n"  # đúng khuôn mấy dòng cuối của pg_dump
 # `nhan` là những gì psql của lượt khôi phục nhận được, `chu-thich` là chú thích của CSDL. `phien` là phiên khôi phục còn chạy khi lệnh đã
-# đỏ: còn bao nhiêu nhịp, rồi COMMIT hay bị huỷ. Mỗi câu hỏi là một nhịp, nên phiên ấy có thể hết đúng vào giữa hai câu.
+# đỏ: còn bao nhiêu nhịp, rồi COMMIT, bị huỷ, hay một lượt khác (`khac`) ghi dấu của nó. Mỗi câu hỏi là một nhịp, nên phiên ấy có thể hết
+# đúng vào giữa hai câu.
 _DOCKER_GIA_KHOI_PHUC = r"""#!/usr/bin/env bash
 echo "$*" >> goi
 [ -f docker-compose.yml ] || { echo "docker-compose.yml: no such file or directory" >&2; exit 14; }
@@ -7225,14 +7226,19 @@ commit() { sed -n "s/^COMMENT ON DATABASE \"qlts_production\" IS '\(.*\)'; COMMI
 nhip() {
     [ -e phien ] || return 0
     IFS=- read -r con ket < phien; echo "$((con - 1))-$ket" > phien
-    if [ "$con" = 1 ]; then rm phien; [ "$ket" != commit ] || commit; fi
+    [ "$con" = 1 ] || return 0
+    rm phien
+    case "$ket" in commit) commit ;; khac) echo khoi-phuc-cua-luot-khac > chu-thich ;; esac
 }
+bam() { printf %s "$1" | md5sum | cut -c1-32; }
+DAU="md5(coalesce(shobj_description(oid, 'pg_database'), ''))" CSDL="FROM pg_database WHERE datname = current_database()"
 case "$*" in
     "$C postgres pg_restore -f - --no-owner --no-acl") cat; [ "$HONG" != pg_restore ] ;;
     "$C -e PGAPPNAME="*" postgres psql -X -q -v ON_ERROR_STOP=1 -U qlts -d qlts_production")
         echo "${9#PGAPPNAME=}" > ten-phien; cat > nhan
         case "$HONG" in
             psql) exit 3 ;;
+            tat-truoc-commit) touch tat; exit 1 ;;
             phien-*) echo "${HONG#phien-}" > phien; exit 1 ;;
         esac
         commit
@@ -7242,13 +7248,16 @@ case "$*" in
         esac ;;
     "$C postgres psql -X -A -t -v ON_ERROR_STOP=1 -U qlts -d qlts_production -c "*)
         [ ! -e tat ] || { echo 'service "postgres" is not running' >&2; exit 1; }
+        ! rm tat-mot-lan 2> /dev/null || exit 1
         shift 18
         for cau in "$@"; do
             case "$cau" in
                 -c) continue ;;
                 "SELECT 'dang-chay' FROM pg_stat_activity WHERE application_name LIKE 'khoi-phuc-%' LIMIT 1") [ ! -e phien ] || echo dang-chay ;;
-                "SELECT CASE shobj_description(oid, 'pg_database') WHEN '"*"' THEN 'xong' ELSE 'nguyen' END FROM pg_database WHERE datname = current_database()")
-                    if [ -s chu-thich ] && [[ "$cau" == *" WHEN '$(cat chu-thich)' THEN "* ]]; then echo xong; else echo nguyen; fi ;;
+                "SELECT $DAU $CSDL") bam "$(cat chu-thich 2> /dev/null)" ;;
+                "SELECT CASE $DAU WHEN md5('"*"') THEN 'xong' WHEN '"*"' THEN 'nguyen' ELSE 'luot-khac' END $CSDL")
+                    moi="${cau#*WHEN md5(\'}" cu="${cau#*THEN \'xong\' WHEN \'}"
+                    case "$(bam "$(cat chu-thich 2> /dev/null)")" in "$(bam "${moi%%\'*}")") echo xong ;; "${cu%%\'*}") echo nguyen ;; *) echo luot-khac ;; esac ;;
                 *) echo "psql giả không hiểu câu này: $cau" >&2; exit 64 ;;
             esac
             nhip
@@ -7278,10 +7287,24 @@ def _chay_step_3(goc: Path, ban_sao: str = _DUMP, than: str | None = "ban sao\n"
 
 def _ket_cua_step_3(goc: Path, kq) -> str:
     """Khối lệnh kết luận gì. Chỉ `xong` mới được đi tiếp."""
-    loi = {"xong": "KHÔI PHỤC XONG", "nguyen": "KHÔI PHỤC ĐỎ, CSDL còn nguyên như trước", "chua-biet": "CHƯA BIẾT đã khôi phục hay chưa"}
+    loi = {"xong": "KHÔI PHỤC XONG", "nguyen": "KHÔI PHỤC ĐỎ, CSDL còn nguyên như trước", "chua-biet": "CHƯA BIẾT đã khôi phục hay chưa",
+           "luot-khac": "CSDL KHÔNG phải của lượt này"}
     ket = [k for k, dong in loi.items() if dong in kq.stdout]
     assert len(ket) == 1 and (kq.returncode == 0) == (goc / "di-tiep").exists() == (ket == ["xong"]), _ra(kq)
+    # Đỏ là cửa sổ đóng, khoá nhả, ứng dụng có thể được mở lại và có ghi mới: chạy thẳng lại khối này là mất những ghi ấy.
+    for loi_dan, khi in (("làm lại TỪ ĐẦU", ("nguyen", "chua-biet")), ("KHÔNG chạy lại bước này", ("luot-khac", "chua-biet"))):
+        assert (loi_dan in kq.stdout) == (ket[0] in khi), _ra(kq)
     return ket[0]
+
+
+def _hoi_lai(goc: Path, kq) -> list[str]:
+    """Chạy câu lệnh mà khối in ra ở dòng cuối, trong một cửa sổ khác: thư mục khác, không có biến nào của cửa sổ cũ."""
+    (goc / "tat").unlink(missing_ok=True)
+    (goc / "cho-khac").mkdir(exist_ok=True)
+    lai = subprocess.run([_BASH, "-c", f'PATH="$PWD/../bin:$PATH"\n{kq.stdout.splitlines()[-1]}'], cwd=str(goc / "cho-khac"),
+                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+    assert lai.returncode == 0, _ra(lai)
+    return lai.stdout.split()
 
 
 @_can_bash_va_git
@@ -7312,8 +7335,10 @@ def test_doi_ban_buoc_khoi_phuc_csdl_cua_8_1_chi_commit_khi_doc_het_ban_sao(tmp_
     pytest.param("mat-ket-noi", "xong", None, id="mat-ket-noi-sau-commit"),
     pytest.param("phien-3-commit", "xong", None, id="phien-con-chay-roi-commit"),
     pytest.param("phien-3-huy", "nguyen", None, id="phien-con-chay-roi-bi-huy"),
+    pytest.param("phien-3-khac", "luot-khac", None, id="luot-khac-khoi-phuc-de-len"),
     pytest.param("phien-9999-commit", "chua-biet", ["dang-chay", "nguyen"], id="phien-chay-mai"),
     pytest.param("tat", "chua-biet", ["xong"], id="postgres-tat-sau-commit"),
+    pytest.param("tat-truoc-commit", "chua-biet", ["nguyen"], id="postgres-tat-truoc-commit"),
 ])
 def test_doi_ban_lenh_khoi_phuc_do_thi_hoi_csdl_roi_moi_ket_luan(tmp_path, hong, ket, hoi_lai):
     """Mất kết nối đúng lúc COMMIT thì lệnh đỏ mà CSDL có thể đã khôi phục xong. Nói "còn nguyên" khi chưa biết chắc là người trực làm bước
@@ -7322,32 +7347,45 @@ def test_doi_ban_lenh_khoi_phuc_do_thi_hoi_csdl_roi_moi_ket_luan(tmp_path, hong,
     assert _ket_cua_step_3(tmp_path, kq) == ket, _ra(kq)
     if hoi_lai:
         assert "còn nguyên" not in kq.stdout + kq.stderr, _ra(kq)
-        (tmp_path / "tat").unlink(missing_ok=True)
-        (tmp_path / "cho-khac").mkdir()
-        lai = subprocess.run([_BASH, "-c", f'PATH="$PWD/../bin:$PATH"\n{kq.stdout.splitlines()[-1]}'], cwd=str(tmp_path / "cho-khac"),
-                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
-        assert lai.stdout.split() == hoi_lai, "câu lệnh in ra phải chạy được trong một cửa sổ khác\n" + _ra(lai)
+        assert _hoi_lai(tmp_path, kq) == hoi_lai
 
 
 @_can_bash_va_git
-def test_doi_ban_lan_khoi_phuc_sau_do_thi_khong_nhan_dau_cua_lan_truoc(tmp_path):
+@pytest.mark.parametrize("hong", ["tat", "tat-truoc-commit"])
+def test_doi_ban_luot_khac_da_khoi_phuc_sau_thi_luot_truoc_khong_duoc_bao_la_con_nguyen(tmp_path, hong):
+    """Lượt trước hỏi không ra, cửa sổ đóng và khoá nhả. Lượt sau khôi phục trọn rồi mở ứng dụng. Lúc này lượt trước hỏi lại mà nghe là còn
+    nguyên thì nó khôi phục thêm lần nữa, xoá hết những gì người dùng vừa nhập."""
+    truoc = _chay_step_3(tmp_path, hong=hong)
+    assert _ket_cua_step_3(tmp_path, truoc) == "chua-biet", _ra(truoc)
+    (tmp_path / "tat").unlink()
     assert _ket_cua_step_3(tmp_path, _chay_step_3(tmp_path)) == "xong"
-    (tmp_path / "di-tiep").unlink()
+    assert _hoi_lai(tmp_path, truoc) == ["luot-khac"]
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("chu_thich", ["", "khoi-phuc-1", "CSDL 'thật' của \"trường\", đừng xoá\n$(exit) dòng hai"],
+                         ids=["trong", "dau-cua-lan-truoc", "chu-bat-ky"])
+def test_doi_ban_csdl_dang_mang_chu_thich_nao_thi_cau_ket_luan_cung_dung(tmp_path, chu_thich):
+    _ghi_tep(tmp_path / "chu-thich", chu_thich)
     kq = _chay_step_3(tmp_path, hong="psql")
     assert _ket_cua_step_3(tmp_path, kq) == "nguyen", _ra(kq)
+    kq = _chay_step_3(tmp_path, hong="mat-ket-noi")
+    assert _ket_cua_step_3(tmp_path, kq) == "xong", _ra(kq)
 
 
 @_can_bash_va_git
 @pytest.mark.parametrize("tep, than", [
-    pytest.param("phien", "9-commit", id="phien-cua-luot-truoc-con-chay"),
+    pytest.param("phien", "9-khac", id="phien-cua-luot-truoc-con-chay"),
+    pytest.param("phien", "1-khac", id="phien-cua-luot-truoc-commit-ngay-sau-khi-doc-dau-cu"),
     pytest.param("tat", "", id="khong-hoi-duoc-csdl"),
+    pytest.param("tat-mot-lan", "", id="khong-doc-duoc-dau-cu"),
 ])
 def test_doi_ban_chua_chac_luot_khoi_phuc_truoc_da_het_thi_luot_sau_khong_bat_dau(tmp_path, tep, than):
     """Cửa sổ của lượt trước đóng thì khoá nhả, mà phiên của nó có thể còn chạy. Nó COMMIT trong lúc lượt sau đang chờ khoá bảng rồi lượt
     sau báo "còn nguyên" là sai."""
     _ghi_tep(tmp_path / tep, than)
     kq = _chay_step_3(tmp_path)
-    assert kq.returncode != 0 and "CHƯA BẮT ĐẦU" in kq.stdout and not (tmp_path / "nhan").exists(), _ra(kq)
+    assert kq.returncode != 0 and "CHƯA BẮT ĐẦU" in kq.stdout and "làm lại TỪ ĐẦU" in kq.stdout and not (tmp_path / "nhan").exists(), _ra(kq)
     assert not (tmp_path / "di-tiep").exists() and "KHÔI PHỤC" not in kq.stdout, _ra(kq)
 
 
