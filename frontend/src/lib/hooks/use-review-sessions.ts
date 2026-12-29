@@ -41,7 +41,7 @@ import {
   type ReviewSessionListParams,
 } from "@/lib/api/review-sessions"
 import type { DraftId } from "@/lib/review-sessions/draft-id"
-import { NotSentError, RECHECK_FAILED, RESELECT_UNSEEN } from "@/lib/review-sessions/member-messages"
+import { NotSentError, RECHECK_FACT, RECHECK_FAILED, RESELECT_FACT, RESELECT_UNSEEN } from "@/lib/review-sessions/member-messages"
 import type {
   ReviewFloorsPutBody,
   ReviewMemberAddBody,
@@ -379,9 +379,9 @@ export function useCreateReviewRun(sessionId: number) {
 async function assertReselectNoticeSeen(sessionId: number, noticeShown: boolean): Promise<void> {
   if (noticeShown) return
   const session = await getReviewSession(sessionId).catch(() => {
-    throw new NotSentError(RECHECK_FAILED)
+    throw new NotSentError(RECHECK_FAILED, RECHECK_FACT)
   })
-  if (session.has_selections) throw new NotSentError(RESELECT_UNSEEN)
+  if (session.has_selections) throw new NotSentError(RESELECT_UNSEEN, RESELECT_FACT)
 }
 
 /** M5 (S1). Biến của mutation chỉ là id hồ sơ + `version` — số CCCD không đi qua đây. `noticeShown`: câu báo phải chọn lại đang hiện. */

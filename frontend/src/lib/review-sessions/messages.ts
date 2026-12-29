@@ -643,6 +643,8 @@ export type ReviewErrorKind =
 export interface ReviewErrorView {
   kind: ReviewErrorKind
   message: string
+  /** điều đã xảy ra, không kèm lời dặn bấm nút: câu hiện khi chỗ soạn không còn được vẽ */
+  fact?: string
   status?: number
   errorCode?: string
   reasonCode?: string

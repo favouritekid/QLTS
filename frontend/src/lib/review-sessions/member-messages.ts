@@ -73,15 +73,19 @@ export const EXPORT_IGNORES_SEARCH = "Tệp Excel không theo ô tìm, chỉ the
 /** Đứng trước câu nêu lý do, khi người bấm dễ tưởng là đã ghi. [ĐX] */
 export const NOT_WRITTEN = "Thao tác vừa rồi chưa được ghi."
 /** Lựa chọn đầu tiên vừa có, người bấm chưa thấy câu `RESELECT_ALL_NOTE`. [ĐX] */
-export const RESELECT_UNSEEN = `${NOT_WRITTEN} Lần xét vừa có lựa chọn của Ban thư ký. Xem câu nhắc ở trên, rồi bấm lần nữa nếu vẫn muốn làm.`
+export const RESELECT_FACT = "Lần xét vừa có lựa chọn của Ban thư ký."
+export const RESELECT_UNSEEN = `${NOT_WRITTEN} ${RESELECT_FACT} Xem câu nhắc ở trên, rồi bấm lần nữa nếu vẫn muốn làm.`
 /** Lượt đọc lại ngay trước khi ghi bị hỏng. [ĐX] */
-export const RECHECK_FAILED = `${NOT_WRITTEN} Chưa đọc lại được lần xét, bấm lần nữa để thử lại.`
+export const RECHECK_FACT = "Chưa đọc lại được lần xét."
+export const RECHECK_FAILED = `${NOT_WRITTEN} ${RECHECK_FACT} Bấm lần nữa để thử lại.`
 
-/** Màn tự dừng TRƯỚC khi gửi lệnh ghi; `message` là câu hiện cho người dùng. */
+/** Màn tự dừng TRƯỚC khi gửi lệnh ghi. `message`: câu hiện ở chỗ soạn; `fact`: phần còn đúng khi chỗ soạn không còn được vẽ. */
 export class NotSentError extends Error {
-  constructor(message: string) {
+  readonly fact: string
+  constructor(message: string, fact: string) {
     super(message)
     this.name = "NotSentError"
+    this.fact = fact
   }
 }
 
@@ -94,7 +98,7 @@ export function writeError(error: unknown): WriteError {
   // Chưa gửi thì không được nói "chưa rõ đã ghi hay chưa".
   const view: ReviewErrorView =
     error instanceof NotSentError
-      ? { kind: "known", message: error.message, validation: [] }
+      ? { kind: "known", message: error.message, fact: error.fact, validation: [] }
       : describeReviewSessionError(error, "write")
   return { view, at: Date.now() }
 }
@@ -146,9 +150,10 @@ export function isStaleWrite(error: ReviewErrorView): boolean {
  * thôi cho sửa.
  */
 export function detachedWriteErrorMessage(error: ReviewErrorView, why: "page_failed" | "closed"): string {
-  const fact = STALE_FACTS.get(error.errorCode)
-  if (fact === undefined) return error.message
-  return why === "page_failed" ? `${fact} ${RELOAD_FAILED}` : `${NOT_WRITTEN} ${fact}`
+  const stale = STALE_FACTS.get(error.errorCode)
+  if (stale !== undefined && why === "page_failed") return `${stale} ${RELOAD_FAILED}`
+  const fact = stale ?? error.fact
+  return fact === undefined ? error.message : `${NOT_WRITTEN} ${fact}`
 }
 
 function withReload(fact: string, state: ReloadState, loaded: string): string {

@@ -26,6 +26,7 @@ import {
   PREVIEW_STALE,
   RECHECK_FAILED,
   RELOAD_FAILED,
+  RESELECT_FACT,
   RESELECT_UNSEEN,
   SEARCH_FROZEN,
   SEARCH_PERSONAL_NUMBER,
@@ -478,6 +479,25 @@ describe("S1 — máy chủ từ chối khi ghi", () => {
     fireEvent.click(screen.getByTestId("dan-xac-nhan")) // gửi `POST members` là đỏ: ca này không khai handler cho nó
     expect(await screen.findByTestId("dan-loi")).toHaveTextContent(RECHECK_FAILED)
     expect(screen.getByTestId("dan-ma")).toHaveValue("000000000001\n000000000002")
+  })
+
+  it("chưa gửi vì vừa có lựa chọn, rồi cả trang tải lỗi ⇒ câu trên trang không bảo bấm nút đang không có; tải lại được thì đủ câu", async () => {
+    await danVaXemTruoc()
+    let lan = 0
+    server.use(
+      http.get(`${RS}/3`, () => {
+        lan += 1
+        return lan === 1 ? HttpResponse.json(sessionDanhSachGia({ has_selections: true })) : HttpResponse.json({ detail: "x" }, { status: 429 })
+      }),
+    )
+    fireEvent.click(screen.getByTestId("dan-xac-nhan"))
+    await screen.findByTestId("lan-xet-loi")
+    expect(screen.getByTestId("dan-loi")).toHaveTextContent(`${NOT_WRITTEN} ${RESELECT_FACT}`)
+    expect(screen.getByTestId("dan-loi")).not.toHaveTextContent("bấm lần nữa")
+    mayChu(sessionDanhSachGia({ has_selections: true }))
+    fireEvent.click(screen.getByTestId("lan-xet-tai-lai"))
+    expect(await screen.findByTestId("bao-chon-lai")).toBeInTheDocument()
+    expect(screen.getByTestId("dan-loi")).toHaveTextContent(RESELECT_UNSEEN)
   })
 
   it("thêm em bị từ chối, máy chủ thôi cho sửa danh sách ⇒ câu từ chối còn trên trang tới khi bấm Đóng", async () => {
