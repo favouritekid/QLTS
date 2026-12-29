@@ -25,7 +25,7 @@ from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from app import models
-from app.models.admission_review import REVIEW_RUN_DONE, REVIEW_SCOPE_YEAR, REVIEW_TABS
+from app.models.admission_review import REVIEW_RUN_DONE, REVIEW_RUN_KIND_EVALUATE, REVIEW_SCOPE_YEAR, REVIEW_TABS
 from app.models.admission_review_member_ddl import SCOPE_AWARE_SETTING
 
 Executor = Union[AsyncSession, AsyncConnection]
@@ -332,7 +332,7 @@ async def update_run(db: Executor, run_id: int, values: Mapping[str, Any]) -> No
 
 
 async def get_run(db: AsyncSession, session_id: int, run_id: int) -> Optional[models.AdmissionReviewRun]:
-    """Một lượt THUỘC lần xét ``session_id`` (không thuộc ⇒ ``None`` — cùng kết quả với "không có")."""
+    """Một lượt THUỘC lần xét ``session_id`` (không thuộc ⇒ ``None`` — cùng kết quả với "không có"). Mọi loại: nơi gọi tự hỏi ``kind``."""
     return (
         await db.execute(select(R).where(R.id == run_id, R.session_id == session_id))
     ).scalar_one_or_none()
@@ -341,24 +341,22 @@ async def get_run(db: AsyncSession, session_id: int, run_id: int) -> Optional[mo
 async def list_runs(
     db: AsyncSession, session_id: int, *, offset: int = 0, limit: int = 20
 ) -> Tuple[List[models.AdmissionReviewRun], int]:
-    """Trang lượt chạy của một lần xét, sắp ``id`` GIẢM (hợp đồng §2 E7) + tổng."""
-    total = int((await db.execute(select(func.count()).select_from(R).where(R.session_id == session_id))).scalar_one())
-    items = list(
-        (
-            await db.execute(select(R).where(R.session_id == session_id).order_by(R.id.desc()).offset(offset).limit(limit))
-        ).scalars()
-    )
+    """Trang lượt KIỂM của một lần xét, sắp ``id`` GIẢM (hợp đồng §2 E7) + tổng. Lượt đề xuất và lượt khoá không phải kết quả kiểm: lượt đề
+    xuất không có dòng nào, lượt khoá mở ở đường riêng."""
+    dk = (R.session_id == session_id, R.kind == REVIEW_RUN_KIND_EVALUATE)
+    total = int((await db.execute(select(func.count()).select_from(R).where(*dk))).scalar_one())
+    items = list((await db.execute(select(R).where(*dk).order_by(R.id.desc()).offset(offset).limit(limit))).scalars())
     return items, total
 
 
 async def latest_runs(db: AsyncSession, session_ids: Sequence[int]) -> Dict[int, models.AdmissionReviewRun]:
-    """Lượt MỚI NHẤT (``id`` lớn nhất, mọi trạng thái) của từng lần xét — ``latest_run`` của E2 / E3."""
+    """Lượt KIỂM mới nhất (``id`` lớn nhất, mọi trạng thái) của từng lần xét — ``latest_run`` của E2 / E3."""
     if not session_ids:
         return {}
     rows = (
         await db.execute(
             select(R)
-            .where(R.session_id.in_(list(session_ids)))
+            .where(R.session_id.in_(list(session_ids)), R.kind == REVIEW_RUN_KIND_EVALUATE)
             .distinct(R.session_id)
             .order_by(R.session_id, R.id.desc())
         )
@@ -367,13 +365,15 @@ async def latest_runs(db: AsyncSession, session_ids: Sequence[int]) -> Dict[int,
 
 
 async def latest_done_run_ids(db: Executor, session_ids: Sequence[int]) -> Dict[int, int]:
-    """``id`` của lượt ``done`` mới nhất từng lần xét — ``latest_done_run_id`` của E3. Lần xét chưa có lượt xong không có khoá."""
+    """``id`` của lượt KIỂM ``done`` mới nhất từng lần xét — ``latest_done_run_id`` của E3. Lần xét chưa có lượt xong không có khoá."""
     if not session_ids:
         return {}
     rows = (
         await db.execute(
             select(R.session_id, func.max(R.id))
-            .where(R.session_id.in_(list(session_ids)), R.status == REVIEW_RUN_DONE)
+            .where(
+                R.session_id.in_(list(session_ids)), R.status == REVIEW_RUN_DONE, R.kind == REVIEW_RUN_KIND_EVALUATE
+            )
             .group_by(R.session_id)
         )
     ).all()

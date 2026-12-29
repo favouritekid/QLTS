@@ -298,7 +298,7 @@ class RunFloorInputOut(BaseModel):
     floor_score: str = Field(..., pattern=SCORE_TEXT_PATTERN)
 
 
-#: S1 — ba khoá ``inputs`` chỉ lượt của lần xét theo danh sách có.
+#: Các khoá ``inputs`` chỉ lượt của lần xét theo danh sách có (ba khoá đầu của S1, hai khoá sau của S2).
 LIST_RUN_INPUT_KEYS = ("scope_kind", "member_count", "member_set_sha256", "session_caps", "session_caps_unmatched")
 
 

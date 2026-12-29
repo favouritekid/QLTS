@@ -1,6 +1,6 @@
 # tests/integration/test_s2_may_xet_db.py
 """S2 — "Kiểm hồ sơ" của lần xét theo danh sách, chạy trọn lượt trên CSDL thật: em đang giữ chỗ ở lần xét khác đã khoá; số tối đa ghi trên
-Quyết định cũ.
+Quyết định cũ; lượt đề xuất và lượt khoá không bị nhận nhầm là lượt kiểm.
 
 Nền và bộ gieo dùng chung với BT35 (``test_gd2b_bt35_toan_luot_db.py``): ngành ô tô có điểm sàn, mỗi em một nguyện vọng ô tô 24 điểm. Lần
 xét đã khoá dựng qua đủ bốn bước mà trigger cho phép (``tests/fixtures/lan_xet_da_khoa.py``). Mã lý do và tab viết TAY.
@@ -17,6 +17,7 @@ from sqlalchemy import text
 
 import app.database as csdl
 from app.database import AsyncSessionLocal
+from app.repositories import admission_review_load_repository as load_repo
 from app.repositories import admission_review_repository as review_repo
 from app.repositories.council_candidate_repository import read_only_transaction
 from app.services import admission_review_loader as loader
@@ -25,6 +26,7 @@ from app.services import admission_review_rules as rules
 from app.services import admission_review_run_service as run_service
 from app.services import admission_review_service as review_service
 from app.services import council_candidate_service as candidate_service
+from app.utils.exceptions import ResourceNotFoundError
 from tests.fixtures.lan_xet_da_khoa import EmLanXet, dung_lan_xet_da_khoa, khoa_bang_chi_tieu, khoa_tu_luot_kiem, mo_khoa
 from tests.integration.test_gd2b_bt35_toan_luot_db import NAM, _ho_so_kieu, _nen
 
@@ -202,3 +204,27 @@ async def test_doi_so_toi_da_thi_luot_thanh_cu_doi_so_cua_nganh_khong_con_hoc_vu
     assert await cu() is False
     await sua("offering_academic_info_id", 2)
     assert await cu() is True
+
+
+# ═══════════════════════════════════════════ chỉ lượt kiểm là "lượt mới nhất" ═══════════════════════════════════════════
+async def test_luot_de_xuat_va_luot_khoa_khong_bao_gio_la_luot_kiem_moi_nhat(d):
+    """Khoá rồi mở khoá: lần xét trở lại nháp, hai lượt có số lớn nhất là đề xuất và khoá. Bốn câu đọc lượt và đường mở một lượt theo số vẫn
+    chỉ thấy lượt kiểm; sót câu thứ tư thì các danh sách khác mất lời báo "đang được xếp ở một lần xét nháp khác" mà không gì báo lỗi."""
+    async with csdl.engine.begin() as conn:
+        await khoa_bang_chi_tieu(conn, NAM, d["nguoi"])
+    sid = await _lan_xet(d, d["em"])
+    kiem = await _kiem(d, sid)
+    async with csdl.engine.begin() as conn:
+        lx = await khoa_tu_luot_kiem(conn, kiem)
+        await mo_khoa(conn, lx)
+    khac = await _lan_xet(d, d["em"][:1])
+    async with AsyncSessionLocal() as db:
+        assert (await review_repo.latest_runs(db, [sid]))[sid].id == kiem
+        assert await review_repo.latest_done_run_ids(db, [sid]) == {sid: kiem}
+        trang, tong = await review_repo.list_runs(db, sid)
+        assert ([r.id for r in trang], tong) == ([kiem], 1)
+        assert [(o.id, o.run_id) for o in await load_repo.read_other_draft_latest_runs(db, khac, NAM, "list")] == [(sid, kiem)]
+        assert (await review_service.get_run_out(db, sid, kiem))["id"] == kiem
+        for rid in (lx.proposal_run_id, lx.lock_run_id):
+            with pytest.raises(ResourceNotFoundError):
+                await review_service.get_run_out(db, sid, rid)
