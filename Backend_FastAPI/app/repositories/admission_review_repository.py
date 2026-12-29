@@ -346,11 +346,10 @@ async def latest_done_run_ids(db: Executor, session_ids: Sequence[int]) -> Dict[
 # ---------------------------------------------------------------------------------------------------------------------
 # Dòng kết quả
 # ---------------------------------------------------------------------------------------------------------------------
-#: Cột của bảng dòng mà lượt kiểm KHÔNG ghi, CSDL tự điền: ``seat_ties`` (mặc định ``{}``) và tám cột kết quả cuối (NULL — trigger chỉ cho
-#: dòng của lượt ``lock`` có). Thiếu danh sách này thì mọi lượt kiểm dừng ở :class:`RowColumnsMismatch`, vì dòng của máy xét không có chúng.
+#: Tám cột kết quả cuối của bảng dòng: lượt kiểm KHÔNG ghi, để NULL (trigger chỉ cho dòng của lượt ``lock`` có). Thiếu danh sách này thì
+#: mọi lượt kiểm dừng ở :class:`RowColumnsMismatch`, vì dòng của máy xét không có chúng.
 ROW_COLUMNS_NOT_EVALUATED = frozenset(
     {
-        "seat_ties",
         "outcome",
         "decision_source",
         "selection_ids",
