@@ -16,20 +16,29 @@ QD = (
     % EFFECTIVE_ROW_CONDITION
 )
 RUT = "AND held_profile.status <> 'withdrawn'"
+BA_DUONG = "assert co is (not khong)"
+
+
+def _do_o(loi, cau):
+    """Đỏ đúng ở câu khẳng định dự kiến, không phải ở một câu khác trong ca."""
+    cho = [" ".join(str(f.statement).split()) for f in loi.traceback if "test_s2_giu_cho_db" in str(f.path)]
+    assert cho and cho[-1].startswith(cau), cho
+
+
 PHA = {
-    "nguyen-ban": ("", "", None, {}),
-    "bo-dong-trung": ("admission_review_row.outcome = 'admitted' AND ", "", "test_em_bi_loai_o_lan_da_khoa_khong_giu_cho", {}),
-    "bo-quyet-dinh": (QD, "", "test_co_quyet_dinh_hieu_luc_thi_thoi_giu_huy_ghi_nhan_thi_giu_lai", {}),
-    "moi-dong-quyet-dinh": (QD, QD.replace("(%s)" % EFFECTIVE_ROW_CONDITION, "true"), "test_co_quyet_dinh_hieu_luc_thi_thoi_giu_huy_ghi_nhan_thi_giu_lai", {}),
-    "bo-rut": (RUT, "", "test_rut_han_moi_tra_cho", {"status": "withdrawn", "con_giu": False}),
+    "nguyen-ban": ("", "", None, {}, ""),
+    "bo-dong-trung": ("admission_review_row.outcome = 'admitted' AND ", "", "test_em_bi_loai_o_lan_da_khoa_khong_giu_cho", {}, "assert await _giu(c, loai) is None"),
+    "bo-quyet-dinh": (QD, "", "test_co_quyet_dinh_hieu_luc_thi_thoi_giu_huy_ghi_nhan_thi_giu_lai", {}, "assert await _giu(c, pid) is None"),
+    "moi-dong-quyet-dinh": (QD, QD.replace("(%s)" % EFFECTIVE_ROW_CONDITION, "true"), "test_co_quyet_dinh_hieu_luc_thi_thoi_giu_huy_ghi_nhan_thi_giu_lai", {}, "assert await _giu(c, pid) == lx.session_id"),
+    "bo-rut": (RUT, "", "test_rut_han_moi_tra_cho", {"status": "withdrawn", "con_giu": False}, "assert await _giu(c, pid) == (lx.session_id if con_giu else None)"),
     "cho-rut-cung-tra": (RUT, "AND held_profile.status NOT IN ('withdrawn','withdrawal_pending')", "test_rut_han_moi_tra_cho",
-                         {"status": "withdrawal_pending", "con_giu": True}),
+                         {"status": "withdrawal_pending", "con_giu": True}, "assert await _giu(c, pid) == (lx.session_id if con_giu else None)"),
 }
 
 
 @pytest.mark.parametrize("ten", list(PHA))
 async def test_pha_dieu_kien(c, monkeypatch, ten):  # noqa: F811
-    cu, moi, ca, ts = PHA[ten]
+    cu, moi, ca, ts, cau = PHA[ten]
     chu = HELD_SEAT_CONDITION
     if cu:
         assert chu.count(cu) == 1, (chu.count(cu), cu)
@@ -42,7 +51,7 @@ async def test_pha_dieu_kien(c, monkeypatch, ten):  # noqa: F811
         return
     with pytest.raises(AssertionError) as loi:
         await getattr(T, ca)(c, **ts)
-    print("PHA|%s|%s|%s" % (ten, ca, str(loi.value).splitlines()[0][:120]))
+    _do_o(loi, cau)
 
 
 @pytest.mark.parametrize("duong", ["seat_held", "sessions_holding", "tho"])
@@ -68,7 +77,7 @@ async def test_pha_mot_duong_lech(c, monkeypatch, duong):  # noqa: F811
         monkeypatch.setattr(qos, "_held_rows", held)
     with pytest.raises(AssertionError) as loi:
         await T.test_co_quyet_dinh_hieu_luc_thi_thoi_giu_huy_ghi_nhan_thi_giu_lai(c)
-    print("PHA|lech-%s|%s" % (duong, str(loi.value).splitlines()[0][:120]))
+    _do_o(loi, BA_DUONG)
 
 
 async def test_pha_noi_nham_moi_luot_khoa(c, monkeypatch):  # noqa: F811
@@ -86,4 +95,4 @@ async def test_pha_noi_nham_moi_luot_khoa(c, monkeypatch):  # noqa: F811
     monkeypatch.setattr(qos, "_held_rows", held)
     with pytest.raises(AssertionError) as loi:
         await T.test_khoa_lan_nua_sau_khi_mo_thi_chi_luot_khoa_dang_dung_moi_tinh(c)
-    print("PHA|noi-nham|%s" % str(loi.value).splitlines()[0][:120])
+    _do_o(loi, BA_DUONG)
