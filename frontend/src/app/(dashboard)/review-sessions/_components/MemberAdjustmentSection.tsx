@@ -4,18 +4,33 @@
  * S2 — khối "Admin điều chỉnh" của một em. Bấm được gì, vì sao không, cho vào ở nguyện vọng nào và đang vượt gì đều do máy chủ trả.
  * Bản soạn dở do màn cha giữ.
  */
-import { useId } from "react"
+import { useId, useState } from "react"
 import { Loader2 } from "lucide-react"
 
+import { ClearConfirm } from "@/components/admission-review/ClearConfirm"
+import { DraftChangedNotice } from "@/components/admission-review/DraftChangedNotice"
 import { CurrentSelection } from "@/components/admission-review/ReviewSelectionPicker"
+import { WriteErrorNotice } from "@/components/admission-review/WriteErrorNotice"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Textarea } from "@/components/ui/textarea"
 import { useClearReviewAdjustment, usePutReviewAdjustment } from "@/lib/hooks/use-review-selections"
-import { ADJUSTMENT_ANSWERS_NEEDED, QUESTION_LABEL, SELECTION_KIND_LABEL } from "@/lib/review-selections/messages"
-import { decisionWriteErrorMessage } from "@/lib/review-sessions/member-messages"
-import { describeReviewSessionError } from "@/lib/review-sessions/messages"
+import { sameAnchor, type DraftAnchor } from "@/lib/review-selections/draft-anchor"
+import {
+  ADJUSTMENT_ANSWERS_NEEDED,
+  CLEAR_ADJUSTMENT_QUESTION,
+  QUESTION_LABEL,
+  SELECTION_KIND_LABEL,
+} from "@/lib/review-selections/messages"
+import {
+  decisionWriteErrorMessage,
+  isStaleWrite,
+  reloadState,
+  writeError,
+  type ReadState,
+  type WriteError,
+} from "@/lib/review-sessions/member-messages"
 import { scoreLabel } from "@/lib/review-sessions/row-labels"
 import type { MajorRef, MemberAdjustment } from "@/lib/zod/review-decision"
 import { NOTE_MAX_LENGTH, type AdjustmentKind, type AdjustmentPutBody } from "@/lib/zod/review-selections"
@@ -26,6 +41,8 @@ export interface AdjustmentDraft {
   kind: AdjustmentKind
   choiceId: number | null
   note: string
+  /** mốc chụp lúc bắt đầu soạn */
+  anchor: DraftAnchor
 }
 
 interface Props {
@@ -35,10 +52,18 @@ interface Props {
   /** số thứ tự nguyện vọng theo `choice_id`, đọc từ dòng của lượt kiểm */
   choiceOrder: (choiceId: number | null) => number | undefined
   canAdjust: boolean
-  basedOn: { runId: number; rowHash: string; lastSelectionId: number | null }
+  basedOn: DraftAnchor
   busy: boolean
   draft: AdjustmentDraft | null
   onDraftChange: (draft: AdjustmentDraft | null) => void
+  /** lỗi của lần ghi gần nhất, do màn cha giữ */
+  error: WriteError | null
+  onErrorChange: (error: WriteError | null) => void
+  /** ghi (hoặc bỏ) xong: dòng mới `newId` ghi từ mốc `sent` */
+  onSaved: (sent: DraftAnchor, newId: number) => void
+  /** lượt đọc chi tiết em */
+  read: ReadState
+  onReload: () => void
 }
 
 /** Tên ngành luôn kèm trình độ: có ngành trùng tên giữa cao đẳng và trung cấp. */
@@ -62,10 +87,26 @@ export function MemberAdjustmentSection({
   busy,
   draft,
   onDraftChange,
+  error,
+  onErrorChange,
+  onSaved,
+  read,
+  onReload,
 }: Props) {
   const baseId = useId()
-  const put = usePutReviewAdjustment(sessionId)
-  const clear = useClearReviewAdjustment(sessionId)
+  const handlers = {
+    onError: (e: unknown) => onErrorChange(writeError(e)),
+  }
+  const put = usePutReviewAdjustment(sessionId, {
+    ...handlers,
+    onSuccess: (saved, sent) => {
+      onDraftChange(null)
+      onSaved(sent, saved.id)
+    },
+  })
+  const clear = useClearReviewAdjustment(sessionId, { ...handlers, onSuccess: (saved, sent) => onSaved(sent, saved.id) })
+  /** mốc chụp lúc bấm "Bỏ điều chỉnh" */
+  const [confirm, setConfirm] = useState<DraftAnchor | null>(null)
   const current = adjustment.current
   const pending = put.isPending || clear.isPending
   const locked = busy || pending
@@ -77,25 +118,28 @@ export function MemberAdjustmentSection({
   const note = draft?.note ?? ""
   const length = codePointLength(note.trim())
   const noteOk = length >= 1 && length <= NOTE_MAX_LENGTH
-  const choice =
-    adjustment.add_choices.find((c) => c.choice_id === draft?.choiceId) ??
-    (adjustment.add_choices.length === 1 ? adjustment.add_choices[0] : undefined)
-  const canSubmit = open !== null && noteOk && !locked && (open === "admin_remove" || choice !== undefined)
-  const error = put.error ?? clear.error
+  // Chỉ nguyện vọng đã ghi trong bản soạn; không còn trong danh sách ⇒ chưa chọn.
+  const choice = adjustment.add_choices.find((c) => c.choice_id === draft?.choiceId)
+  const changed = draft !== null && !sameAnchor(draft.anchor, basedOn)
+  const canSubmit = open !== null && noteOk && !locked && !changed && (open === "admin_remove" || choice !== undefined)
+  // Dữ liệu đổi ⇒ câu hỏi "bỏ" tự đóng.
+  const asking = confirm !== null && adjustment.can_clear && sameAnchor(confirm, basedOn)
 
   const start = (kind: AdjustmentKind) => {
-    put.reset()
-    clear.reset()
-    onDraftChange({ kind, choiceId: null, note: "" })
+    onErrorChange(null)
+    // Chỉ một nguyện vọng thì chọn sẵn NGAY lúc mở.
+    const only = kind === "admin_add" && adjustment.add_choices.length === 1 ? adjustment.add_choices[0].choice_id : null
+    onDraftChange({ kind, choiceId: only, note: "", anchor: basedOn })
   }
 
   const submit = () => {
-    if (open === null || !noteOk) return
+    if (open === null || draft === null || !noteOk) return
+    const sent = draft.anchor
     const common = {
       note: note.trim(),
-      based_on_run_id: basedOn.runId,
-      based_on_row_hash: basedOn.rowHash,
-      supersedes_id: basedOn.lastSelectionId,
+      based_on_run_id: sent.runId,
+      based_on_row_hash: sent.rowHash,
+      supersedes_id: sent.lastSelectionId,
     }
     let body: AdjustmentPutBody
     if (open === "admin_add") {
@@ -104,14 +148,15 @@ export function MemberAdjustmentSection({
     } else {
       body = { kind: "admin_remove", choice_id: null, ...common }
     }
-    clear.reset()
-    put.mutate({ profileId, body }, { onSuccess: () => onDraftChange(null) })
+    onErrorChange(null)
+    put.mutate({ profileId, sent, body })
   }
 
   const removeCurrent = () => {
-    if (basedOn.lastSelectionId === null) return
-    put.reset()
-    clear.mutate({ profileId, body: { supersedes_id: basedOn.lastSelectionId } })
+    if (confirm === null || confirm.lastSelectionId === null) return
+    setConfirm(null)
+    onErrorChange(null)
+    clear.mutate({ profileId, sent: confirm, body: { supersedes_id: confirm.lastSelectionId } })
   }
 
   const currentOrder = current?.kind === "admin_add" ? choiceOrder(current.choice_id) : undefined
@@ -130,17 +175,26 @@ export function MemberAdjustmentSection({
           testId="dieu-chinh-dang-co"
         />
       ) : null}
-      {adjustment.can_clear ? (
+      {adjustment.can_clear && !asking ? (
         <Button
           type="button"
           variant="outline"
-          onClick={removeCurrent}
+          onClick={() => setConfirm(basedOn)}
           disabled={locked || basedOn.lastSelectionId === null}
           data-testid="bo-dieu-chinh"
         >
           {clear.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
           {SELECTION_KIND_LABEL.clear_admin}
         </Button>
+      ) : null}
+      {asking ? (
+        <ClearConfirm
+          testId="bo-dieu-chinh"
+          question={CLEAR_ADJUSTMENT_QUESTION}
+          disabled={locked}
+          onConfirm={removeCurrent}
+          onCancel={() => setConfirm(null)}
+        />
       ) : null}
 
       {canAdjust ? (
@@ -234,8 +288,22 @@ export function MemberAdjustmentSection({
           <p className="text-xs text-muted-foreground">
             Tối đa {NOTE_MAX_LENGTH} ký tự ({length}/{NOTE_MAX_LENGTH}).
           </p>
+          {changed && !busy ? (
+            <DraftChangedNotice
+              testId="doi-dieu-chinh"
+              onAccept={() => onDraftChange({ ...draft, choiceId: choice?.choice_id ?? null, anchor: basedOn })}
+            />
+          ) : null}
           <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" onClick={() => onDraftChange(null)} disabled={pending}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                onErrorChange(null)
+                onDraftChange(null)
+              }}
+              disabled={pending}
+            >
               Không điều chỉnh
             </Button>
             <Button type="button" onClick={submit} disabled={!canSubmit} data-testid="xac-nhan-nut">
@@ -246,10 +314,12 @@ export function MemberAdjustmentSection({
         </div>
       ) : null}
 
-      {error ? (
-        <p role="alert" className="text-sm text-destructive" data-testid="loi-dieu-chinh">
-          {decisionWriteErrorMessage(describeReviewSessionError(error, "write"))}
-        </p>
+      {error !== null ? (
+        <WriteErrorNotice
+          testId="loi-dieu-chinh"
+          message={decisionWriteErrorMessage(error.view, reloadState(read, error.at))}
+          onReload={isStaleWrite(error.view) && reloadState(read, error.at) === "failed" ? onReload : null}
+        />
       ) : null}
     </section>
   )

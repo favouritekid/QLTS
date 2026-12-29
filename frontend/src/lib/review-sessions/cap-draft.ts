@@ -4,6 +4,7 @@
  * Bản soạn chỉ giữ THỨ NGƯỜI DÙNG ĐÃ SỬA; ô và dòng chưa đụng tới đọc từ bản `caps` mới nhất. Nhờ vậy số người khác vừa thêm vẫn
  * hiện ra sau khi tải lại và được gửi lại nguyên, không bị xoá lặng lẽ.
  */
+import type { WriteError } from "@/lib/review-sessions/member-messages"
 import { codePointLength } from "@/lib/zod/review-common"
 import {
   CAP_LABEL_MAX_LENGTH,
@@ -41,6 +42,8 @@ export interface CapDraft {
   nextKey: number
   /** vừa bị từ chối vì lần xét đã được sửa ở nơi khác */
   staleConflict: boolean
+  /** câu từ chối của lần lưu gần nhất */
+  writeError: WriteError | null
 }
 
 export function newCapDraft(version: number): CapDraft {
@@ -55,6 +58,7 @@ export function newCapDraft(version: number): CapDraft {
     paperAdded: [],
     nextKey: 1,
     staleConflict: false,
+    writeError: null,
   }
 }
 

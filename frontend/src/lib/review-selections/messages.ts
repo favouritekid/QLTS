@@ -100,3 +100,16 @@ export function staleBadges(selection: { is_stale: boolean; stale_reasons: reado
 export const RUN_RULE_OUTDATED_MESSAGE = "Kết quả của lần xét này được tính theo luật xét cũ — chạy kiểm hồ sơ lại rồi mới chọn."
 /** Phần "chỉ nêu sự thật" của câu trên — băng cảnh báo cho người xem không có nút chạy kiểm. [ĐX] */
 export const RUN_RULE_OUTDATED_FACT = "Kết quả của lần xét này được tính theo luật xét cũ."
+
+/** Dữ liệu đổi trong lúc đang soạn: khoá nút ghi tới khi người dùng xác nhận đã xem. [ĐX] */
+export const DRAFT_CHANGED_NOTICE = "Dữ liệu vừa đổi trong lúc bạn đang soạn. Xem lại phần trên rồi bấm “Đã xem, soạn tiếp”."
+/** [ĐX] */
+export const DRAFT_CHANGED_ACCEPT = "Đã xem, soạn tiếp"
+/** Hai nút bỏ hỏi lại tại chỗ. [ĐX] */
+export const CLEAR_SELECTION_QUESTION = "Bỏ lựa chọn đang có?"
+/** [ĐX] */
+export const CLEAR_ADJUSTMENT_QUESTION = "Bỏ điều chỉnh đang có?"
+/** [ĐX] */
+export const CLEAR_CONFIRM = "Bỏ"
+/** [ĐX] */
+export const CLEAR_CANCEL = "Không bỏ"

@@ -4,6 +4,7 @@ import type { Dispatch, SetStateAction } from "react"
 import { Loader2 } from "lucide-react"
 import { toast } from "sonner"
 
+import { DraftChangedNotice } from "@/components/admission-review/DraftChangedNotice"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -20,8 +21,15 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea"
 import { formatDateTimeVN } from "@/lib/document-review/messages"
 import { useCorrectRemovalMark } from "@/lib/hooks/use-review-outcome"
-import { memberWriteErrorMessage } from "@/lib/review-sessions/member-messages"
-import { describeReviewSessionError } from "@/lib/review-sessions/messages"
+import {
+  RELOAD_BUTTON,
+  isStaleWrite,
+  memberWriteErrorMessage,
+  reloadState,
+  writeError,
+  type ReadState,
+  type WriteError,
+} from "@/lib/review-sessions/member-messages"
 import {
   MARK_BUTTON,
   MARK_CONFIRM,
@@ -43,6 +51,10 @@ export interface MarkDraft {
   memberId: number
   asMistake: boolean
   reason: string
+  /** `session_version` của bản `caps` lúc mở hộp */
+  baseVersion: number
+  /** câu từ chối của lần lưu gần nhất */
+  error: WriteError | null
 }
 
 interface Props {
@@ -52,15 +64,35 @@ interface Props {
   busy: boolean
   draft: MarkDraft | null
   onDraftChange: Dispatch<SetStateAction<MarkDraft | null>>
+  /** lượt đọc `caps` */
+  read: ReadState
+  onReload: () => void
 }
 
-export function RemovedMembersBlock({ sessionId, version, members, busy, draft, onDraftChange }: Props) {
-  const save = useCorrectRemovalMark(sessionId)
+export function RemovedMembersBlock({ sessionId, version, members, busy, draft, onDraftChange, read, onReload }: Props) {
+  const save = useCorrectRemovalMark(sessionId, {
+    onSuccess: () => {
+      onDraftChange(null)
+      toast.success(MARK_DONE)
+    },
+    onError: (e) => {
+      const failed = writeError(e)
+      const code = failed.view.errorCode
+      if (code === "MEMBER_MARK_NOT_LATEST" || code === "REVIEW_SESSION_NOT_DRAFT") {
+        onDraftChange(null)
+        toast.error(failed.view.message)
+      } else {
+        onDraftChange((d) => (d === null ? d : { ...d, error: failed }))
+      }
+    },
+  })
   if (members.length === 0) return null
   // Máy chủ thôi cho sửa ⇒ hộp đóng.
   const target = draft === null ? undefined : members.find((m) => m.member_id === draft.memberId && m.can_correct_mark)
   const length = draft === null ? 0 : codePointLength(draft.reason.trim())
+  const changed = draft !== null && draft.baseVersion !== version
   const canSubmit =
+    !changed &&
     draft !== null &&
     target !== undefined &&
     draft.asMistake !== target.removed_as_mistake &&
@@ -69,28 +101,14 @@ export function RemovedMembersBlock({ sessionId, version, members, busy, draft, 
     !busy &&
     !save.isPending
 
-  const close = () => {
-    save.reset()
-    onDraftChange(null)
-  }
+  const close = () => onDraftChange(null)
   const submit = () => {
     if (draft === null || !canSubmit) return
-    save.mutate(
-      { memberId: draft.memberId, body: { version, as_mistake: draft.asMistake, reason: draft.reason.trim() } },
-      {
-        onSuccess: () => {
-          close()
-          toast.success(MARK_DONE)
-        },
-        onError: (error) => {
-          const v = describeReviewSessionError(error, "write")
-          if (v.errorCode === "MEMBER_MARK_NOT_LATEST" || v.errorCode === "REVIEW_SESSION_NOT_DRAFT") {
-            close()
-            toast.error(v.message)
-          }
-        },
-      },
-    )
+    onDraftChange({ ...draft, error: null })
+    save.mutate({
+      memberId: draft.memberId,
+      body: { version: draft.baseVersion, as_mistake: draft.asMistake, reason: draft.reason.trim() },
+    })
   }
 
   return (
@@ -125,7 +143,15 @@ export function RemovedMembersBlock({ sessionId, version, members, busy, draft, 
                     size="sm"
                     disabled={busy}
                     aria-label={`${MARK_BUTTON} ${m.profile_code}`}
-                    onClick={() => onDraftChange({ memberId: m.member_id, asMistake: m.removed_as_mistake, reason: "" })}
+                    onClick={() =>
+                      onDraftChange({
+                        memberId: m.member_id,
+                        asMistake: m.removed_as_mistake,
+                        reason: "",
+                        baseVersion: version,
+                        error: null,
+                      })
+                    }
                     data-testid={`sua-dau-${m.member_id}`}
                   >
                     {MARK_BUTTON}
@@ -179,11 +205,17 @@ export function RemovedMembersBlock({ sessionId, version, members, busy, draft, 
                 {length}/{MEMBER_REMOVE_REASON_MAX_LENGTH}
               </p>
             </div>
-            {save.error ? (
-              <ReviewErrorAlert
-                testId="dau-loi"
-                message={memberWriteErrorMessage(describeReviewSessionError(save.error, "write"))}
-              />
+            {draft.error !== null ? (
+              <ReviewErrorAlert testId="dau-loi" message={memberWriteErrorMessage(draft.error.view, reloadState(read, draft.error.at))}>
+                {isStaleWrite(draft.error.view) && reloadState(read, draft.error.at) === "failed" ? (
+                  <Button type="button" variant="outline" size="sm" onClick={onReload} data-testid="dau-loi-tai-lai">
+                    {RELOAD_BUTTON}
+                  </Button>
+                ) : null}
+              </ReviewErrorAlert>
+            ) : null}
+            {changed && !busy ? (
+              <DraftChangedNotice testId="doi-dau" onAccept={() => onDraftChange({ ...draft, baseVersion: version })} />
             ) : null}
             <DialogFooter>
               <Button variant="outline" onClick={close} disabled={save.isPending}>

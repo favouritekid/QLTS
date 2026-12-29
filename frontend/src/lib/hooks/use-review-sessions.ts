@@ -348,7 +348,7 @@ export function useAddReviewMembers(sessionId: number) {
 }
 
 /** M6 (S1). `gcTime: 0` ⇒ lý do bỏ em không nằm lại trong MutationCache. */
-export function useRemoveReviewMember(sessionId: number) {
+export function useRemoveReviewMember(sessionId: number, handlers?: { onSuccess: () => void; onError: (error: unknown) => void }) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationKey: reviewWriteKey(sessionId),
@@ -356,6 +356,8 @@ export function useRemoveReviewMember(sessionId: number) {
       removeReviewMember(sessionId, memberId, body),
     retry: false,
     gcTime: 0,
+    onSuccess: () => handlers?.onSuccess(),
+    onError: (error) => handlers?.onError(error),
     onSettled: () => refreshAfterReviewWrite(queryClient, sessionId),
   })
 }

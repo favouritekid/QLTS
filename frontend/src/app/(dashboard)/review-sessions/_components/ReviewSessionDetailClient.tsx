@@ -372,6 +372,8 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
             memberId={openMemberId}
             version={s.version}
             hasSelections={s.has_selections}
+            sessionReadAt={q.dataUpdatedAt}
+            onReloadSession={reload}
             busy={busy}
             draft={memberDraft}
             onDraftChange={setMemberDraft}
@@ -392,6 +394,8 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
             sessionId={s.id}
             current={s.old_decision}
             busy={busy}
+            sessionReadAt={q.dataUpdatedAt}
+            onReloadSession={reload}
           />
         </>
       ) : null}

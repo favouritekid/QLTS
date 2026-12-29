@@ -18,10 +18,14 @@ import {
   OLD_DECISION_DONE,
   OLD_DECISION_NONE,
   OLD_DECISION_PAIR_HINT,
+  RELOAD_BUTTON,
+  isStaleWrite,
   memberWriteErrorMessage,
   oldDecisionLabel,
+  reloadState,
+  writeError,
+  type WriteError,
 } from "@/lib/review-sessions/member-messages"
-import { describeReviewSessionError } from "@/lib/review-sessions/messages"
 import type { ReviewOldDecision } from "@/lib/zod/review-sessions"
 
 import { OldDecisionFields, oldDecisionInput } from "./OldDecisionFields"
@@ -34,6 +38,9 @@ interface Props {
   /** giá trị đang lưu theo E3 mới nhất — hiện trên hộp và gửi làm `expected_*` */
   current: ReviewOldDecision | null
   busy: boolean
+  /** lúc E3 đang xem được đọc xong, và cách đọc lại nó */
+  sessionReadAt: number
+  onReloadSession: () => void
 }
 
 /**
@@ -56,14 +63,17 @@ export function OldDecisionDialog(props: Props) {
   )
 }
 
-function OldDecisionForm({ onOpenChange, sessionId, current, busy }: Props) {
+function OldDecisionForm({ onOpenChange, sessionId, current, busy, sessionReadAt, onReloadSession }: Props) {
   const [number, setNumber] = useState(current?.number ?? "")
   const [signedOn, setSignedOn] = useState(current?.signed_on ?? "")
   const save = useSetReviewOldDecision(sessionId)
+  const [failed, setFailed] = useState<WriteError | null>(null)
+  const state = failed === null ? null : reloadState({ isFetching: busy, isError: false, dataUpdatedAt: sessionReadAt }, failed.at)
   const input = oldDecisionInput(number, signedOn)
   const canSubmit = input.complete && !save.isPending && !busy
 
   const submit = () => {
+    setFailed(null)
     save.mutate(
       {
         number: input.number,
@@ -76,6 +86,7 @@ function OldDecisionForm({ onOpenChange, sessionId, current, busy }: Props) {
           toast.success(OLD_DECISION_DONE)
           onOpenChange(false)
         },
+        onError: (e) => setFailed(writeError(e)),
       },
     )
   }
@@ -98,8 +109,14 @@ function OldDecisionForm({ onOpenChange, sessionId, current, busy }: Props) {
           {OLD_DECISION_PAIR_HINT}
         </p>
       ) : null}
-      {save.error ? (
-        <ReviewErrorAlert testId="qd-loi" message={memberWriteErrorMessage(describeReviewSessionError(save.error, "write"))} />
+      {failed !== null && state !== null ? (
+        <ReviewErrorAlert testId="qd-loi" message={memberWriteErrorMessage(failed.view, state)}>
+          {isStaleWrite(failed.view) && state === "failed" ? (
+            <Button type="button" variant="outline" size="sm" onClick={onReloadSession} data-testid="qd-loi-tai-lai">
+              {RELOAD_BUTTON}
+            </Button>
+          ) : null}
+        </ReviewErrorAlert>
       ) : null}
       <DialogFooter>
         <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={save.isPending}>

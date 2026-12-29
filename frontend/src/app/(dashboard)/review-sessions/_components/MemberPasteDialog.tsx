@@ -21,7 +21,6 @@ import {
   ADD_DONE,
   PREVIEW_STALE,
   RESELECT_ALL_NOTE,
-  memberWriteErrorMessage,
 } from "@/lib/review-sessions/member-messages"
 import { describeReviewSessionError } from "@/lib/review-sessions/messages"
 import { MEMBER_CODES_MAX, type ReviewMemberPreview } from "@/lib/zod/review-sessions"
@@ -149,7 +148,7 @@ function PasteForm({ onOpenChange, sessionId, busy, hasSelections, text, onTextC
           const v = describeReviewSessionError(e, "write")
           setRowErrors(readAddRowErrors(v.data))
           if (v.errorCode === "REVIEW_SESSION_STALE" || v.reasonCode === "review_members_invalid") setPreview(null)
-          setError(v.errorCode === "REVIEW_SESSION_STALE" ? PREVIEW_STALE : memberWriteErrorMessage(v))
+          setError(v.errorCode === "REVIEW_SESSION_STALE" ? PREVIEW_STALE : v.message)
         },
       },
     )

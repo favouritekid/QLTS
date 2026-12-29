@@ -5,12 +5,14 @@
  * cờ, số do máy chủ trả.
  */
 import { ReviewSelectionPicker, type AnswerDraft } from "@/components/admission-review/ReviewSelectionPicker"
+import type { DraftAnchor } from "@/lib/review-selections/draft-anchor"
 import {
   RUN_RULE_OUTDATED_FACT,
   RUN_RULE_OUTDATED_MESSAGE,
   decisionSourceLabel,
   seatTieText,
 } from "@/lib/review-selections/messages"
+import type { ReadState, WriteError } from "@/lib/review-sessions/member-messages"
 import type { MemberDecision } from "@/lib/zod/review-decision"
 import type { SecretaryQuestion } from "@/lib/zod/review-selections"
 import type { ReviewMemberDetail } from "@/lib/zod/review-sessions"
@@ -26,6 +28,11 @@ interface Props {
   onAnswerChange: (question: SecretaryQuestion, draft: AnswerDraft | null) => void
   adjustmentDraft: AdjustmentDraft | null
   onAdjustmentChange: (draft: AdjustmentDraft | null) => void
+  errors: Partial<Record<SecretaryQuestion | "adjustment", WriteError>>
+  onErrorChange: (slot: SecretaryQuestion | "adjustment", error: WriteError | null) => void
+  onSaved: (sent: DraftAnchor, newId: number) => void
+  read: ReadState
+  onReload: () => void
 }
 
 export function MemberDecisionSection({
@@ -37,6 +44,11 @@ export function MemberDecisionSection({
   onAnswerChange,
   adjustmentDraft,
   onAdjustmentChange,
+  errors,
+  onErrorChange,
+  onSaved,
+  read,
+  onReload,
 }: Props) {
   const { item, row } = detail
   const source = decisionSourceLabel(decision.decision_source)
@@ -78,6 +90,11 @@ export function MemberDecisionSection({
           busy={busy}
           draft={answers[q.question] ?? null}
           onDraftChange={(draft) => onAnswerChange(q.question, draft)}
+          error={errors[q.question] ?? null}
+          onErrorChange={(error) => onErrorChange(q.question, error)}
+          onSaved={onSaved}
+          read={read}
+          onReload={onReload}
         />
       ))}
 
@@ -92,6 +109,11 @@ export function MemberDecisionSection({
           busy={busy}
           draft={adjustmentDraft}
           onDraftChange={onAdjustmentChange}
+          error={errors.adjustment ?? null}
+          onErrorChange={(error) => onErrorChange("adjustment", error)}
+          onSaved={onSaved}
+          read={read}
+          onReload={onReload}
         />
       ) : null}
     </section>

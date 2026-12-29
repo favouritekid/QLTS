@@ -5,9 +5,12 @@
  * phần chỉ hiện và gửi đúng thân. `supersedes_id` = dòng CUỐI của em (mọi câu hỏi), không phải id câu trả lời đang hiện. Bản soạn dở do
  * màn cha giữ.
  */
-import { useId } from "react"
+import { useId, useState } from "react"
 import { Loader2 } from "lucide-react"
 
+import { ClearConfirm } from "@/components/admission-review/ClearConfirm"
+import { DraftChangedNotice } from "@/components/admission-review/DraftChangedNotice"
+import { WriteErrorNotice } from "@/components/admission-review/WriteErrorNotice"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
@@ -15,15 +18,23 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Textarea } from "@/components/ui/textarea"
 import { formatDateTimeVN } from "@/lib/document-review/messages"
 import { useClearReviewSelection, usePutReviewSelection } from "@/lib/hooks/use-review-selections"
+import { sameAnchor, type DraftAnchor } from "@/lib/review-selections/draft-anchor"
 import {
   ANSWER_REQUIRED_LABEL,
   CLEAR_SELECTION_LABEL,
+  CLEAR_SELECTION_QUESTION,
   IN_ADVANCE_NOTE,
   SELECTION_KIND_LABEL,
   staleBadges,
 } from "@/lib/review-selections/messages"
-import { decisionWriteErrorMessage } from "@/lib/review-sessions/member-messages"
-import { describeReviewSessionError } from "@/lib/review-sessions/messages"
+import {
+  decisionWriteErrorMessage,
+  isStaleWrite,
+  reloadState,
+  writeError,
+  type ReadState,
+  type WriteError,
+} from "@/lib/review-sessions/member-messages"
 import type { MemberQuestion } from "@/lib/zod/review-decision"
 import { NOTE_MAX_LENGTH, type Selection, type SelectionKind } from "@/lib/zod/review-selections"
 import { codePointLength } from "@/lib/zod/review-sessions"
@@ -32,6 +43,8 @@ import { codePointLength } from "@/lib/zod/review-sessions"
 export interface AnswerDraft {
   kind: SelectionKind | null
   note: string
+  /** mốc chụp lúc bắt đầu soạn */
+  anchor: DraftAnchor
 }
 
 export interface ReviewSelectionPickerProps {
@@ -39,12 +52,20 @@ export interface ReviewSelectionPickerProps {
   profileId: number
   question: MemberQuestion
   /** Gửi lại nguyên ở mọi thao tác ghi: lượt kiểm, mã băm của dòng, dòng lựa chọn CUỐI của em. */
-  basedOn: { runId: number; rowHash: string; lastSelectionId: number | null }
+  basedOn: DraftAnchor
   canAnswer: boolean
   /** Đang tải lại hoặc đang gửi ở nơi khác ⇒ khoá nút ghi. */
   busy: boolean
   draft: AnswerDraft | null
   onDraftChange: (draft: AnswerDraft | null) => void
+  /** lỗi của lần ghi gần nhất, do màn cha giữ */
+  error: WriteError | null
+  onErrorChange: (error: WriteError | null) => void
+  /** ghi (hoặc bỏ) xong: dòng mới `newId` ghi từ mốc `sent` */
+  onSaved: (sent: DraftAnchor, newId: number) => void
+  /** lượt đọc chi tiết em */
+  read: ReadState
+  onReload: () => void
 }
 
 /** Câu trả lời (hoặc điều chỉnh) đang có: nhãn, "đã cũ", lý do, ai, lúc nào. */
@@ -88,10 +109,26 @@ export function ReviewSelectionPicker({
   busy,
   draft,
   onDraftChange,
+  error,
+  onErrorChange,
+  onSaved,
+  read,
+  onReload,
 }: ReviewSelectionPickerProps) {
   const baseId = useId()
-  const put = usePutReviewSelection(sessionId)
-  const clear = useClearReviewSelection(sessionId)
+  const handlers = {
+    onError: (e: unknown) => onErrorChange(writeError(e)),
+  }
+  const put = usePutReviewSelection(sessionId, {
+    ...handlers,
+    onSuccess: (saved, sent) => {
+      onDraftChange(null)
+      onSaved(sent, saved.id)
+    },
+  })
+  const clear = useClearReviewSelection(sessionId, { ...handlers, onSuccess: (saved, sent) => onSaved(sent, saved.id) })
+  /** mốc chụp lúc bấm "Bỏ lựa chọn" */
+  const [confirm, setConfirm] = useState<DraftAnchor | null>(null)
   const answer = question.answer
   const pending = put.isPending || clear.isPending
   const locked = busy || pending
@@ -101,31 +138,35 @@ export function ReviewSelectionPicker({
   const trimmed = note.trim()
   const noteRequired = chosen?.note_required ?? false
   const noteOk = codePointLength(trimmed) <= NOTE_MAX_LENGTH && (!noteRequired || trimmed.length > 0)
-  const canSubmit = chosen !== null && noteOk && !locked
-  const error = put.error ?? clear.error
+  const changed = draft !== null && !sameAnchor(draft.anchor, basedOn)
+  const canSubmit = chosen !== null && noteOk && !locked && !changed
+  // Dữ liệu đổi ⇒ câu hỏi "bỏ" tự đóng.
+  const asking = confirm !== null && question.can_clear && sameAnchor(confirm, basedOn)
+  const compose = (patch: Partial<AnswerDraft>) =>
+    onDraftChange({ kind: draft?.kind ?? null, note, anchor: draft?.anchor ?? basedOn, ...patch })
 
   const submit = () => {
-    if (chosen === null) return
-    clear.reset()
-    put.mutate(
-      {
-        profileId,
-        body: {
-          kind: chosen.kind,
-          based_on_row_hash: basedOn.rowHash,
-          supersedes_id: basedOn.lastSelectionId,
-          note: trimmed.length > 0 ? trimmed : null,
-          based_on_run_id: basedOn.runId,
-        },
+    if (chosen === null || draft === null) return
+    const sent = draft.anchor
+    onErrorChange(null)
+    put.mutate({
+      profileId,
+      sent,
+      body: {
+        kind: chosen.kind,
+        based_on_row_hash: sent.rowHash,
+        supersedes_id: sent.lastSelectionId,
+        note: trimmed.length > 0 ? trimmed : null,
+        based_on_run_id: sent.runId,
       },
-      { onSuccess: () => onDraftChange(null) },
-    )
+    })
   }
 
   const remove = () => {
-    if (basedOn.lastSelectionId === null) return
-    put.reset()
-    clear.mutate({ profileId, body: { question: question.question, supersedes_id: basedOn.lastSelectionId } })
+    if (confirm === null || confirm.lastSelectionId === null) return
+    setConfirm(null)
+    onErrorChange(null)
+    clear.mutate({ profileId, sent: confirm, body: { question: question.question, supersedes_id: confirm.lastSelectionId } })
   }
 
   return (
@@ -157,7 +198,7 @@ export function ReviewSelectionPicker({
             value={chosen?.kind ?? ""}
             onValueChange={(value) => {
               const option = question.options.find((o) => o.kind === value)
-              if (option?.enabled) onDraftChange({ kind: option.kind, note })
+              if (option?.enabled) compose({ kind: option.kind })
             }}
           >
             {question.options.map((o) => {
@@ -188,20 +229,27 @@ export function ReviewSelectionPicker({
               disabled={pending}
               maxLength={NOTE_MAX_LENGTH}
               rows={2}
-              onChange={(e) => onDraftChange({ kind: draft?.kind ?? null, note: e.target.value })}
+              onChange={(e) => compose({ note: e.target.value })}
             />
           </div>
+
+          {changed && !busy ? (
+            <DraftChangedNotice
+              testId={`doi-${question.question}`}
+              onAccept={() => onDraftChange({ kind: chosen?.kind ?? null, note, anchor: basedOn })}
+            />
+          ) : null}
 
           <div className="flex flex-wrap gap-2">
             <Button type="button" onClick={submit} disabled={!canSubmit} data-testid={`ghi-${question.question}`}>
               {put.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
               {answer !== null ? "Đổi lựa chọn" : "Ghi lựa chọn"}
             </Button>
-            {question.can_clear ? (
+            {question.can_clear && !asking ? (
               <Button
                 type="button"
                 variant="outline"
-                onClick={remove}
+                onClick={() => setConfirm(basedOn)}
                 disabled={locked || basedOn.lastSelectionId === null}
                 data-testid={`bo-chon-${question.question}`}
               >
@@ -210,13 +258,24 @@ export function ReviewSelectionPicker({
               </Button>
             ) : null}
           </div>
+          {asking ? (
+            <ClearConfirm
+              testId={`bo-chon-${question.question}`}
+              question={CLEAR_SELECTION_QUESTION}
+              disabled={locked}
+              onConfirm={remove}
+              onCancel={() => setConfirm(null)}
+            />
+          ) : null}
         </>
       ) : null}
 
-      {error ? (
-        <p role="alert" className="text-sm text-destructive" data-testid={`loi-${question.question}`}>
-          {decisionWriteErrorMessage(describeReviewSessionError(error, "write"))}
-        </p>
+      {error !== null ? (
+        <WriteErrorNotice
+          testId={`loi-${question.question}`}
+          message={decisionWriteErrorMessage(error.view, reloadState(read, error.at))}
+          onReload={isStaleWrite(error.view) && reloadState(read, error.at) === "failed" ? onReload : null}
+        />
       ) : null}
     </div>
   )

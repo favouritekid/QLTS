@@ -6,7 +6,9 @@ import { useIsMutating } from "@tanstack/react-query"
 import { Loader2 } from "lucide-react"
 import { toast } from "sonner"
 
+import { DraftChangedNotice } from "@/components/admission-review/DraftChangedNotice"
 import type { AnswerDraft } from "@/components/admission-review/ReviewSelectionPicker"
+import { WriteErrorNotice } from "@/components/admission-review/WriteErrorNotice"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
@@ -18,8 +20,16 @@ import {
   REMOVE_AS_MISTAKE_HINT,
   REMOVE_AS_MISTAKE_LABEL,
   REMOVE_DONE,
+  RELOAD_BUTTON,
+  decisionWriteErrorMessage,
+  isStaleWrite,
   memberWriteErrorMessage,
+  reloadState,
+  writeError,
+  type ReadState,
+  type WriteError,
 } from "@/lib/review-sessions/member-messages"
+import { advanceAnchor, type DraftAnchor } from "@/lib/review-selections/draft-anchor"
 import { describeReviewSessionError } from "@/lib/review-sessions/messages"
 import { perChoiceStatusLabel, reasonLabel, scoreLabel } from "@/lib/review-sessions/row-labels"
 import {
@@ -37,13 +47,34 @@ import { ReviewErrorAlert } from "./ReviewErrorAlert"
 /** Bản soạn dở ở khung chi tiết của MỘT em — do màn cha giữ (sống qua lúc trang tải lại lỗi). */
 export interface MemberDraft {
   memberId: number
-  /** phần "Bỏ khỏi danh sách" đang mở */
-  remove: { reason: string; asMistake: boolean } | null
+  /** phần "Bỏ khỏi danh sách" đang mở; `baseVersion`: `version` của lần xét lúc mở */
+  remove: { reason: string; asMistake: boolean; baseVersion: number } | null
   answers: Partial<Record<SecretaryQuestion, AnswerDraft>>
   adjustment: AdjustmentDraft | null
+  /** câu từ chối của lần ghi gần nhất ở từng phần: sống qua lúc khung tải lại lỗi */
+  errors: Partial<Record<WriteSlot, WriteError>>
 }
 
-const emptyDraft = (memberId: number): MemberDraft => ({ memberId, remove: null, answers: {}, adjustment: null })
+type WriteSlot = SecretaryQuestion | "adjustment" | "remove"
+
+const emptyDraft = (memberId: number): MemberDraft => ({ memberId, remove: null, answers: {}, adjustment: null, errors: {} })
+
+function withError(draft: MemberDraft, slot: WriteSlot, error: WriteError | null): MemberDraft {
+  const errors = { ...draft.errors }
+  if (error === null) delete errors[slot]
+  else errors[slot] = error
+  return { ...draft, errors }
+}
+
+/** Người dùng vừa ghi xong một câu ⇒ các bản soạn khác cùng mốc chuyển sang dòng mới. */
+function advanceDrafts(draft: MemberDraft, sent: DraftAnchor, newId: number): MemberDraft {
+  const answers: MemberDraft["answers"] = {}
+  for (const [question, answer] of Object.entries(draft.answers) as [SecretaryQuestion, AnswerDraft][]) {
+    answers[question] = advanceAnchor(answer, sent, newId)
+  }
+  const adjustment = draft.adjustment === null ? null : advanceAnchor(draft.adjustment, sent, newId)
+  return { ...draft, answers, adjustment }
+}
 
 interface Props {
   sessionId: number
@@ -53,6 +84,9 @@ interface Props {
   version: number
   /** `has_selections` của E3 */
   hasSelections: boolean
+  /** lúc E3 đang xem được đọc xong, và cách đọc lại nó */
+  sessionReadAt: number
+  onReloadSession: () => void
   busy: boolean
   draft: MemberDraft | null
   /** nhận cả hàm cập nhật: ghi xong một phần không được đè chữ đang gõ ở phần khác */
@@ -84,9 +118,9 @@ function Issues({ title, items, testId }: { title: string; items: ReviewMemberIs
  * cuối (`decision`, S2), bỏ em có lý do (M6 — chỉ khi máy chủ trả `can_remove`). Không gọi `review-reasons` (Ban thư ký không có quyền): câu lý do của từng
  * nguyện vọng lấy từ bảng câu sẵn có của giao diện.
  */
-export function MemberDetailSheet({ sessionId, memberId, version, hasSelections, busy, draft, onDraftChange, onClose }: Props) {
+export function MemberDetailSheet(props: Props) {
+  const { sessionId, memberId, version, hasSelections, sessionReadAt, onReloadSession, busy, draft, onDraftChange, onClose } = props
   const q = useReviewMember(sessionId, memberId)
-  const remove = useRemoveReviewMember(sessionId)
   const data = q.isError ? undefined : q.data
   const item = data?.item
   const row = data?.row ?? null
@@ -104,25 +138,43 @@ export function MemberDetailSheet({ sessionId, memberId, version, hasSelections,
   }
   const length = codePointLength(reason.trim())
   const reasonOk = length >= 1 && length <= MEMBER_REMOVE_REASON_MAX_LENGTH
+  // Lần xét đổi giữa chừng ⇒ xem lại rồi mới bỏ được.
+  const removeChanged = removing !== null && removing.baseVersion !== version
 
   const close = () => {
-    remove.reset()
     onDraftChange(null)
     onClose()
   }
 
+  const remove = useRemoveReviewMember(sessionId, {
+    onSuccess: () => {
+      toast.success(REMOVE_DONE)
+      close()
+    },
+    onError: (e) => change((current) => withError(current, "remove", writeError(e))),
+  })
+
   const submit = () => {
-    if (memberId === null || !reasonOk) return
-    remove.mutate(
-      { memberId, body: { reason: reason.trim(), version, ...(asMistake ? { as_mistake: true } : {}) } },
-      {
-        onSuccess: () => {
-          toast.success(REMOVE_DONE)
-          close()
-        },
-      },
-    )
+    if (memberId === null || removing === null || !reasonOk) return
+    change((current) => withError(current, "remove", null))
+    remove.mutate({
+      memberId,
+      body: { reason: reason.trim(), version: removing.baseVersion, ...(asMistake ? { as_mistake: true } : {}) },
+    })
   }
+
+  const memberRead: ReadState = { isFetching: q.isFetching, isError: q.isError, dataUpdatedAt: q.dataUpdatedAt }
+  const reloadMember = () => void q.refetch()
+  const errors = own?.errors ?? {}
+  // Phần nào đang vẽ thì câu lỗi nằm ở đó; phần không còn vẽ (khung tải lỗi, câu hỏi đã rời) thì hiện ở cuối khung.
+  const decision = data?.decision ?? null
+  const drawn = new Set<string>([
+    ...(decision?.questions.map((question) => question.question) ?? []),
+    ...(decision !== null && (decision.can_adjust || decision.adjustment.current !== null) ? ["adjustment"] : []),
+  ])
+  const orphaned = (Object.entries(errors) as [WriteSlot, WriteError][]).filter(([slot]) => slot !== "remove" && !drawn.has(slot))
+  const removeError = errors.remove ?? null
+  const sessionRead: ReadState = { isFetching: busy, isError: false, dataUpdatedAt: sessionReadAt }
 
   return (
     <Sheet open={memberId !== null} onOpenChange={(open) => (open || sending ? undefined : close())}>
@@ -199,6 +251,11 @@ export function MemberDetailSheet({ sessionId, memberId, version, hasSelections,
                   }
                   adjustmentDraft={own?.adjustment ?? null}
                   onAdjustmentChange={(adjustment) => change((current) => ({ ...current, adjustment }))}
+                  errors={errors}
+                  onErrorChange={(slot, error) => change((current) => withError(current, slot, error))}
+                  onSaved={(sent, newId) => change((current) => advanceDrafts(current, sent, newId))}
+                  read={memberRead}
+                  onReload={reloadMember}
                 />
               ) : null}
 
@@ -211,7 +268,9 @@ export function MemberDetailSheet({ sessionId, memberId, version, hasSelections,
                       data-testid="bo-ly-do"
                       value={reason}
                       disabled={remove.isPending}
-                      onChange={(e) => change((current) => ({ ...current, remove: { reason: e.target.value, asMistake } }))}
+                      onChange={(e) =>
+                        change((current) => ({ ...current, remove: { ...removing, reason: e.target.value } }))
+                      }
                     />
                     <p className="text-xs text-muted-foreground">
                       Tối đa {MEMBER_REMOVE_REASON_MAX_LENGTH} ký tự ({length}/{MEMBER_REMOVE_REASON_MAX_LENGTH}).
@@ -224,7 +283,7 @@ export function MemberDetailSheet({ sessionId, memberId, version, hasSelections,
                         disabled={remove.isPending}
                         aria-describedby="bo-dua-nham-giai-thich"
                         onCheckedChange={(checked) =>
-                          change((current) => ({ ...current, remove: { reason, asMistake: checked === true } }))
+                          change((current) => ({ ...current, remove: { ...removing, asMistake: checked === true } }))
                         }
                       />
                       <Label htmlFor="bo-dua-nham">{REMOVE_AS_MISTAKE_LABEL}</Label>
@@ -233,11 +292,17 @@ export function MemberDetailSheet({ sessionId, memberId, version, hasSelections,
                       {REMOVE_AS_MISTAKE_HINT}
                     </p>
                     <ReselectNotice show={hasSelections} />
+                    {removeChanged && !locked ? (
+                      <DraftChangedNotice
+                        testId="doi-bo"
+                        onAccept={() => change((current) => ({ ...current, remove: { ...removing, baseVersion: version } }))}
+                      />
+                    ) : null}
                     <div className="flex flex-wrap gap-2">
                       <Button
                         type="button"
                         variant="outline"
-                        onClick={() => change((current) => ({ ...current, remove: null }))}
+                        onClick={() => change((current) => withError({ ...current, remove: null }, "remove", null))}
                         disabled={remove.isPending}
                       >
                         Không bỏ
@@ -246,7 +311,7 @@ export function MemberDetailSheet({ sessionId, memberId, version, hasSelections,
                         type="button"
                         variant="destructive"
                         onClick={submit}
-                        disabled={!reasonOk || locked}
+                        disabled={!reasonOk || locked || removeChanged}
                         data-testid="bo-xac-nhan"
                       >
                         {remove.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
@@ -258,7 +323,9 @@ export function MemberDetailSheet({ sessionId, memberId, version, hasSelections,
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={() => change((current) => ({ ...current, remove: { reason: "", asMistake: false } }))}
+                    onClick={() =>
+                      change((current) => ({ ...current, remove: { reason: "", asMistake: false, baseVersion: version } }))
+                    }
                     data-testid="bo-mo"
                   >
                     Bỏ khỏi danh sách
@@ -267,11 +334,25 @@ export function MemberDetailSheet({ sessionId, memberId, version, hasSelections,
               ) : null}
             </>
           )}
-          {remove.error ? (
-            <ReviewErrorAlert
-              testId="bo-loi"
-              message={memberWriteErrorMessage(describeReviewSessionError(remove.error, "write"))}
-            />
+          {orphaned.map(([slot, error]) => {
+            const state = reloadState(memberRead, error.at)
+            return (
+              <WriteErrorNotice
+                key={slot}
+                testId={slot === "adjustment" ? "loi-dieu-chinh" : `loi-${slot}`}
+                message={decisionWriteErrorMessage(error.view, state)}
+                onReload={isStaleWrite(error.view) && state === "failed" ? reloadMember : null}
+              />
+            )
+          })}
+          {removeError !== null ? (
+            <ReviewErrorAlert testId="bo-loi" message={memberWriteErrorMessage(removeError.view, reloadState(sessionRead, removeError.at))}>
+              {isStaleWrite(removeError.view) && reloadState(sessionRead, removeError.at) === "failed" ? (
+                <Button type="button" variant="outline" size="sm" onClick={onReloadSession} data-testid="bo-loi-tai-lai">
+                  {RELOAD_BUTTON}
+                </Button>
+              ) : null}
+            </ReviewErrorAlert>
           ) : null}
         </div>
       </SheetContent>

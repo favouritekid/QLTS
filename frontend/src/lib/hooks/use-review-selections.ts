@@ -11,57 +11,79 @@ import {
   putReviewSelection,
 } from "@/lib/api/review-selections"
 import { refreshAfterResultChange, reviewWriteKey } from "@/lib/hooks/use-review-sessions"
+import type { DraftAnchor } from "@/lib/review-selections/draft-anchor"
 import type {
   AdjustmentClearBody,
   AdjustmentPutBody,
+  Selection,
   SelectionClearBody,
   SelectionPutBody,
 } from "@/lib/zod/review-selections"
 
-export function usePutReviewSelection(sessionId: number) {
+/** `sent`: mốc mà lần ghi này dựa vào (không đi vào thân gửi). */
+export interface SelectionWrite<B> {
+  profileId: number
+  body: B
+  sent: DraftAnchor
+}
+/** Khai ở `useMutation` chứ không ở `mutate()`: ô gửi bị tháo giữa chừng thì lời gọi lại vẫn chạy. */
+export interface SelectionWriteHandlers {
+  onSuccess: (saved: Selection, sent: DraftAnchor) => void
+  onError: (error: unknown) => void
+}
+
+export function usePutReviewSelection(sessionId: number, handlers?: SelectionWriteHandlers) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationKey: reviewWriteKey(sessionId),
-    mutationFn: ({ profileId, body }: { profileId: number; body: SelectionPutBody }) =>
+    mutationFn: ({ profileId, body }: SelectionWrite<SelectionPutBody>) =>
       putReviewSelection(sessionId, profileId, body),
     retry: false,
     gcTime: 0,
+    onSuccess: (saved, { sent }) => handlers?.onSuccess(saved, sent),
+    onError: (error) => handlers?.onError(error),
     onSettled: () => refreshAfterResultChange(queryClient, sessionId),
   })
 }
 
-export function useClearReviewSelection(sessionId: number) {
+export function useClearReviewSelection(sessionId: number, handlers?: SelectionWriteHandlers) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationKey: reviewWriteKey(sessionId),
-    mutationFn: ({ profileId, body }: { profileId: number; body: SelectionClearBody }) =>
+    mutationFn: ({ profileId, body }: SelectionWrite<SelectionClearBody>) =>
       clearReviewSelection(sessionId, profileId, body),
     retry: false,
     gcTime: 0,
+    onSuccess: (saved, { sent }) => handlers?.onSuccess(saved, sent),
+    onError: (error) => handlers?.onError(error),
     onSettled: () => refreshAfterResultChange(queryClient, sessionId),
   })
 }
 
-export function usePutReviewAdjustment(sessionId: number) {
+export function usePutReviewAdjustment(sessionId: number, handlers?: SelectionWriteHandlers) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationKey: reviewWriteKey(sessionId),
-    mutationFn: ({ profileId, body }: { profileId: number; body: AdjustmentPutBody }) =>
+    mutationFn: ({ profileId, body }: SelectionWrite<AdjustmentPutBody>) =>
       putReviewAdjustment(sessionId, profileId, body),
     retry: false,
     gcTime: 0,
+    onSuccess: (saved, { sent }) => handlers?.onSuccess(saved, sent),
+    onError: (error) => handlers?.onError(error),
     onSettled: () => refreshAfterResultChange(queryClient, sessionId),
   })
 }
 
-export function useClearReviewAdjustment(sessionId: number) {
+export function useClearReviewAdjustment(sessionId: number, handlers?: SelectionWriteHandlers) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationKey: reviewWriteKey(sessionId),
-    mutationFn: ({ profileId, body }: { profileId: number; body: AdjustmentClearBody }) =>
+    mutationFn: ({ profileId, body }: SelectionWrite<AdjustmentClearBody>) =>
       clearReviewAdjustment(sessionId, profileId, body),
     retry: false,
     gcTime: 0,
+    onSuccess: (saved, { sent }) => handlers?.onSuccess(saved, sent),
+    onError: (error) => handlers?.onError(error),
     onSettled: () => refreshAfterResultChange(queryClient, sessionId),
   })
 }

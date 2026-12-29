@@ -24,8 +24,14 @@ import {
   setPaperRow,
   type CapDraft,
 } from "@/lib/review-sessions/cap-draft"
-import { memberWriteErrorMessage } from "@/lib/review-sessions/member-messages"
-import { describeReviewSessionError } from "@/lib/review-sessions/messages"
+import {
+  RELOAD_BUTTON,
+  isStaleWrite,
+  memberWriteErrorMessage,
+  reloadState,
+  writeError,
+  type ReadState,
+} from "@/lib/review-sessions/member-messages"
 import {
   CAPS_ADD_LINE,
   CAPS_ADD_MAJOR,
@@ -63,11 +69,30 @@ interface Props {
   busy: boolean
   draft: CapDraft
   onDraftChange: Dispatch<SetStateAction<CapDraft | null>>
+  /** lượt đọc `caps` */
+  read: ReadState
+  onReload: () => void
 }
 
 /** Soạn số em. Không giữ bản sao nào của chữ đã gõ; mọi phép dựng dòng và thân gửi ở `cap-draft.ts`. */
-export function ReviewSessionCapsEditor({ sessionId, caps, busy, draft, onDraftChange }: Props) {
-  const put = usePutReviewCaps(sessionId)
+export function ReviewSessionCapsEditor({ sessionId, caps, busy, draft, onDraftChange, read, onReload }: Props) {
+  const change = (next: (d: CapDraft) => CapDraft) => onDraftChange((d) => (d === null ? d : next(d)))
+  const put = usePutReviewCaps(sessionId, {
+    onSuccess: () => {
+      onDraftChange(null)
+      toast.success(CAPS_SAVED)
+    },
+    onError: (e) => {
+      const failed = writeError(e)
+      if (failed.view.errorCode === "REVIEW_SESSION_NOT_DRAFT") {
+        onDraftChange(null)
+        toast.error(failed.view.message)
+        return
+      }
+      const stale = failed.view.errorCode === "REVIEW_SESSION_STALE"
+      change((d) => ({ ...d, writeError: failed, staleConflict: d.staleConflict || stale }))
+    },
+  })
   const canEdit = caps.available_actions.includes("edit_caps")
   // Vừa bị từ chối vì bản cũ ⇒ chỉ nút "đè lên" mới gửi số phiên bản mới.
   const version = draft.staleConflict ? caps.session_version : draft.baseVersion
@@ -80,28 +105,13 @@ export function ReviewSessionCapsEditor({ sessionId, caps, busy, draft, onDraftC
   const canSave = canEdit && !busy && !put.isPending && plan.valid
   const off = !canEdit || put.isPending
 
-  const change = (next: (d: CapDraft) => CapDraft) => onDraftChange((d) => (d === null ? d : next(d)))
-  const discard = () => {
-    put.reset()
-    onDraftChange(null)
-  }
+  const discard = () => onDraftChange(null)
   const save = () => {
     if (!canSave) return
-    put.mutate(plan.body, {
-      onSuccess: () => {
-        onDraftChange(null)
-        toast.success(CAPS_SAVED)
-      },
-      onError: (error) => {
-        const v = describeReviewSessionError(error, "write")
-        if (v.errorCode === "REVIEW_SESSION_STALE") change((d) => ({ ...d, staleConflict: true }))
-        if (v.errorCode === "REVIEW_SESSION_NOT_DRAFT") {
-          onDraftChange(null)
-          toast.error(v.message)
-        }
-      },
-    })
+    change((d) => ({ ...d, writeError: null }))
+    put.mutate(plan.body)
   }
+  const failed = draft.writeError
 
   return (
     <div className="space-y-4" data-testid="so-em-soan">
@@ -245,8 +255,14 @@ export function ReviewSessionCapsEditor({ sessionId, caps, busy, draft, onDraftC
         </div>
       ) : null}
 
-      {put.error ? (
-        <ReviewErrorAlert testId="so-em-loi" message={memberWriteErrorMessage(describeReviewSessionError(put.error, "write"))} />
+      {failed !== null ? (
+        <ReviewErrorAlert testId="so-em-loi" message={memberWriteErrorMessage(failed.view, reloadState(read, failed.at))}>
+          {isStaleWrite(failed.view) && reloadState(read, failed.at) === "failed" ? (
+            <Button type="button" variant="outline" size="sm" onClick={onReload} data-testid="so-em-loi-tai-lai">
+              {RELOAD_BUTTON}
+            </Button>
+          ) : null}
+        </ReviewErrorAlert>
       ) : null}
 
       {draft.staleConflict ? (
@@ -281,10 +297,7 @@ export function ReviewSessionCapsEditor({ sessionId, caps, busy, draft, onDraftC
             <Button
               variant="outline"
               disabled={busy || put.isPending}
-              onClick={() => {
-                put.reset()
-                onDraftChange(newCapDraft(caps.session_version))
-              }}
+              onClick={() => onDraftChange(newCapDraft(caps.session_version))}
               data-testid="so-em-dung-ban-moi"
             >
               {CAPS_USE_NEW}

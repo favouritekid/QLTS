@@ -8,6 +8,12 @@ import { correctRemovalMark, getReviewCaps, getReviewOutcome, putReviewCaps } fr
 import { FRESH_ONLY_QUERY_OPTIONS, refreshAfterReviewWrite, reviewSessionKeys, reviewWriteKey } from "@/lib/hooks/use-review-sessions"
 import type { CapsPutBody, RemovalMarkBody } from "@/lib/zod/review-outcome"
 
+/** Khai ở `useMutation` chứ không ở `mutate()`: ô gửi bị tháo giữa chừng thì lời gọi lại vẫn chạy. */
+export interface WriteHandlers {
+  onSuccess: () => void
+  onError: (error: unknown) => void
+}
+
 /** Chỉ lần xét theo danh sách; Ban thư ký và Admin. */
 export function useReviewOutcome(sessionId: number, enabled = true) {
   return useQuery({
@@ -28,25 +34,29 @@ export function useReviewCaps(sessionId: number, enabled = true) {
   })
 }
 
-export function usePutReviewCaps(sessionId: number) {
+export function usePutReviewCaps(sessionId: number, handlers?: WriteHandlers) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationKey: reviewWriteKey(sessionId),
     mutationFn: (body: CapsPutBody) => putReviewCaps(sessionId, body),
     retry: false,
     gcTime: 0,
+    onSuccess: () => handlers?.onSuccess(),
+    onError: (error) => handlers?.onError(error),
     onSettled: () => refreshAfterReviewWrite(queryClient, sessionId),
   })
 }
 
 /** `gcTime: 0` ⇒ lý do sửa dấu không nằm lại trong MutationCache. */
-export function useCorrectRemovalMark(sessionId: number) {
+export function useCorrectRemovalMark(sessionId: number, handlers?: WriteHandlers) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationKey: reviewWriteKey(sessionId),
     mutationFn: ({ memberId, body }: { memberId: number; body: RemovalMarkBody }) => correctRemovalMark(sessionId, memberId, body),
     retry: false,
     gcTime: 0,
+    onSuccess: () => handlers?.onSuccess(),
+    onError: (error) => handlers?.onError(error),
     onSettled: () => refreshAfterReviewWrite(queryClient, sessionId),
   })
 }

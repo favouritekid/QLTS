@@ -3,7 +3,7 @@
  * bước tiếp theo, băng `notice`, lý do không tải được: do MÁY CHỦ viết — tệp này không chép, không suy. Không `console.*`.
  */
 import { formatIsoDateVN } from "@/lib/document-review/cross-queue"
-import type { ReviewErrorView } from "./messages"
+import { describeReviewSessionError, type ReviewErrorView } from "./messages"
 import type { ReviewOldDecision, ReviewScopeKind } from "@/lib/zod/review-sessions"
 
 // ───────────────────────────── bốn câu cố định (hợp đồng §7; câu "Chốt …" theo bổ sung 3 §1) ─────────────────────────────
@@ -69,30 +69,74 @@ export const SEARCH_FROZEN =
 /** [ĐX] */
 export const EXPORT_IGNORES_SEARCH = "Tệp Excel không theo ô tìm, chỉ theo hai ô lọc “Kết quả” và “Ai xử lý”."
 
-/**
- * Câu lỗi của một thao tác ghi trên danh sách (M5, M6, M7): hai mã 409 "người khác vừa sửa" ⇒ câu riêng (màn đã tự tải bản mới, nên
- * không dùng câu "tải lại" của máy chủ); còn lại ⇒ câu chung của màn. [ĐX]
- */
-export const MEMBER_STALE = "Lần xét vừa được sửa ở nơi khác — đã tải bản mới, xem lại rồi bấm lần nữa."
+// ───────────────────────────── câu lỗi của lần ghi ─────────────────────────────
+/** Lỗi của một lần ghi, sống cùng bản soạn ở màn cha. `at`: lúc nhận lỗi — bản đọc xong trước lúc ấy chưa phải bản mới. */
+export interface WriteError {
+  view: ReviewErrorView
+  at: number
+}
+export function writeError(error: unknown): WriteError {
+  return { view: describeReviewSessionError(error, "write"), at: Date.now() }
+}
+
+/** Trạng thái lượt đọc mà màn đang hiện. */
+export interface ReadState {
+  isFetching: boolean
+  isError: boolean
+  dataUpdatedAt: number
+}
+export type ReloadState = "loading" | "loaded" | "failed"
+export function reloadState(read: ReadState, errorAt: number): ReloadState {
+  if (read.isFetching) return "loading"
+  if (read.isError) return "failed"
+  return read.dataUpdatedAt >= errorAt ? "loaded" : "failed"
+}
+
+/** Các mã 409 "vừa đổi ở nơi khác": nói điều đã xảy ra, rồi tình trạng bản mới. [ĐX] */
+export const SELECTION_CHANGED_FACT = "Lựa chọn của em này vừa được người khác đổi."
+export const SELECTION_STALE_FACT = "Em này vừa có kết quả kiểm mới."
+export const MEMBER_STALE_FACT = "Lần xét vừa được sửa ở nơi khác."
+export const OLD_DECISION_FACT = "Quyết định cũ vừa được sửa ở nơi khác."
+export const RELOAD_LOADING = "Đang tải bản mới…"
+export const RELOAD_FAILED = "Chưa tải được bản mới."
+export const RELOAD_BUTTON = "Tải lại"
+const CHOOSE_AGAIN = "Đã tải bản mới, xem lại rồi chọn lần nữa."
+const PRESS_AGAIN = "Đã tải bản mới, xem lại rồi bấm lần nữa."
+const SAVE_AGAIN = "Đã tải bản mới ở dòng “Hiện có”. Xem lại rồi bấm Lưu lần nữa nếu vẫn muốn đổi."
+
+export const SELECTION_CHANGED_RELOADED = `${SELECTION_CHANGED_FACT} ${CHOOSE_AGAIN}`
+export const SELECTION_STALE_RELOADED = `${SELECTION_STALE_FACT} ${CHOOSE_AGAIN}`
+export const MEMBER_STALE = `${MEMBER_STALE_FACT} ${PRESS_AGAIN}`
+export const OLD_DECISION_STALE = `${OLD_DECISION_FACT} ${SAVE_AGAIN}`
 export const PREVIEW_STALE = "Lần xét vừa được sửa ở nơi khác — bấm \"Xem trước\" lại rồi xác nhận."
-export const OLD_DECISION_STALE =
-  "Quyết định cũ vừa được sửa ở nơi khác — đã tải bản mới ở dòng “Hiện có”. Xem lại rồi bấm Lưu lần nữa nếu vẫn muốn đổi."
-export function memberWriteErrorMessage(error: ReviewErrorView): string {
-  if (error.errorCode === "REVIEW_SESSION_STALE") return MEMBER_STALE
-  if (error.errorCode === "REVIEW_OLD_DECISION_CHANGED") return OLD_DECISION_STALE
+
+const STALE_WRITE_CODES: readonly string[] = [
+  "SELECTION_CHANGED",
+  "SELECTION_STALE",
+  "REVIEW_SESSION_STALE",
+  "REVIEW_OLD_DECISION_CHANGED",
+]
+/** Lỗi do bản đang xem đã cũ ⇒ có chuyện tải bản mới để nói. */
+export function isStaleWrite(error: ReviewErrorView): boolean {
+  return error.errorCode !== undefined && STALE_WRITE_CODES.includes(error.errorCode)
+}
+
+function withReload(fact: string, state: ReloadState, loaded: string): string {
+  if (state === "loaded") return loaded
+  return `${fact} ${state === "loading" ? RELOAD_LOADING : RELOAD_FAILED}`
+}
+
+/** Câu lỗi của một thao tác ghi trên danh sách (M6, M7, số em, sửa dấu); mã khác giữ câu của máy chủ. */
+export function memberWriteErrorMessage(error: ReviewErrorView, state: ReloadState): string {
+  if (error.errorCode === "REVIEW_SESSION_STALE") return withReload(MEMBER_STALE_FACT, state, MEMBER_STALE)
+  if (error.errorCode === "REVIEW_OLD_DECISION_CHANGED") return withReload(OLD_DECISION_FACT, state, OLD_DECISION_STALE)
   return error.message
 }
 
-/**
- * Câu lỗi của một thao tác ghi về MỘT em (lựa chọn, bỏ lựa chọn, điều chỉnh). Hai mã 409 "vừa đổi" ⇒ câu riêng: khung đã tự tải bản mới,
- * nên không dùng câu "tải lại" của máy chủ. [ĐX]
- */
-export const SELECTION_CHANGED_RELOADED =
-  "Lựa chọn của em này vừa được người khác đổi — đã tải bản mới, xem lại rồi chọn lần nữa."
-export const SELECTION_STALE_RELOADED = "Em này vừa có kết quả kiểm mới — đã tải bản mới, xem lại rồi chọn lần nữa."
-export function decisionWriteErrorMessage(error: ReviewErrorView): string {
-  if (error.errorCode === "SELECTION_CHANGED") return SELECTION_CHANGED_RELOADED
-  if (error.errorCode === "SELECTION_STALE") return SELECTION_STALE_RELOADED
+/** Câu lỗi của một thao tác ghi về MỘT em (lựa chọn, bỏ lựa chọn, điều chỉnh). */
+export function decisionWriteErrorMessage(error: ReviewErrorView, state: ReloadState): string {
+  if (error.errorCode === "SELECTION_CHANGED") return withReload(SELECTION_CHANGED_FACT, state, SELECTION_CHANGED_RELOADED)
+  if (error.errorCode === "SELECTION_STALE") return withReload(SELECTION_STALE_FACT, state, SELECTION_STALE_RELOADED)
   return error.message
 }
 

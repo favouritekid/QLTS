@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { useReviewCaps } from "@/lib/hooks/use-review-outcome"
 import { newCapDraft, type CapDraft } from "@/lib/review-sessions/cap-draft"
+import { memberWriteErrorMessage, type ReadState } from "@/lib/review-sessions/member-messages"
 import { describeReviewSessionError } from "@/lib/review-sessions/messages"
 import {
   CAPS_DISCARD,
@@ -115,11 +116,20 @@ interface Props {
 export function ReviewSessionCapsSection(props: Props) {
   const { sessionId, busy, draft, onDraftChange, markDraft, onMarkDraftChange } = props
   const q = useReviewCaps(sessionId)
+  const read: ReadState = { isFetching: q.isFetching, isError: q.isError, dataUpdatedAt: q.dataUpdatedAt }
+  const reload = () => void q.refetch()
 
   if (q.isError) {
     return (
       <section className="space-y-2 rounded-md border p-4" data-testid="so-em">
         <ReviewErrorAlert testId="so-em-tai-loi" message={describeReviewSessionError(q.error, "read").message} />
+        {/* Thẻ tải lỗi thì ô soạn bị tháo, câu từ chối của lần ghi vẫn phải còn. */}
+        {draft?.writeError ? (
+          <ReviewErrorAlert testId="so-em-loi" message={memberWriteErrorMessage(draft.writeError.view, "failed")} />
+        ) : null}
+        {markDraft?.error ? (
+          <ReviewErrorAlert testId="dau-loi" message={memberWriteErrorMessage(markDraft.error.view, "failed")} />
+        ) : null}
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={() => void q.refetch()} disabled={q.isFetching} data-testid="so-em-tai-lai">
             <RefreshCw className="mr-1 h-4 w-4" />
@@ -172,6 +182,8 @@ export function ReviewSessionCapsSection(props: Props) {
             busy={busy || q.isFetching}
             draft={markDraft}
             onDraftChange={onMarkDraftChange}
+            read={read}
+            onReload={reload}
           />
         </>
       ) : (
@@ -181,6 +193,8 @@ export function ReviewSessionCapsSection(props: Props) {
           busy={busy || q.isFetching}
           draft={draft}
           onDraftChange={onDraftChange}
+          read={read}
+          onReload={reload}
         />
       )}
     </section>
