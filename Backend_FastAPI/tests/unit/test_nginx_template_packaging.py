@@ -6012,6 +6012,8 @@ cat "$MAY/moc"
     *) printf 000; exit 6 ;;
 esac
 trang="${!#}"; trang="${trang##*/}"
+# Dịch vụ ghi trong tệp ấy khởi động lại lúc đang tải trang cuối của phép đo trang web, sau khi đã được thấy là chạy liền đủ lâu.
+if [ "$trang" = login ] && [ -s "$MAY/da-do" ] && read -r s 2>/dev/null < "$GOC/hong/khoi-dong-lai-luc-do-trang"; then touch "$MAY/$s"; fi
 [ ! -e "$GOC/hong/dut-$trang" ] || { printf 200; exit 18; }
 grep -q '^running ' "$MAY/nginx" || { printf 000; exit 7; }
 if [ ! -e "$GOC/hong/502-$trang" ] && [ -e "$MAY/nginx-biet-dia-chi" ]; then printf 200; else printf 502; fi
@@ -6022,7 +6024,8 @@ if [ ! -e "$GOC/hong/502-$trang" ] && [ -e "$MAY/nginx-biet-dia-chi" ]; then pri
 D="compose -f docker-compose.yml --env-file .env.production --profile production"
 case "$*" in compose*) dung_cum ;; esac
 case "$*" in
-    "$D ps -q "*) case "$(cat "$MAY/$cuoi")" in "running "* | "restarting "*) echo "cid-$cuoi" ;; esac ;;
+    # Hỏi nhiều dịch vụ một lúc thì Compose không hứa trả theo đúng thứ tự đã hỏi.
+    "$D ps -q "*) for s in "${@:10}"; do ! grep -qE '^(running|restarting) ' "$MAY/$s" || echo "cid-$s"; done | tac ;;
     "$D ps -aq --status created "*)
         hong hoi-tao-do
         for s in "${@:12}"; do ! grep -qx "$s" "$MAY/do-dang" || echo "tam-$s"; done ;;
@@ -6060,11 +6063,23 @@ case "$*" in
         for c in "${@:4}"; do
             case "$c" in cid-*) cat "$MAY/${c#cid-}" ;; tam-*) echo "created sha256:moi-tao" ;; mot-lan) echo "$(cat "$MAY/$c") sha256:mot-lan" ;; *) echo "running sha256:khac" ;; esac
         done ;;
-    # Lúc khởi động là lúc tệp trạng thái của nó đổi lần cuối. `chet-lap-…`: hỏi lúc nào cũng vừa được dựng lên.
-    "inspect -f {{.State.Status}} {{.State.StartedAt}} cid-"*)
-        s="${cuoi#cid-}"; read -r tinh_trang _ < "$MAY/$s"
-        [ -e "$GOC/hong/chet-lap-$s" ] && luc=$(date +%s) || luc=$(stat -c %Y "$MAY/$s")
-        echo "$tinh_trang $(date -u -d "@$luc" +%Y-%m-%dT%H:%M:%S.%NZ)" ;;
+    # Lúc khởi động là lúc tệp trạng thái của nó đổi lần cuối; `may/da-do` ghi lần khởi động nào đã được hỏi tới, và hỏi lúc mấy giờ.
+    # `chet-lap-…`: hỏi lúc nào cũng vừa được dựng lên, mà Docker thì ngần ấy giây sau mới trả lời. `khoi-dong-lai-luc-doi` ghi hai dịch
+    # vụ: cái sau khởi động lại đúng lúc được hỏi tới lần đầu nên phải đợi nó, rồi trong lúc đợi tới lượt cái trước.
+    'inspect -f {{index .Config.Labels "com.docker.compose.service"}} {{.State.Status}} {{.State.StartedAt}} cid-'* \
+        | "inspect -f {{.State.Status}} {{.State.StartedAt}} cid-"*)
+        if read -r truoc sau lan 2>/dev/null < "$GOC/hong/khoi-dong-lai-luc-doi" && [[ " $* " == *" cid-$sau "* ]]; then
+            if [ -z "$lan" ]; then touch "$MAY/$sau"; echo "$truoc $sau 2" > "$GOC/hong/khoi-dong-lai-luc-doi"
+            else touch "$MAY/$truoc"; rm "$GOC/hong/khoi-dong-lai-luc-doi"; fi
+        fi
+        for c in "${@:4}"; do
+            s="${c#cid-}"; read -r tinh_trang _ < "$MAY/$s"; luc=$(stat -c %Y "$MAY/$s")
+            [ ! -e "$GOC/hong/chet-lap-$s" ] || luc=$(($(date +%s) - 1))
+            echo "$s $luc $(date +%s)" >> "$MAY/da-do"
+            [[ "$3" != *Labels* ]] || printf '%s ' "$s"
+            echo "$tinh_trang $(date -u -d "@$luc" +%Y-%m-%dT%H:%M:%S.%NZ)"
+        done
+        sleep "$(cat "$GOC"/hong/chet-lap-* 2>/dev/null || echo 0)" ;;
     "inspect -f {{.Image}} cid-"*) awk '{print $2}' "$MAY/${cuoi#cid-}" ;;
     "inspect -f {{range .Config.Env}}{{println .}}{{end}} cid-backend")
         printf 'PATH=/bin\nRUN_MIGRATIONS_ON_STARTUP=%s\nTZ=UTC\n' "$(cat "$MAY/co")" ;;
@@ -6155,6 +6170,7 @@ class _MayGia:
         for that, gia in _DUONG_MAY_CHU.items():
             assert that in script, f"script không còn nhắc {that} — phép đổi đường dẫn của ca này đã mù"
             script = script.replace(that, (self.goc / gia).as_posix())
+        self.steady = han.get("STEADY", 0)
         for ten, giay in {"STEADY": 0, **han}.items():
             script, so = re.subn(rf"(?m)^{ten}=\d+", f"{ten}={giay}", script)
             assert so == 1, f"script có {so} dòng đặt {ten}"
@@ -6236,6 +6252,7 @@ class _MayGia:
         kho nguyên như trước khi chạy, kể cả lượt đỏ hay bị giết giữa chừng."""
         nhat_ky, kho = self.goc / "lenh.log", self.kho()
         nhat_ky.write_text("", encoding="utf-8")
+        _ghi_tep(self.goc / "may" / "da-do", "")
         kq = subprocess.run(
             [_BASH, (self.goc / "chay.sh").as_posix(), *lenh], cwd=str(self.goc), capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=120, env={**os.environ, "QLTS_ROLLBACK_TAG": _TAG_LUI, **cua_so})
@@ -6274,6 +6291,12 @@ class _MayGia:
             "csdl": _doc(self.goc / "may" / "csdl").strip(),
         }
 
+    def chua_thay_chay_lien(self) -> list[str]:
+        """Dịch vụ ứng dụng mà lượt vừa chạy chưa hề thấy LẦN KHỞI ĐỘNG HIỆN TẠI của nó chạy liền đủ STEADY giây."""
+        da_do = [dong.split() for dong in _doc(self.goc / "may" / "da-do").splitlines()]
+        da_thay = {(s, int(luc_len)) for s, luc_len, luc_hoi in da_do if int(luc_hoi) - int(luc_len) >= self.steady}
+        return [s for s in _NAM_DICH_VU if s != "nginx" and (s, int((self.goc / "may" / s).stat().st_mtime)) not in da_thay]
+
     def tron_ban(self, ban: str) -> dict:
         """Trạng thái phải thấy khi máy ở TRỌN một bản. Backend bản mới mang cờ nào cũng được: lược đồ đã ở mốc của nó."""
         return {
@@ -6294,11 +6317,14 @@ def _ra(kq: subprocess.CompletedProcess) -> str:
 
 
 def _phai_dat(may: _MayGia, lenh: str, ban: str = "", **cua_so: str) -> subprocess.CompletedProcess:
-    """Chạy `to-old` / `to-new`: thoát 0, báo HOÀN TẤT, và máy ở TRỌN bản ấy. `ban`: bản phải tới khi dùng tag khác."""
+    """Chạy `to-old` / `to-new`: thoát 0, báo HOÀN TẤT, máy ở TRỌN bản ấy, và đã thấy cả bốn dịch vụ ứng dụng chạy liền đủ lâu.
+    `ban`: bản phải tới khi dùng tag khác."""
     ban = ban or _BAN_CUA_LENH[lenh]
     kq = may.chay(lenh, **cua_so)
     assert kq.returncode == 0 and kq.stdout.endswith(f"HOÀN TẤT: trang web đang chạy trọn bản {may.sha[ban]}\n"), _ra(kq)
     assert may.trang_thai() == may.tron_ban(ban), _ra(kq)
+    chua_thay = may.chua_thay_chay_lien()
+    assert not chua_thay, f"báo xong mà chưa thấy {chua_thay} chạy liền đủ {may.steady} giây từ lần khởi động lại gần nhất:\n{_ra(kq)}"
     return kq
 
 
@@ -7234,25 +7260,59 @@ def test_doi_ban_ten_noi_giu_ban_moi_khong_phai_la_tag_lui(tmp_path, lenh):
 
 
 # --- Bốn dịch vụ ứng dụng phải chạy liền được một lúc ---------------------------------------------------------------------------
+def _may_con_phai_doi_ban(goc: Path, lenh: str, **han: int) -> _MayGia:
+    """Máy mà `lenh` còn phải thay đủ năm container mới xong. Ca nào đặt STEADY khác 0 cũng phải chạy cho cả hai lệnh."""
+    may = _MayGia(goc)
+    if lenh == "to-new":
+        _phai_dat(may, "to-old")
+    may.dat_script(**han)
+    return may
+
+
 @_can_bash_va_git
+@pytest.mark.parametrize("lenh", ["to-old", "to-new"])
 @pytest.mark.parametrize("dich_vu", ["celery-worker", "celery-beat"])
-def test_doi_ban_dich_vu_chet_lap_thi_khong_bao_xong(tmp_path, dich_vu):
-    """Không có healthcheck thì `up --wait` trả về ngay khi container vừa chạy, và hỏi lúc nào cũng thấy nó đang chạy."""
-    may = _MayGia(tmp_path, STEADY=2)
-    may.hong(f"chet-lap-{dich_vu}")
-    kq = may.chay("to-old")
+def test_doi_ban_dich_vu_chet_lap_thi_khong_bao_xong(tmp_path, dich_vu, lenh):
+    """Không có healthcheck thì `up --wait` trả về ngay khi container vừa chạy, và hỏi lúc nào cũng thấy nó đang chạy. Docker đợi 2 giây
+    mới trả lời: 2 giây ấy không phải là thời gian dịch vụ đã chạy."""
+    may = _may_con_phai_doi_ban(tmp_path, lenh, STEADY=2)
+    may.hong(f"chet-lap-{dich_vu}", "2")
+    kq = may.chay(lenh)
     assert kq.returncode != 0 and "HOÀN TẤT" not in kq.stdout and f"{dich_vu} không chạy liền được 2 giây" in kq.stderr, _ra(kq)
     may.het_hong()
-    _phai_dat(may, "to-old")
+    _phai_dat(may, lenh)
     assert may.goi == [], "hết chết lặp thì không còn gì phải đổi"
 
 
 @_can_bash_va_git
-def test_doi_ban_dich_vu_vua_len_thi_doi_no_chay_lien_du_lau_moi_bao_xong(tmp_path):
-    may = _MayGia(tmp_path, STEADY=5)
-    _phai_dat(may, "to-old")
+@pytest.mark.parametrize("lenh", ["to-old", "to-new"])
+def test_doi_ban_dich_vu_vua_len_thi_doi_no_chay_lien_du_lau_moi_bao_xong(tmp_path, lenh):
+    may = _may_con_phai_doi_ban(tmp_path, lenh, STEADY=5)
+    _phai_dat(may, lenh)
     vua_len = max((tmp_path / "may" / s).stat().st_mtime for s in _NAM_DICH_VU if s != "nginx")
     assert time.time() - vua_len > 4, "script đếm theo giây nguyên, nên liền 5 giây là trên 4 giây thật"
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("lenh", ["to-old", "to-new"])
+def test_doi_ban_dich_vu_da_dat_khoi_dong_lai_trong_luc_doi_dich_vu_khac_thi_doi_lai_no(tmp_path, lenh):
+    """celery-worker chạy liền đủ lâu rồi, script còn đợi frontend thì nó khởi động lại: phải thấy nó chạy liền đủ lâu thêm lần nữa."""
+    may = _may_con_phai_doi_ban(tmp_path, lenh, STEADY=6)
+    may.hong("khoi-dong-lai-luc-doi", "celery-worker frontend\n")
+    _phai_dat(may, lenh)
+    assert not (tmp_path / "hong" / "khoi-dong-lai-luc-doi").exists(), "tiền đề sai: chưa dịch vụ nào khởi động lại"
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("lenh", ["to-old", "to-new"])
+def test_doi_ban_dich_vu_khoi_dong_lai_trong_luc_do_trang_web_thi_chua_bao_xong(tmp_path, lenh):
+    may = _may_con_phai_doi_ban(tmp_path, lenh, STEADY=5)
+    may.hong("khoi-dong-lai-luc-do-trang", "celery-worker\n")
+    kq = may.chay(lenh)
+    assert kq.returncode != 0 and "HOÀN TẤT" not in kq.stdout and "celery-worker không chạy liền được 5 giây" in kq.stderr, _ra(kq)
+    may.het_hong()
+    _phai_dat(may, lenh)
+    assert may.goi == [], "không còn gì phải đổi, chỉ còn phải đo lại"
 
 
 # Hỏi CSDL không được mà nói tới khôi phục thì phải nói rõ ai mới được khôi phục: làm theo khi nó đang lành là mất dữ liệu.

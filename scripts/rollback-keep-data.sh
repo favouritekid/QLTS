@@ -269,17 +269,31 @@ at_target() {
     pages_ok
 }
 
-# Bốn dịch vụ ứng dụng đều chạy liền được STEADY giây chưa, chưa đủ thì đợi. Hai dịch vụ celery không có healthcheck: cứ vài giây
-# lại chết rồi được dựng lên thì hỏi lúc nào Docker cũng nói là đang chạy.
-settled() {
-    local service cid state since deadline=$((SECONDS + 3 * STEADY))
+# Ngay lúc này cả bốn dịch vụ ứng dụng đều đang chạy, và đã chạy liền từ STEADY giây trở lên. Chưa thì WHY nói dịch vụ đầu tiên chưa
+# đạt. Hai dịch vụ celery không có healthcheck: cứ vài giây lại chết rồi được dựng lên thì hỏi lúc nào Docker cũng nói là đang chạy. Hỏi
+# cả bốn trong một lệnh, vì hỏi lần lượt thì cái đã đạt khởi động lại trong lúc đợi cái sau mà không ai thấy. Dịch vụ chết lặp với
+# chu kỳ dài hơn STEADY thì phép đo này cũng không thấy.
+steady_now() {
+    local service cids now since states=""
+    # shellcheck disable=SC2086
+    cids=$("${COMPOSE[@]}" ps -q $APP_SERVICES) || cids=""
+    now=$(date +%s) # lấy trước khi hỏi: Docker trả lời chậm thì phần chờ ấy không phải là thời gian chạy
+    # shellcheck disable=SC2086
+    [ -z "$cids" ] || states=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}} {{.State.Status}} {{.State.StartedAt}}' $cids) \
+        || states=""
     for service in $APP_SERVICES; do
         WHY="$service không chạy liền được $STEADY giây, xem \`docker logs\` của nó"
-        until cid=$("${COMPOSE[@]}" ps -q "$service") && [ -n "$cid" ] && state=$(docker inspect -f '{{.State.Status}} {{.State.StartedAt}}' "$cid") \
-            && [ "${state% *}" = running ] && since=$(date -d "${state#* }" +%s) && [ $(($(date +%s) - since)) -ge "$STEADY" ]; do
-            [ "$SECONDS" -lt "$deadline" ] || return 1
-            sleep 2
-        done
+        since=$(sed -n "s/^$service running //p" <<< "$states") && [ -n "$since" ] && since=$(date -d "$since" +%s) \
+            && [ $((now - since)) -ge "$STEADY" ] || return 1
+    done
+}
+
+# Đợi tới lúc `steady_now` đạt, có hạn.
+settled() {
+    local deadline=$((SECONDS + 3 * STEADY))
+    until steady_now; do
+        [ "$SECONDS" -lt "$deadline" ] || return 1
+        sleep 2
     done
 }
 
@@ -441,5 +455,6 @@ else
         switch_to "$NEW_TAG" "$NEW_MANIFEST"
     fi
 fi
-settled && at_target || stop "$WHY"
+# Đo lại lần cuối: đo trang web mất một lúc, một dịch vụ khởi động lại đúng lúc ấy thì chưa phải là xong.
+settled && at_target && steady_now || stop "$WHY"
 echo "HOÀN TẤT: trang web đang chạy trọn bản $TARGET"
