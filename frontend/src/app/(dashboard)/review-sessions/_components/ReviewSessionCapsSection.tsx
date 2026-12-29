@@ -84,18 +84,18 @@ function CapsView({ caps }: { caps: ReviewCaps }) {
             ))}
           </ul>
           {other !== null ? (
-            <p data-testid="so-em-cong-nganh-khac">
+            <div data-testid="so-em-cong-nganh-khac">
               Cộng nhóm này: {other.paper_total}, {inListText(other.in_list, other.removed_counted)}
               {other.differs ? <Differs testId="so-em-lech-nganh-khac" /> : null}
-            </p>
+            </div>
           ) : null}
         </div>
       ) : null}
 
-      <p className="text-sm font-medium" data-testid="so-em-tong">
+      <div className="text-sm font-medium" data-testid="so-em-tong">
         {totalsText(caps.totals)}
         {caps.totals.matches === false ? <Differs testId="so-em-lech-tong" /> : null}
-      </p>
+      </div>
     </>
   )
 }
