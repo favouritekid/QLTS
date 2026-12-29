@@ -760,6 +760,14 @@ WITHDRAWAL_LINK_STATUSES = (
     "resubmitted", "revision_requested", "waitlisted",
 )
 
+#: Nút tắt THÊM khi hồ sơ đang giữ chỗ ở một lần xét đã khoá: đổi trạng thái (trừ rút) và đổi dữ kiện tính điểm. Duyệt, từ chối đã tắt ở
+#: ``_list_action_flags``, công bố đã tắt theo ``blocks_new_admission``. Cờ chỉ để không bày nút bấm vào là lỗi; tầng chặn là
+#: ``council_decision_status_service``.
+HELD_SEAT_DISABLED_ACTIONS = (
+    "request_revision", "cancel_withdrawal", "admin_rollback",
+    "override_priority_kv", "change_applicable_circular", "verify_priority_object",
+)
+
 
 def _read_decision_state(profile):
     from .council_decision_status_service import read_decision_state
@@ -2162,10 +2170,11 @@ def _list_action_flags(
     """
     status = profile.status
     can_review = status in ("submitted", "resubmitted") and (is_manager or is_admin)
+    decision_state = _read_decision_state(profile)
     return {
-        "approve": can_review and not outstanding_debt_codes,
-        # Lượt I (F230, J1 dòng 12 + E1): không Từ chối em có Quyết định đã ký / dấu AppSheet.
-        "reject": can_review and not _read_decision_state(profile).locks_status,
+        "approve": can_review and not outstanding_debt_codes and not decision_state.holds_seat,
+        # Lượt I (F230, J1 dòng 12 + E1): không Từ chối em có Quyết định đã ký / dấu AppSheet; em đang giữ chỗ cũng không.
+        "reject": can_review and not decision_state.locks_status and not decision_state.holds_seat,
         "claim": can_review and not profile.assigned_reviewer_id,
         "unclaim": bool(profile.assigned_reviewer_id)
         and (profile.assigned_reviewer_id == current_user.id or is_admin),
@@ -3002,6 +3011,8 @@ def _compute_frontend_fields(
     # `has_decision` below so that aggregate flag also collapses to False.
     if _is_dropped:
         permissions = {key: (key == "view") for key in permissions}
+    if decision_state.holds_seat:
+        permissions.update(dict.fromkeys(HELD_SEAT_DISABLED_ACTIONS, False))
     # Code review 2026-05-22 — aggregate `has_decision` flag để FE
     # PipelineSidebar (Step 8 unlock gate) + AdmissionActions (sticky Next
     # gate 7→8) check 1 flag thay vì OR 7 permission flags rời rạc. Nếu
@@ -4100,6 +4111,7 @@ async def _populate_priority_evidence_projections(
                         flags = _priority_evidence_item_flags(
                             doc, policy=viewer_policy, actor_id=current_user.id, in_open_catalog=code in catalog_by_code
                         )
+                        flags["can_mark_paper_submitted"] &= not _read_decision_state(profile).holds_seat
                     except Exception as exc:  # noqa: BLE001 — cờ hỏng ⇒ không nút nào (fail-closed), giữ dòng
                         log.warning(
                             "priority_evidence_item_flags compute failed",

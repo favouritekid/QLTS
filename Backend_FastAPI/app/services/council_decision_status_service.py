@@ -87,6 +87,11 @@ class DecisionState:
         dựng bộ (:func:`decision_state_block_reason`, một nguồn — CLAUDE.md §7), không nới chuỗi nào."""
         return bool(decision_state_block_reason(self))
 
+    @property
+    def holds_seat(self) -> bool:
+        """Đang giữ chỗ ở một lần xét đã khoá: chỉ còn rút được, dữ kiện tính điểm không đổi được."""
+        return self.held_session_id is not None
+
     def payload(self) -> Dict[str, Any]:
         """Phần đi ra client — mã + id văn bản / mục chờ (không dữ liệu cá nhân)."""
         return {
@@ -261,12 +266,15 @@ async def check_profile_not_held(db: AsyncSession, profile_id: int, operation: s
 
 async def attach_decision_state(db: AsyncSession, profiles: Sequence[Any]) -> None:
     """Gán thuộc tính TẠM ``_decision_state`` cho các hồ sơ (một lần đọc gộp) — để hàm tính cờ giao
-    diện (đồng bộ) đọc. Cờ là lớp phụ; tầng chủ sở hữu là service."""
+    diện (đồng bộ) đọc. Cờ là lớp phụ; tầng chủ sở hữu là service. Kèm ``held_by_review_session``: lần xét đang giữ
+    chỗ cho em, ``None`` nếu không giữ; chỉ tốn thêm một câu đọc khi có em giữ chỗ."""
     ids = [getattr(p, "id", None) for p in profiles]
     states = await decision_state(db, [i for i in ids if isinstance(i, int)])
+    seats = await sessions_holding(db, [pid for pid, state in states.items() if state.holds_seat])
     for p in profiles:
         try:
             p._decision_state = states.get(getattr(p, "id", None), NOT_SET)
+            p.held_by_review_session = next(iter(seats.get(getattr(p, "id", None), ())), None)
         except AttributeError:  # đối tượng không gán được thuộc tính (không xảy ra với ORM)
             pass
 
