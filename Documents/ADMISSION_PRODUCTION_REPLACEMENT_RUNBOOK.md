@@ -383,14 +383,19 @@ Nếu restore fail bất kỳ step → **KHÔNG cutover**. Investigate root caus
 #   ADMISSION_FROZEN=true
 # Đổi ENV, KHÔNG đổi ẢNH: `--no-build` + so TAG Compose với ảnh backend ĐANG chạy TRƯỚC `up`
 # (owner Q2, 07-12 — lý do ở §6.1b "Vì sao `--no-build` + so TAG"). Lệch ⇒ DỪNG, không dựng lại.
+# Chép NGUYÊN khối, từ `(` tới `)`: nó giữ khoá deploy, để không lượt deploy nào chen vào giữa phép so TAG và lệnh `up`.
+(
+{ [ /proc/self/fd/9 -ef /run/lock/qlts-deploy.lock ] || exec 9>>/run/lock/qlts-deploy.lock; } && flock -n 9 || { echo "Khoá deploy đang bận: có lượt deploy hoặc đổi bản khác đang chạy. Chờ nó xong — DỪNG"; exit 1; }
 TRUOC_BE=$(docker inspect -f '{{.Image}}' qlts-backend-1) \
     || { echo "DUNG LAI: không đọc được ảnh của backend đang chạy."; exit 1; }
 TAG_BE=$(docker image inspect -f '{{.Id}}' qlts-backend:latest) \
     || { echo "DUNG LAI: không đọc được tag qlts-backend:latest."; exit 1; }
 [ -n "$TRUOC_BE" ] && [ "$TAG_BE" = "$TRUOC_BE" ] \
     || { echo "DUNG LAI: tag qlts-backend:latest LỆCH ảnh backend đang chạy (ảnh ứng viên của một lượt deploy dở?) — dựng lại sẽ ĐỔI ẢNH. KHÔNG dựng lại; báo owner."; exit 1; }
-docker compose -f docker-compose.yml --env-file .env.production --profile production up -d --no-deps --no-build --wait backend
+docker compose -f docker-compose.yml --env-file .env.production --profile production up -d --no-deps --no-build --wait backend \
+    || { echo "DUNG LAI: dựng lại backend ĐỎ, tầng chặn trong backend có thể CHƯA đóng."; exit 1; }
 docker compose -f docker-compose.yml --env-file .env.production --profile production ps backend
+)
 
 # Verify middleware active — PHẢI đủ bốn loại; v1 KHÔNG đại diện cho v2:
 #   cần gạt từng hở đúng ở v2 trong khi v1 vẫn chặn đúng, nên một cặp v1 xanh

@@ -5880,6 +5880,19 @@ def test_hai_khoi_can_gat_giong_nhau_tung_lenh():
     assert len(hai) > 30, "bộ đọc lệnh đã mù"
 
 
+def test_khoi_dung_lai_backend_cua_6_1_cung_giu_khoa_va_dung_khi_up_do():
+    """Khối ấy so TAG rồi mới `up`: một lượt deploy xong đúng giữa hai lệnh là đưa lên ảnh chưa ai so. `up` đỏ mà đi tiếp thì người trực tưởng cần
+    gạt đã đóng."""
+    doan = _doc(_RUNBOOK).split("\n### 6.1. ", 1)[1].split("\n### 6.1b. ", 1)[0]
+    khoi = re.findall(r"^\(\n.*?^\)\n", doan, re.M | re.S)
+    assert len(khoi) == 1, f"§6.1 phải có đúng một khối nằm trọn trong một shell con, thấy {len(khoi)}"
+    lenh, mau = ([d for _, _, d in _lenh_trong_khoi(f"```\n{k}```\n")] for k in (khoi[0], _van_ban_khoi_can_gat(*_MUC_CAN_GAT[0])))
+    assert lenh[1] == mau[1] and "flock -n 9" in lenh[1], "lệnh đầu tiên phải lấy khoá deploy, đúng dòng của §6.1b"
+    up = [i for i, d in enumerate(lenh) if _co_lenh_compose(d) and " up " in d]
+    assert len(up) == 1 and _la_lenh_chan(lenh[up[0]]) and any('[ "$TAG_BE" = "$TRUOC_BE" ]' in d for d in lenh[1 : up[0]]), lenh
+    assert " up " not in doan.replace(khoi[0], "").split("```bash", 1)[1], "còn lệnh `up` nằm ngoài khối giữ khoá"
+
+
 # `docker`, `curl`, `git`, `flock` và `nginx-apply.sh` giả là cùng một tệp này. Hai tệp `backend` và `nginx` giữ giá trị cần gạt mà container
 # đang mang; `chet` là container đã chết. Từ ngoài thì hỏi nginx trước, nginx không chặn mới tới backend, như trên máy chủ.
 _MAY_GIA_CAN_GAT = r"""#!/usr/bin/env bash
