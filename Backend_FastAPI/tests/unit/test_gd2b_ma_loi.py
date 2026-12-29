@@ -42,7 +42,7 @@ HOP_DONG_5 = [
      {"reason_code": "fee_gate_mode_invalid"}),
     ("thieu_loai_giay_cu_tru", e.residence_proof_doc_type_missing, 503, "REVIEW_CONFIG_UNAVAILABLE",
      {"reason_code": "residence_proof_doc_type_missing"}),
-    ("hoc_vu_dang_co_san", lambda: e.AcademicInfoInReviewFloor(3, 2026), 409, "ACADEMIC_INFO_IN_REVIEW_FLOOR", {}),
+    ("hoc_vu_dang_co_san", lambda: e.AcademicInfoInReviewFloor(3, 2026, "draft"), 409, "ACADEMIC_INFO_IN_REVIEW_FLOOR", {}),
     ("thieu_muc_uu_tien", lambda: e.PriorityRateNotConfigured(
         table="priority_object_config", academic_year=2026, missing_codes=["01"]), 503, "PRIORITY_RATE_NOT_CONFIGURED",
      {"table": "priority_object_config", "academic_year": 2026, "missing_codes": ["01"]}),
@@ -62,13 +62,21 @@ HOP_DONG_5 = [
     ("s1_qua_tran", lambda: e.review_member_limit(1000, 998), 409, "REVIEW_MEMBER_LIMIT",
      {"reason_code": "review_member_limit", "limit": 1000, "member_count": 998}),
     ("s1_danh_sach_rong", e.review_list_empty, 409, "REVIEW_LIST_EMPTY", {"reason_code": "review_list_empty"}),
-    ("s1_em_doi_nam", lambda: e.review_member_year_changed(3), 409, "REVIEW_MEMBER_YEAR_CHANGED",
-     {"reason_code": "review_member_year_changed", "count": 3}),
+    ("s1_em_doi_nam", lambda: e.review_member_year_changed(["HS-2026-00007"]), 409, "REVIEW_MEMBER_YEAR_CHANGED",
+     {"reason_code": "review_member_year_changed", "count": 1, "profile_codes": ["HS-2026-00007"]}),
     ("s1_quyet_dinh_cu_da_doi", e.review_old_decision_changed, 409, "REVIEW_OLD_DECISION_CHANGED",
      {"reason_code": "review_old_decision_changed"}),
     ("s1_chua_tai_duoc", lambda: e.review_export_not_ready("Câu giả"), 409, "REVIEW_EXPORT_NOT_READY",
      {"reason_code": "review_export_not_ready"}),
     ("s1_dau_vao_da_doi", e.run_input_outdated, 409, "RUN_INPUT_OUTDATED", {"reason_code": "run_input_outdated"}),
+    # ── S2: số em trên Quyết định cũ, dấu "đưa nhầm" ──
+    ("s2_so_tren_giay_trung_nganh", lambda: e.review_cap_duplicate([7, 5, 7], ["Đông y"]), 400, "VALIDATION_ERROR",
+     {"reason_code": "review_cap_duplicate", "offering_academic_info_ids": [5, 7], "major_labels": ["Đông y"]}),
+    ("s2_so_tren_giay_sai_nganh", lambda: e.review_cap_bad_member([9, 4], 2026), 400, "VALIDATION_ERROR",
+     {"reason_code": "review_cap_bad_member", "offering_academic_info_ids": [4, 9]}),
+    ("s2_dau_khong_phai_lan_bo_gan_nhat", e.member_mark_not_latest, 409, "MEMBER_MARK_NOT_LATEST",
+     {"reason_code": "member_mark_not_latest"}),
+    ("s2_dau_dang_dung_nhu_the", e.member_mark_unchanged, 400, "VALIDATION_ERROR", {"reason_code": "member_mark_unchanged"}),
 ]
 
 
@@ -109,13 +117,25 @@ def test_409_lan_xet_vua_sua_cau_owner_q4_qua_handler(may):
 
 def test_409_hoc_vu_dang_co_san_chi_toi_hai_thao_tac_lam_duoc():
     """Đặc tả §4.3: câu báo nêu lần xét nháp số N năm Y và HAI thao tác làm được (bỏ khỏi danh sách sàn / huỷ lần xét nháp)."""
-    d = e.AcademicInfoInReviewFloor(3, 2026).detail
+    d = e.AcademicInfoInReviewFloor(3, 2026, "draft").detail
     assert "lần xét nháp số 3 năm 2026" in d
     assert "bỏ học vụ này khỏi danh sách sàn" in d and "huỷ lần xét nháp" in d
 
 
+def test_409_hoc_vu_dang_co_san_o_lan_da_khoa_noi_mo_khoa_truoc():
+    """Lần xét đã khoá không sửa được sàn, cũng không huỷ được ⇒ câu cũ sẽ chỉ người bấm tới hai việc không làm được."""
+    d = e.AcademicInfoInReviewFloor(3, 2026, "locked").detail
+    assert "lần xét số 3 năm 2026" in d and "mở khoá lần xét trước" in d
+    assert "nháp" not in d and "huỷ" not in d
+
+
 def test_san_sai_hoc_vu_cau_bao_neu_nam():
     assert "năm 2026" in e.review_floor_bad_member([1], 2026).detail
+
+
+def test_so_tren_giay_sai_hoc_vu_cau_bao_neu_nam_va_chi_cach_nhap_theo_ten():
+    d = e.review_cap_bad_member([1], 2026).detail
+    assert "năm 2026" in d and "theo tên" in d
 
 
 def test_moi_ma_ly_do_co_cau_bao():
@@ -129,6 +149,8 @@ def test_moi_ma_ly_do_co_cau_bao():
         "old_decision_incomplete", "old_decision_scope_invalid", "review_members_invalid", "based_on_run_id_required",
         "review_member_not_found", "review_scope_not_list", "review_member_limit", "review_list_empty",
         "review_member_year_changed", "review_old_decision_changed", "review_export_not_ready", "run_input_outdated",
+        # S2
+        "review_cap_duplicate", "review_cap_bad_member", "member_mark_not_latest", "member_mark_unchanged",
     }
     assert set(e.MESSAGES) == ma
     assert all(e.MESSAGES[k] and e.MESSAGES[k] != k for k in ma)

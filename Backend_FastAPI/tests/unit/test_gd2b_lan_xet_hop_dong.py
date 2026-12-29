@@ -47,12 +47,15 @@ ROUTE_HOP_DONG = {**CHIN_ROUTE, **E10_ROUTE}
 #: GĐ2-C C2 (gộp 23-11): 3 route lựa chọn của Ban thư ký nằm DƯỚI cùng tiền tố nhưng thuộc module RIÊNG
 #: ``app.routers.admission_review_selection`` và đi qua cổng Thư ký (``deps.require_review_secretary``), KHÔNG qua lớp phụ chỉ-Admin
 #: của 9 route — hợp đồng + cổng của chúng khoá ở ``tests/unit/test_gd2c_c2_ddl_lockin.py``. Gõ TAY: route mới dưới tiền tố mà không
-#: thuộc sổ nào trong hai sổ ⇒ HĐ1 đỏ.
+#: thuộc sổ nào trong các sổ ở đây ⇒ HĐ1 đỏ. S2 thêm ba route: bỏ một câu trả lời, và hai route điều chỉnh của Admin.
 ROUTE_LUA_CHON_C2 = frozenset(
     {
         ("GET", P + "/{session_id}/selections"),
         ("GET", P + "/{session_id}/selections/{profile_id}"),
         ("PUT", P + "/{session_id}/selections/{profile_id}"),
+        ("POST", P + "/{session_id}/selections/{profile_id}/clear"),
+        ("PUT", P + "/{session_id}/adjustments/{profile_id}"),
+        ("POST", P + "/{session_id}/adjustments/{profile_id}/clear"),
     }
 )
 
@@ -68,9 +71,20 @@ ROUTE_THANH_VIEN_S1 = frozenset(
         ("POST", P + "/{session_id}/members/preview"),
         ("POST", P + "/{session_id}/members"),
         ("POST", P + "/{session_id}/members/{member_id}/remove"),
+        ("POST", P + "/{session_id}/members/{member_id}/removal-mark"),
         ("PUT", P + "/{session_id}/old-decision"),
     }
 )
+#: S2: bảng tổng của lần xét và số em trên Quyết định cũ ở module RIÊNG ``app.routers.admission_review_outcome`` — hợp đồng + cổng khoá ở
+#: ``tests/unit/test_s2_hop_dong_api.py``. Gõ TAY.
+ROUTE_S2 = frozenset(
+    {
+        ("GET", P + "/{session_id}/outcome"),
+        ("GET", P + "/{session_id}/caps"),
+        ("PUT", P + "/{session_id}/caps"),
+    }
+)
+ROUTE_MODULE_KHAC = ROUTE_LUA_CHON_C2 | ROUTE_THANH_VIEN_S1 | ROUTE_S2
 #: S1 — hai route đọc mở cho Ban thư ký (chỉ thấy lần xét theo danh sách). Gõ TAY.
 ROUTE_NOI_BAN_THU_KY = frozenset({("GET", P), ("GET", P + "/{session_id}")})
 
@@ -88,12 +102,12 @@ def _route_duoi_tien_to():
 
 
 def _route_lan_xet():
-    """9 route lần xét của GĐ2-B + E10 — bỏ 3 route lựa chọn của C2 và các route S1 (``ROUTE_THANH_VIEN_S1``)."""
-    return {k: r for k, r in _route_duoi_tien_to().items() if k not in ROUTE_LUA_CHON_C2 | ROUTE_THANH_VIEN_S1}
+    """9 route lần xét của GĐ2-B + E10 — bỏ các route thuộc module khác (``ROUTE_MODULE_KHAC``)."""
+    return {k: r for k, r in _route_duoi_tien_to().items() if k not in ROUTE_MODULE_KHAC}
 
 
 def test_hd1_dung_9_route_cong_e10_dung_ma_thanh_cong():
-    assert set(_route_duoi_tien_to()) == set(ROUTE_HOP_DONG) | ROUTE_LUA_CHON_C2 | ROUTE_THANH_VIEN_S1
+    assert set(_route_duoi_tien_to()) == set(ROUTE_HOP_DONG) | ROUTE_MODULE_KHAC
     routes = _route_lan_xet()
     assert set(routes) == set(ROUTE_HOP_DONG)
     for k, ma in ROUTE_HOP_DONG.items():
@@ -152,6 +166,8 @@ def test_hd1_ghim_ten_truong_phan_hoi():
             "created_by_full_name", "created_at", "updated_at", "cancelled_by_user_id", "cancelled_by_full_name",
             "cancelled_at", "cancel_reason", "quota_table", "floors", "latest_run", "latest_done_run_id", "available_actions",
             "scope_kind", "old_decision", "member_count", "can_view_runs",  # S1
+            "locked_by_user_id", "locked_by_full_name", "locked_at",  # S2
+            "unlocked_by_user_id", "unlocked_by_full_name", "unlocked_at", "unlock_reason",  # S2
         },
         s.OldDecisionOut: {"number", "signed_on"},  # S1
         s.AdmissionRoundRefOut: {"id", "round_code", "round_name"},
@@ -196,14 +212,17 @@ def test_hd1_ghim_ten_truong_phan_hoi():
             "profile_id", "full_name", "unit_id", "unit_name", "profile_status", "tab", "reason_codes", "flags", "decision_hints",
             "document_gaps", "considered_choice", "review_total", "score_parts", "floor_score", "rank_in_major", "within_seats",
             "ethnic_priority_state", "per_choice", "prior_year_findings", "row_hash",
+            "seat_ties",  # S2
         },
+        s.SeatTieOut: {"limit", "seats", "tied"},  # S2
         s.ConsideredChoiceOut: {
             "choice_id", "display_order", "offering_academic_info_id", "offering_id", "admission_path_id", "major_code",
             "major_name", "offering_type",
         },
         s.ScorePartsOut: {"subject_total", "area", "object", "priority_total"},
         s.PerChoiceOut: {"choice_id", "display_order", "offering_academic_info_id", "status", "reason_codes", "review_total",
-                         "floor_score"},
+                         "floor_score",
+                         "offering_id", "admission_path_id", "tuition_major_matches", "offering_inactive", "major_inactive"},  # S2
         s.DocumentGapsOut: {"missing", "not_verified"},
         s.PriorYearFindingOut: {"year", "basis", "status"},
         s.SessionPageOut: {"items", "total", "page", "page_size", "total_pages", "can_create", "supports_list_scope"},  # S1
@@ -270,14 +289,15 @@ def test_diem_san_sai(vao):
 def test_thao_tac_theo_trang_thai():
     from app.services.admission_review_service import session_actions
 
-    nam = {"scope_kind": "year", "can_manage": True}  # S1: hai tham số bắt buộc; ca theo danh sách ở ``test_s1_luat_thuan.py``
-    assert session_actions("draft", **nam) == ["edit_floors", "run_evaluate", "cancel"]
+    # Ba tham số bắt buộc (phạm vi, Admin, Ban thư ký); ca theo danh sách ở ``test_s1_luat_thuan.py``.
+    nam = {"scope_kind": "year", "can_manage": True, "is_secretary": True}
+    assert session_actions("draft", **nam) == ["edit_floors", "run_evaluate", "cancel", "select"]
     assert session_actions("cancelled", **nam) == []
     assert session_actions("locked", **nam) == [] and session_actions("", **nam) == []  # trạng thái lạ ⇒ rỗng (fail-closed)
 
 
 @pytest.mark.parametrize("trang_thai", ["cancelled", "locked", "signed", ""])
-@pytest.mark.parametrize("thao_tac", ["edit_floors", "run_evaluate", "cancel"])
+@pytest.mark.parametrize("thao_tac", ["edit_floors", "run_evaluate", "cancel", "select"])
 def test_cong_ghi_tu_choi_khi_khong_con_thao_tac(trang_thai, thao_tac):
     from app.services import admission_review_errors as e
     from app.services.admission_review_service import require_session_action
@@ -291,7 +311,7 @@ def test_cong_ghi_tu_choi_khi_khong_con_thao_tac(trang_thai, thao_tac):
 def test_cong_ghi_cho_qua_khi_nhap():
     from app.services.admission_review_service import require_session_action
 
-    for thao_tac in ("edit_floors", "run_evaluate", "cancel"):
+    for thao_tac in ("edit_floors", "run_evaluate", "cancel", "select"):
         require_session_action("draft", thao_tac, "year")
 
 

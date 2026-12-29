@@ -214,7 +214,8 @@ def _em(pid=7, ten="Họ Giả Một", mid=1):
 
 def _xem(dong, *, ten_giay=None, em=None, can_remove=False, noi_khac=False, lan_xet="draft"):
     return V.member_view(
-        em or _em(), dong, document_names=ten_giay or {}, can_remove=can_remove, in_other_draft=noi_khac, session_status=lan_xet
+        em or _em(), dong, document_names=ten_giay or {}, can_remove=can_remove, in_other_draft=noi_khac, session_status=lan_xet,
+        outcome=None,
     )
 
 

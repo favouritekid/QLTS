@@ -94,17 +94,19 @@ async def _so_thanh_vien(sid: int) -> int:
 
 # ═══════════════════════════════════════════ E1 / E2 / E3 ═══════════════════════════════════════════
 async def test_tao_khong_gui_pham_vi_thi_ra_lan_xet_toan_nam(client, admin_token_headers, nen):
-    """Mục 1: giao diện cũ không gửi trường mới ⇒ đúng lần xét toàn năm, đúng ba thao tác cũ."""
+    """Mục 1: giao diện cũ không gửi trường mới ⇒ đúng lần xét toàn năm, chỉ có thao tác của lần xét toàn năm."""
     out = await tao(client, admin_token_headers, nen, scope_kind=None)
     assert (out["scope_kind"], out["old_decision"], out["member_count"]) == ("year", None, None)
-    assert out["available_actions"] == ["edit_floors", "run_evaluate", "cancel"]
+    assert out["available_actions"] == ["edit_floors", "run_evaluate", "cancel", "select"]
 
 
 async def test_tao_theo_danh_sach_kem_quyet_dinh_cu(client, admin_token_headers, nen):
     out = await tao(client, admin_token_headers, nen, **QD)
     assert (out["scope_kind"], out["member_count"], out["version"]) == ("list", 0, 1)
     assert out["old_decision"] == {"number": "15/QĐ-GIA", "signed_on": "2026-09-01"}
-    assert out["available_actions"] == ["edit_members", "edit_old_decision", "edit_floors", "run_evaluate", "cancel"]
+    assert out["available_actions"] == [
+        "edit_members", "edit_old_decision", "edit_floors", "run_evaluate", "cancel", "edit_caps", "adjust", "select",
+    ]
     assert out["can_view_runs"] is True
 
 
@@ -265,7 +267,7 @@ async def test_bo_em_giu_dong_ghi_ly_do_va_vet(client, admin_token_headers, admi
     ).one()
     assert tuple(dong) == (admin_user_in_db["id"], "Lý do giả bỏ em", True)
     (v,) = await vet(sid, "member_removed")
-    assert v["new_value"] == {"version": 3, "member_count": 1, "member_id": mid, "profile_id": hs["x"]}
+    assert v["new_value"] == {"version": 3, "member_count": 1, "member_id": mid, "profile_id": hs["x"], "as_mistake": False}
     assert (await bang(client, h, sid))["removed_count"] == 1
 
 
@@ -680,7 +682,7 @@ async def test_em_them_sau_luot_kiem_la_chua_kiem_va_an_so_dat(client, admin_tok
     assert than["items"][-1]["result"] == "not_checked" and than["counts"]["not_checked"] == 1
     assert (than["passed_total"], than["input_outdated"], than["can_export"]) == (None, True, False)
     assert than["notice"] == (
-        "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Cần kiểm lại để cập nhật kết quả."
+        "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Cần kiểm lại để cập nhật kết quả."
     )
 
 
@@ -693,7 +695,7 @@ async def test_bo_het_em_thi_cau_canh_bao_khong_bao_kiem_lai(client, admin_token
     await bo_ok(client, h, sid, hs["x"], 3)
     than = await bang(client, h, sid)
     assert (than["member_count"], than["input_outdated"]) == (0, True)  # tiền đề
-    assert than["notice"] == "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm."
+    assert than["notice"] == "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi sau lần kiểm."
 
 
 async def test_chua_kiem_lan_nao_thi_moi_em_chua_kiem(client, admin_token_headers, nen):

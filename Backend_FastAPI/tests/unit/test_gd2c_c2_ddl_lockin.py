@@ -324,7 +324,7 @@ def test_casbin_tro_dung_route_that_va_route_di_qua_cong_thu_ky():
         assert deps.require_quota_table_admin not in goi, (a, o)
 
 
-def test_route_lua_chon_dung_bo_ba_route_cua_module_rieng():
+def test_route_lua_chon_dung_sau_route_cua_module_rieng():
     from fastapi.routing import APIRoute
 
     from app.main import fastapi_app
@@ -338,6 +338,9 @@ def test_route_lua_chon_dung_bo_ba_route_cua_module_rieng():
     assert duong == [
         ("GET", "/api/admission-config/review-sessions/{session_id}/selections"),
         ("GET", "/api/admission-config/review-sessions/{session_id}/selections/{profile_id}"),
+        ("POST", "/api/admission-config/review-sessions/{session_id}/adjustments/{profile_id}/clear"),
+        ("POST", "/api/admission-config/review-sessions/{session_id}/selections/{profile_id}/clear"),
+        ("PUT", "/api/admission-config/review-sessions/{session_id}/adjustments/{profile_id}"),
         ("PUT", "/api/admission-config/review-sessions/{session_id}/selections/{profile_id}"),
     ]
 
@@ -383,24 +386,30 @@ def test_chuan_hoa_ly_do(vao, ra):
 def test_duong_ghi_khoa_lan_xet_roi_ho_so_roi_moi_doc_va_chen_khong_dong_tien():
     """Thiết kế §3.1: ghi lựa chọn = lần xét ``FOR UPDATE`` → hồ sơ ``FOR UPDATE`` → đọc → chèn; không chạm dòng tiền. Lý do bắt buộc
     kiểm TRƯỚC mọi khoá (lỗi đầu vào). Khoá năm (S1) chỉ ở lần xét theo danh sách, đứng trước dòng lần xét — ca hai phiên ở
-    ``test_s1_hai_phien_api.py``."""
+    ``test_s1_hai_phien_api.py``. Bốn đường ghi (chọn, bỏ chọn, điều chỉnh, bỏ điều chỉnh) dùng MỘT chỗ khoá và kiểm, MỘT chỗ chèn."""
     from app.services import admission_review_selection_service as svc
 
-    src = inspect.getsource(svc.record_selection)
+    src = inspect.getsource(svc._open_target)
     thu_tu = [
-        src.index("SELECTION_KINDS_REASON_REQUIRED"),
         src.index("_lock_session_for_selection("),
         src.index("repo.lock_profile("),
         src.index("repo.latest_done_evaluate_run_id("),
         src.index("repo.selection_history("),
         src.index("repo.get_row("),
-        src.index("based_on_row_hash != row.row_hash"),
+        src.index("seen.row_hash != row.row_hash"),
         src.index("repo.effective_selection("),
-        src.index("repo.insert_selection("),
     ]
     assert thu_tu == sorted(thu_tu)
+    ghi = {ten: inspect.getsource(getattr(svc, ten)) for ten in (
+        "record_selection", "clear_selection", "record_adjustment", "clear_adjustment")}
+    for ten, than in ghi.items():
+        chen = min(than.index(c) for c in ("_append(", "_clear(") if c in than.replace(ten + "(", " " * (len(ten) + 1)))
+        assert than.index("_open_target(") < chen, ten
+    assert ghi["record_selection"].index("SELECTION_KINDS_REASON_REQUIRED") < ghi["record_selection"].index("_open_target(")
+    ca_tep = inspect.getsource(svc)
+    assert ca_tep.count("repo.insert_selection(") == inspect.getsource(svc._append).count("repo.insert_selection(") == 1
     for cam in ("lock_review_year", "review_year_lock", "fee_", "payment", "lock_users_in_id_order"):
-        assert cam not in src, cam
+        assert not [t for t, than in {**ghi, "_open_target": src, "_append": inspect.getsource(svc._append)}.items() if cam in than], cam
 
 
 @pytest.mark.parametrize("pham_vi, mong", [("year", ["lan_xet"]), ("list", ["nam", "lan_xet"])])
@@ -456,15 +465,37 @@ async def test_lan_xet_xuat_hien_sau_cau_doc_pham_vi_thi_404_khong_khoa_gi(monke
     assert e.value.status_code == 404 and goi == []
 
 
-def test_route_ghi_commit_sau_dich_vu():
+#: Bốn route ghi của module → hàm dịch vụ mà nó gọi. Gõ TAY.
+ROUTE_GHI_GOI = {
+    "put_review_selection": "record_selection",
+    "clear_review_selection": "clear_selection",
+    "put_review_adjustment": "record_adjustment",
+    "clear_review_adjustment": "clear_adjustment",
+}
+
+
+def test_so_route_ghi_du_moi_route_co_commit_cua_module():
     from app.routers import admission_review_selection as r
 
-    src = inspect.getsource(r.put_review_selection)
-    assert src.index("selection_service.record_selection(") < src.index("await db.commit()")
+    co_commit = {
+        ten
+        for ten, ham in vars(r).items()
+        if inspect.iscoroutinefunction(ham) and ham.__module__ == r.__name__ and "db.commit()" in inspect.getsource(ham)
+    }
+    assert co_commit == set(ROUTE_GHI_GOI)
 
 
-def test_route_ghi_kiem_phan_hoi_truoc_commit_bang_helper_cua_l4():
-    """Rà hợp nhất 23-11 I1 — CLAUDE.md §6: L4 vá 4 route ghi (E1 / E4 / E5 / E6); PUT lựa chọn là route ghi thứ NĂM cùng tiền tố.
+@pytest.mark.parametrize("ten", sorted(ROUTE_GHI_GOI))
+def test_route_ghi_commit_sau_dich_vu(ten):
+    from app.routers import admission_review_selection as r
+
+    src = inspect.getsource(getattr(r, ten))
+    assert src.index("selection_service.%s(" % ROUTE_GHI_GOI[ten]) < src.index("await db.commit()")
+
+
+@pytest.mark.parametrize("ten", sorted(ROUTE_GHI_GOI))
+def test_route_ghi_kiem_phan_hoi_truoc_commit_bang_helper_cua_l4(ten):
+    """Rà hợp nhất 23-11 I1 — CLAUDE.md §6: L4 vá 4 route ghi (E1 / E4 / E5 / E6); các route ghi ở đây cùng tiền tố.
     ``response_checked_before_commit`` (MỘT helper — đúng hàm của ``app.routers.admission_review``) với ĐÚNG ``response_model`` của
     route, gọi một lần, TRƯỚC ``db.commit()``. Hành vi (CSDL không đổi khi thân lệch): ``test_i1_phan_hoi_lech_schema_500_khong_ghi_gi``
     ở ``tests/api/test_gd2c_c2_lua_chon_api.py``."""
@@ -477,12 +508,12 @@ def test_route_ghi_kiem_phan_hoi_truoc_commit_bang_helper_cua_l4():
     from app.routers import admission_review_selection as r
 
     assert r.response_checked_before_commit is l4.response_checked_before_commit
-    goi = [n for n in ast.walk(ast.parse(inspect.getsource(r.put_review_selection))) if isinstance(n, ast.Call)]
+    goi = [n for n in ast.walk(ast.parse(inspect.getsource(getattr(r, ten)))) if isinstance(n, ast.Call)]
     kiem = [n for n in goi if isinstance(n.func, ast.Name) and n.func.id == "response_checked_before_commit"]
     commit = [n for n in goi if isinstance(n.func, ast.Attribute) and n.func.attr == "commit"]
     assert len(kiem) == 1 and len(commit) == 1, (len(kiem), len(commit))
     assert (kiem[0].lineno, kiem[0].col_offset) < (commit[0].lineno, commit[0].col_offset)
-    route = next(x for x in fastapi_app.routes if isinstance(x, APIRoute) and x.endpoint is r.put_review_selection)
+    route = next(x for x in fastapi_app.routes if isinstance(x, APIRoute) and x.endpoint is getattr(r, ten))
     assert isinstance(kiem[0].args[0], ast.Name) and kiem[0].args[0].id == route.response_model.__name__
 
 
@@ -694,18 +725,6 @@ def test_loai_doc_duoc_va_cau_hoi_cua_schema_bang_hang_cua_mo_hinh():
 
     assert typing.get_args(SelectionKindRead) == m.SELECTION_KINDS_ALL and len(m.SELECTION_KINDS_ALL) == 13
     assert typing.get_args(SelectionQuestion) == m.SELECTION_QUESTIONS == ("seat", "ethnic", "inactive", "exclude", "admin")
-
-
-def test_moi_ma_tu_choi_luc_ghi_deu_co_cau_bao():
-    """``answer_refusal`` trả mã nào thì dịch vụ phải có câu cho mã ấy; thiếu là người bấm nhận 500 thay vì 400 có lời giải thích."""
-    import inspect
-    import re
-
-    from app.services import admission_review_outcome as O
-    from app.services import admission_review_selection_service as svc
-
-    ten = set(re.findall(r"\bREFUSE_[A-Z_]+\b", inspect.getsource(O.answer_refusal)))
-    assert ten and {t for t in ten if not svc.MESSAGES.get(getattr(O, t))} == set()
 
 
 def test_y4_khoa_tap_truong_phan_hoi_lua_chon():

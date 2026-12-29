@@ -400,9 +400,10 @@ def test_inputs_cua_luot_danh_sach_them_dung_nam_khoa():
 def _bang_cu(*, dau_vao, luat, kiem_lai_duoc, lan_xet="draft"):
     from types import SimpleNamespace
 
-    return SimpleNamespace(
-        session=SimpleNamespace(status=lan_xet), items=(1,), run=object(), input_outdated=dau_vao, rule_outdated=luat,
-        can_recheck=kiem_lai_duoc,
+    from app.services.admission_review_member_service import MemberBoard, RunState
+
+    return MemberBoard(
+        session=SimpleNamespace(status=lan_xet), state=RunState(object(), dau_vao, luat), items=(1,), can_recheck=kiem_lai_duoc
     )
 
 
@@ -500,23 +501,30 @@ def test_toan_nam_khong_co_ly_do_theo_dau_vao():
 def test_thao_tac_lan_xet_theo_danh_sach_con_nhap():
     from app.services.admission_review_service import session_actions
 
-    assert session_actions("draft", scope_kind="list", can_manage=True) == [
-        "edit_members", "edit_old_decision", "edit_floors", "run_evaluate", "cancel",
+    assert session_actions("draft", scope_kind="list", can_manage=True, is_secretary=True) == [
+        "edit_members", "edit_old_decision", "edit_floors", "run_evaluate", "cancel", "edit_caps", "adjust", "select",
     ]
 
 
 @pytest.mark.parametrize("pham_vi", ["year", "list"])
-def test_nguoi_chi_xem_khong_co_thao_tac_nao(pham_vi):
+def test_ban_thu_ky_chi_co_thao_tac_chon(pham_vi):
     from app.services.admission_review_service import session_actions
 
-    assert session_actions("draft", scope_kind=pham_vi, can_manage=False) == []
+    assert session_actions("draft", scope_kind=pham_vi, can_manage=False, is_secretary=True) == ["select"]
+
+
+@pytest.mark.parametrize("pham_vi", ["year", "list"])
+def test_nguoi_khong_vai_nao_khong_co_thao_tac_nao(pham_vi):
+    from app.services.admission_review_service import session_actions
+
+    assert session_actions("draft", scope_kind=pham_vi, can_manage=False, is_secretary=False) == []
 
 
 @pytest.mark.parametrize("trang_thai, pham_vi", [("cancelled", "list"), ("locked", "list"), ("draft", "month")])
 def test_trang_thai_hay_pham_vi_la_thi_khong_thao_tac(trang_thai, pham_vi):
     from app.services.admission_review_service import session_actions
 
-    assert session_actions(trang_thai, scope_kind=pham_vi, can_manage=True) == []
+    assert session_actions(trang_thai, scope_kind=pham_vi, can_manage=True, is_secretary=True) == []
 
 
 def _dong_sai(ids, *, nam=None, da_co=()):

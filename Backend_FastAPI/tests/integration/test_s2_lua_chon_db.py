@@ -216,7 +216,9 @@ async def test_nhom_bang_diem_bot_mot_em(lx, cach, ly_do):
                     {"s": lx.sid, "p": thu_tu},
                 )
             ).scalar_one()
-            await member_service.remove_member(db, lx.sid, so, version=4, reason="Đưa nhầm", actor_user_id=lx.d["nguoi"])
+            await member_service.remove_member(
+                db, lx.sid, so, version=4, reason="Đưa nhầm", as_mistake=True, actor_user_id=lx.d["nguoi"]
+            )
             await db.commit()
         sau = await _kiem_lai(lx, version=5)
     assert [await _bam(sau, p) for p in lx.em] == truoc
