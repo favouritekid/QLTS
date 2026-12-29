@@ -121,11 +121,17 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
   if (pasteDraft !== null && withdrawn(pasteDraft, "edit_members") && (pasteDraft.error === null || pasteDraft.text !== "")) {
     setPasteDraft(pasteDraft.error === null ? null : { ...pasteDraft, text: "" })
   }
-  const refusals: { testId: string; action: SessionAction; error: WriteError | null | undefined; close: () => void }[] = [
-    { testId: "huy-loi", action: "cancel", error: cancelDraft?.error, close: () => setCancelDraft(null) },
-    { testId: "san-loi", action: "edit_floors", error: floorDraft?.writeError, close: () => setFloorDraft(null) },
-    { testId: "dan-loi", action: "edit_members", error: pasteDraft?.error, close: () => setPasteDraft(null) },
-    { testId: "qd-loi", action: "edit_old_decision", error: decisionDraft?.error, close: () => setDecisionDraft(null) },
+  const allows = (action: SessionAction) => q.data?.available_actions.includes(action) === true
+  // `can_view_runs` và `GET …/caps` cùng một cổng ở máy chủ ⇒ người khác không gọi.
+  const showCaps = q.data?.scope_kind === "list" && q.data.can_view_runs
+  /** `drawn` = hộp hoặc ô soạn đang được vẽ, tự nó hiện câu từ chối */
+  const refusals: { testId: string; drawn: boolean; error: WriteError | null | undefined; close: () => void }[] = [
+    { testId: "huy-loi", drawn: allows("cancel"), error: cancelDraft?.error, close: () => setCancelDraft(null) },
+    { testId: "san-loi", drawn: allows("edit_floors"), error: floorDraft?.writeError, close: () => setFloorDraft(null) },
+    { testId: "dan-loi", drawn: allows("edit_members"), error: pasteDraft?.error, close: () => setPasteDraft(null) },
+    { testId: "qd-loi", drawn: allows("edit_old_decision"), error: decisionDraft?.error, close: () => setDecisionDraft(null) },
+    { testId: "so-em-loi", drawn: showCaps, error: capDraft?.writeError, close: () => setCapDraft(null) },
+    { testId: "dau-loi", drawn: showCaps, error: markDraft?.error, close: () => setMarkDraft(null) },
   ]
   const router = useRouter()
   // `year`: kiểm xong ⇒ mở trang lượt (như trước S1). `list`: ở lại — bảng danh sách tải lại tại chỗ (phác thảo owner), băng "đã
@@ -154,8 +160,6 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
   if (q.isError) {
     const held: [testId: string, error: WriteError | null | undefined][] = [
       ...refusals.map((r): [string, WriteError | null | undefined] => [r.testId, r.error]),
-      ["so-em-loi", capDraft?.writeError],
-      ["dau-loi", markDraft?.error],
       ...memberDraftErrors(memberDraft),
     ]
     return (
@@ -359,7 +363,7 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
       </div>
       {trackerBand}
       {refusals.map((r) =>
-        r.error && !actions.includes(r.action) ? (
+        r.error && !r.drawn ? (
           <ClosedDraftError
             key={r.testId}
             testId={r.testId}
@@ -411,8 +415,7 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
         onDraftChange={setFloorDraft}
       />
 
-      {/* `can_view_runs` và `GET …/caps` cùng một cổng ở máy chủ ⇒ người khác không gọi. */}
-      {isList && s.can_view_runs ? (
+      {showCaps ? (
         <ReviewSessionCapsSection
           sessionId={s.id}
           busy={busy}

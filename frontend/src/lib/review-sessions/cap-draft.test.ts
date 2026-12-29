@@ -2,7 +2,7 @@
  * Bản soạn số em theo Quyết định (hàm thuần).
  * Biến thể phá: ô trống gửi thành 0 ⇒ "ô trống không gửi"; dựng dòng từ bản soạn thay vì bản `caps` mới ⇒ "ngành người khác vừa
  * thêm" ĐỎ; nhớ số đã bỏ theo TÊN thay vì theo mã học vụ ⇒ các ca "ngành trở lại danh mục" ĐỎ; sửa số mà cố định luôn tên ⇒ ca "lượt tải
- * sau có dòng trùng tên" ĐỎ.
+ * sau có dòng trùng tên" ĐỎ. Chuỗi thao tác dài: `cap-draft.sequences.test.ts`.
  */
 import { describe, expect, it } from "vitest"
 
@@ -174,6 +174,22 @@ describe("so với bản vừa lưu", () => {
     ])
     expect(majorRefGia().offering_academic_info_id).toBe(41)
   })
+
+  it("dòng theo tên mới thêm cũng được nêu; dòng chưa có tên thì không", () => {
+    const c = caps({ paper_only: [paper("Điều dưỡng", 5)] })
+    const draft = addPaperRow(themDong(c, newCapDraft(2), "Dược cũ", "4"))
+    expect(capDraftConflicts(c, draft)).toEqual([{ id: "dong:moi:1", target: "Dược cũ", mine: "Dược cũ: 4", saved: null }])
+  })
+
+  it("xoá một dòng rồi thêm lại đúng tên ấy ⇒ một dòng, đặt cạnh số đang lưu; cùng số thì không nêu", () => {
+    const c = caps({ paper_only: [paper("Điều dưỡng", 5)] })
+    const xoa = removePaperRow(newCapDraft(2), paperDraftRows(c, newCapDraft(2))[0])
+    expect(capDraftConflicts(c, xoa)).toEqual([{ id: "ten:Điều dưỡng", target: "Điều dưỡng", mine: null, saved: 5 }])
+    expect(capDraftConflicts(c, themDong(c, xoa, "điều dưỡng", "4"))).toEqual([
+      { id: "dong:moi:1", target: "điều dưỡng", mine: "điều dưỡng: 4", saved: 5 },
+    ])
+    expect(capDraftConflicts(c, themDong(c, xoa, "Điều dưỡng", "5"))).toEqual([])
+  })
 })
 
 describe("số vừa gõ khi ngành bị xoá khỏi danh mục", () => {
@@ -318,6 +334,20 @@ describe("ngành bị xoá khỏi danh mục rồi được khôi phục trong l
     expect(paperDraftRows(conNganh(), draft)[0].fromRemovedMajor).toBe(false)
     expect(capDraftConflicts(conNganh(), draft)).toEqual([{ id: "nganh:41", target: nganh41, mine: "Dược cũ: 5", saved: 5 }])
     expect(capDraftConflicts(matNganh(), draft)).toEqual([{ id: "nganh:41", target: TEN, mine: "Dược cũ: 5", saved: 5 }])
+  })
+
+  it("đổi tên dòng rồi gõ lại ở ô của ngành ⇒ gửi hai số thì bảng so nêu cả hai", () => {
+    const doi = setPaperRow(newCapDraft(2), dongDau(newCapDraft(2)), { label: "Dược cũ" })
+    const draft = setCapText(doi, 41, "6", TEN)
+    expect(buildCapsPlan(conNganh(), draft, 2).body).toEqual({
+      version: 2,
+      caps: [{ offering_academic_info_id: 41, max_admissions: 6 }],
+      paper_only: [{ major_label: "Dược cũ", max_admissions: 5 }],
+    })
+    const rieng = { id: "dong:bo:41", target: "Dược cũ", mine: "Dược cũ: 5", saved: null }
+    expect(capDraftConflicts(conNganh(), draft)).toEqual([{ id: "nganh:41", target: nganh41, mine: "6", saved: 5 }, rieng])
+    // Gõ đúng số đang lưu: ô của ngành không khác gì, nhưng dòng kia vẫn là số gửi thêm.
+    expect(capDraftConflicts(conNganh(), setCapText(doi, 41, "5", TEN))).toEqual([rieng])
   })
 
   it("đổi tên, gõ lại ở ô rồi ngành lại bị xoá ⇒ hai dòng, khoá không trùng nhau", () => {

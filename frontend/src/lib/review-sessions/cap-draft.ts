@@ -395,9 +395,23 @@ export function capDraftConflicts(caps: ReviewCaps, draft: CapDraft): CapConflic
     if (own.label === label && v.kind === "ok" && v.value === before) continue
     out.push({ id: `ten:${label}`, target: label, mine: paperText(own), saved: before })
   }
+  // Dòng của riêng bản soạn. Dòng tách từ một ngành đang bỏ số thì đã nằm trong dòng của ngành ấy.
+  const own = draft.paperOwn.filter((r) => r.from === null || !draft.dropped.includes(r.from.majorId))
+  const savedByName = new Map([...saved].map(([label, count]) => [normalizeLabel(label), count]))
+  for (const r of own) {
+    const name = normalizeLabel(r.label)
+    if (name === "") continue // chưa có tên thì chưa gửi được, lỗi hiện ngay ở dòng
+    const before = savedByName.get(name) ?? null
+    const v = parseCap(r.count)
+    if (v.kind === "ok" && v.value === before) continue
+    out.push({ id: `dong:${r.id}`, target: tidyLabel(r.label), mine: paperText(r), saved: before })
+  }
+  const ownNames = new Set(own.map((r) => normalizeLabel(r.label)))
   for (const label of draft.paperRemoved) {
     const before = saved.get(label)
-    if (before !== undefined) out.push({ id: `ten:${label}`, target: label, mine: null, saved: before })
+    // Xoá rồi thêm lại đúng tên ấy ⇒ dòng ở trên đã nêu.
+    if (before === undefined || ownNames.has(normalizeLabel(label))) continue
+    out.push({ id: `ten:${label}`, target: label, mine: null, saved: before })
   }
   return out
 }

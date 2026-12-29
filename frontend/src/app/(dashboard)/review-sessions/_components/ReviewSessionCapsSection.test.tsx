@@ -517,6 +517,34 @@ describe("lệnh ghi đang gửi mà trang hoặc thẻ tải lại", () => {
     expect(screen.getByTestId("dau-ly-do")).toHaveValue("<lý do>")
   })
 
+  it.each([
+    ["lưu số em", "so-em-loi"],
+    ["sửa dấu", "dau-loi"],
+  ])("%s chưa xong mà người dùng thôi được xem số em ⇒ thẻ đóng, bị từ chối thì câu ấy vẫn hiện tới khi bấm Đóng", async (viec, loi) => {
+    mayChu()
+    const laLuu = viec === "lưu số em"
+    const tra = laLuu ? treo(http.put, `${RS}/3/caps`) : treo(http.post, `${RS}/3/members/502/removal-mark`)
+    await moTrang()
+    if (laLuu) {
+      await moBanSoan()
+      go("so-em-o-41", "5")
+      await bam("so-em-luu")
+    } else {
+      fireEvent.click(await screen.findByTestId("sua-dau-502"))
+      fireEvent.click(screen.getByTestId("dau-nham"))
+      go("dau-ly-do", "<lý do>")
+      fireEvent.click(screen.getByTestId("dau-xac-nhan"))
+    }
+    server.use(http.get(`${RS}/3`, () => HttpResponse.json(sessionDanhSachGia({ can_view_runs: false, available_actions: [] }))))
+    await bam("lan-xet-tai-lai")
+    await waitFor(() => expect(screen.queryByTestId("so-em")).toBeNull())
+
+    await tra(STALE_409())
+    expect(await screen.findByTestId(loi)).toHaveTextContent(`${NOT_WRITTEN} ${MEMBER_STALE_FACT}`)
+    fireEvent.click(screen.getByTestId(`${loi}-dong`))
+    expect(screen.queryByTestId(loi)).toBeNull()
+  })
+
   it("lượt kiểm hồ sơ đang gửi ⇒ vẫn gõ và bỏ bản soạn được, chỉ khoá nút lưu", async () => {
     mayChu()
     const tra = treo(http.post, `${RS}/3/runs`)
