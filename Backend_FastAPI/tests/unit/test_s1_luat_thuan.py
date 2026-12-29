@@ -427,13 +427,18 @@ def test_ket_qua_con_dung_thi_khong_cau_nao(kiem_lai_duoc):
 BAM = "a" * 64
 
 
-def test_dau_vao_da_doi_thi_co_dang_ngung_coi_nhu_chua_xu_ly():
-    """Phép kiểm cờ "đang ngừng" phải thấy ``input_outdated`` — nếu không, lựa chọn cũ vẫn mở được bước khoá sau này."""
-    from app.services.admission_review_selection_service import PROBLEM_STALE, classify_inactive_row
+def test_dau_vao_da_doi_thi_cau_tra_loi_mang_ly_do_ay():
+    """Mã băm dòng và bộ luật đều khớp, chỉ danh sách đã đổi: câu trả lời phải thành cũ — nếu không, lựa chọn cũ vẫn mở được bước khoá."""
+    from app.services import admission_review_answers as A
+    from app.services.admission_review_rules import RULE_VERSION_LIST
+    from app.services.admission_review_selection_service import SessionStaleness
 
-    assert classify_inactive_row(
-        row_hash=BAM, selection_kind="exclude_this_session", selection_row_hash=BAM, rule_outdated=False, input_outdated=True
-    ) == PROBLEM_STALE
+    dong = A.SelectionLine(1, "exclude_this_session", None, 7, BAM, RULE_VERSION_LIST, None)
+    can_cu = SessionStaleness(_hien_tai([1, 3]), {7: _dau_vao([1, 2])})
+    chuoi = A.read_answers(
+        [dong], scope_kind="list", current_row_hash=BAM, latest_run_rule_version=RULE_VERSION_LIST, input_reason_of=can_cu.input_reason
+    )
+    assert chuoi.answers["exclude"].stale_reasons == ("input_outdated",)
 
 
 @pytest.mark.parametrize(
@@ -446,7 +451,7 @@ def test_dau_vao_da_doi_thi_co_dang_ngung_coi_nhu_chua_xu_ly():
     ],
 )
 def test_ly_do_cu_day_du_dung_thu_tu(bam_nay, luat, vao, mong):
-    from app.services.admission_review_selection_service import selection_stale_reasons
+    from app.services.admission_review_answers import selection_stale_reasons
 
     assert selection_stale_reasons(bam_nay, BAM, rule_outdated=luat, input_reason=vao) == mong
 

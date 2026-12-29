@@ -123,6 +123,12 @@ def test_mot_cau_ve_cho_go_moi_ma_ve_cho():
     assert _kq(dong, CHO).outcome == "admitted"
 
 
+@pytest.mark.parametrize("loai", [CHO, "consider_next_choice", DAN_TOC, "defer_supplement"])
+def test_lua_chon_cua_cau_khac_khong_go_duoc_cau_nganh_dang_ngung(loai):
+    """Chỉ "Vẫn giữ" và "Loại khỏi lần này" xử lý được ngành đang ngừng."""
+    assert ("answer_missing", "inactive") in _vuong(_kq(_dong(hv1=dict(offering_inactive=True)), loai))
+
+
 def test_loai_hinh_mo_ma_nganh_ngung_van_hoi():
     assert _vuong(_kq(_dong(hv1=dict(major_inactive=True)))) == {("answer_missing", "inactive")}
 
@@ -514,5 +520,6 @@ def test_moi_dieu_vuong_deu_co_loi_ra_viet_san():
 
 def test_ham_cu_cua_dich_vu_lua_chon_khong_con_la_nguon_thu_hai():
     """Hai nguồn cho cùng một câu hỏi thì sớm muộn cũng lệch nhau."""
-    con = [n for n in ("kind_applicability_error", "applicable_selection_kinds", "classify_inactive_row") if hasattr(S, n)]
-    assert con == []
+    cu = ("kind_applicability_error", "applicable_selection_kinds", "classify_inactive_row", "inactive_flag_blockers",
+          "assert_inactive_flags_resolved")
+    assert [n for n in cu if hasattr(S, n)] == []
