@@ -381,6 +381,17 @@ databases_ready() {
     done
 }
 
+# Dựng lại ảnh nginx của bản mới, dưới tag giữ bản mới, từ `nginx/` của đúng bản ấy trong git. Không giữ ảnh đang chạy thay cho nó: ảnh
+# ấy có thể dựng từ cây của một bản khác, và `nginx-apply.sh` chỉ biết để từ chối nó lúc về lại, khi bốn dịch vụ ứng dụng đã đổi xong. Dựng
+# bằng Compose như lượt deploy: máy chủ chưa chắc có phần bổ trợ mà `docker build` cần.
+rebuild_nginx() {
+    local dir="$OPS/$NEW_TAG"
+    echo "Ảnh nginx mà marker ghi không còn trên máy: đang dựng lại nó từ nginx/ của bản $NEW_SHA"
+    rm -rf -- "$dir/nginx" && git archive "$NEW_SHA" nginx/ | tar -x -C "$dir" \
+        && printf 'services:\n  nginx:\n    image: qlts-nginx:%s\n    build: ./nginx\n' "$NEW_TAG" > "$dir/nginx-build.yml" \
+        && step docker compose -f "$dir/nginx-build.yml" build nginx
+}
+
 # Giữ bản MỚI trước khi rời nó, như deploy.sh Step 3b giữ bản cũ: gắn tag riêng cho cả năm ảnh rồi ghi bản kê cùng khuôn. Tới lúc
 # cần mới đi tìm thì có thể không còn: ảnh hết tên, hết container là Docker gỡ ngay.
 keep_new() {
@@ -390,10 +401,9 @@ keep_new() {
         "$NEW_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$MARKER" > "$NEW_MANIFEST.part"
     for service in $APP_SERVICES nginx; do
         image=$(field "$service" 2 "$MARKER")
-        # Gạt cần đóng băng tuyển sinh là dựng lại ảnh nginx: mã khác, còn marker vẫn ghi mã cũ.
+        # Gạt cần đóng băng tuyển sinh là dựng lại nginx, marker thì vẫn ghi ảnh trước đó: hết tên, hết container là Docker gỡ nó.
         if [ "$service" = nginx ] && ! docker image inspect "$image" > /dev/null 2>&1; then
-            echo "Ảnh nginx mà marker ghi không còn trên máy: giữ ảnh nginx đang chạy thay cho nó" >&2
-            image=$(docker inspect -f '{{.Image}}' "$("${COMPOSE[@]}" ps -q nginx)") || image=""
+            rebuild_nginx && image=$(docker image inspect -f '{{.Id}}' "qlts-nginx:$NEW_TAG") || image=""
         fi
         docker tag "$image" "qlts-$service:$NEW_TAG" \
             || stop "không giữ được ảnh $service của bản mới ('$image'), nên lùi rồi thì không về lại được. Vẫn muốn lùi thì đổi tên $MARKER rồi chạy lại"

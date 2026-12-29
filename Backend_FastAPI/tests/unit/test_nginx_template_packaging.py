@@ -5832,9 +5832,10 @@ _NAM_DICH_VU = ("backend", "celery-beat", "celery-worker", "frontend", "nginx")
 _HAI_CSDL = ("postgres", "redis")
 # Đường dẫn máy chủ mà script ghi cứng ⇒ chỗ thay trong thư mục tạm.
 _DUONG_MAY_CHU = {"/opt/qlts-ops/rollback": "ops", "/run/lock/qlts-deploy.lock": "khoa"}
-# Mã ảnh ⇒ tên đọc được. `cu`, `moi` là hai bản; `dung-lai` là CHÍNH bản mới được dựng thêm lần nữa: cùng nội dung, khác mã.
+# Mã ảnh ⇒ tên đọc được. `cu`, `moi` là hai bản, `sau` là bản mà HEAD đã sang; `dung-lai` là CHÍNH bản mới được dựng thêm lần nữa: cùng
+# nội dung, khác mã; `script-dung` là ảnh do script tự dựng, nội dung là của thư mục nó đưa cho lệnh dựng.
 _ANH_8_5 = {"sha256:" + hashlib.sha256(f"{ban}-{s}".encode()).hexdigest(): f"{ban}-{s}"
-            for ban in ("cu", "moi", "dung-lai") for s in _NAM_DICH_VU}
+            for ban in ("cu", "moi", "sau", "dung-lai", "script-dung") for s in _NAM_DICH_VU}
 _MA_ANH_8_5 = {ten: ma for ma, ten in _ANH_8_5.items()}
 # Tên tag đúng khuôn deploy.sh đặt: script đọc giờ trong tên để biết lượt nào sau. Lượt sau có mã commit đứng TRƯỚC theo thứ tự chữ.
 _TAG_LUI = "pre-bbbbbbbb-from-aaaaaaaa-20260101T210000Z"
@@ -5870,6 +5871,8 @@ hong() {
 cot() { awk -F'\t' -v s="$1" -v n="$2" '$1 == s {print $n}' "$3"; }
 anh() { awk -v t="$1" '$2 == t {print $1}' "$MAY/ten-anh"; }
 cac_dich_vu() { awk -F'\t' '/^#/ || !NF {next} {print $1}' "$QLTS_ROLLBACK_MANIFEST"; }
+# noi_dung <thư mục nginx/>: phần của nó đi vào ảnh. `may/noi-dung/<tên ảnh>` ghi phần ấy của từng ảnh nginx.
+noi_dung() { (cd "$1" && find . -type f ! -name Dockerfile | LC_ALL=C sort | while read -r t; do echo "$t $(cat "$t")"; done); }
 # Compose đọc tệp của nó ở thư mục đang đứng và lấy tên thư mục ấy làm tên cụm. Tệp phải là của bản mới (`ban-moi`, nằm cạnh bản kê
 # của tag) dù đang về bản nào.
 dung_cum() {
@@ -5975,11 +5978,8 @@ hong nginx-truoc
 dung_cum
 canh="$(cd "$(dirname "$0")/.." && pwd)/nginx"
 grep -qxF "$(sed -n 's/^FROM //p' "$canh/Dockerfile")" "$MAY/anh-nen" || { echo "G1: thiếu ảnh nền" >&2; exit 1; }
-cay=$(cd "$canh" && find . -type f ! -name Dockerfile | LC_ALL=C sort | while read -r t; do echo "$t $(cat "$t")"; done)
-case "$(awk -v m="$QLTS_NGINX_ANH_GHIM" '$1 == m {print $2}' "$MAY/ten-anh")" in
-    cu-nginx) [ "$cay" = "./nginx.conf cu" ] ;;
-    *) [ "$cay" = "./nginx.conf moi"$'\n'"./templates/chi-ban-moi.template moi" ] ;;
-esac || { echo "G1: ảnh khác cây $canh" >&2; exit 1; }
+noi_dung "$canh" | cmp -s - "$MAY/noi-dung/$(awk -v m="$QLTS_NGINX_ANH_GHIM" '$1 == m {print $2}' "$MAY/ten-anh")" \
+    || { echo "G1: ảnh khác cây $canh" >&2; exit 1; }
 echo "@DAT nginx-verify.sh@"
 if [ "$(cat "$MAY/nginx")" != "running $QLTS_NGINX_ANH_GHIM" ]; then
     tao_container nginx
@@ -6108,6 +6108,13 @@ case "$*" in
     "inspect -f {{.Image}} cid-"*) awk '{print $2}' "$MAY/${cuoi#cid-}" ;;
     "inspect -f {{range .Config.Env}}{{println .}}{{end}} cid-backend")
         printf 'PATH=/bin\nRUN_MIGRATIONS_ON_STARTUP=%s\nTZ=UTC\n' "$(cat "$MAY/co")" ;;
+    # Tên ảnh, thư mục nguồn: đọc trong tệp Compose được đưa cho lệnh, như Compose thật. Dựng xong mới gắn tên.
+    "compose -f "*" build nginx")
+        ghi "compose build nginx"; hong dung-nginx
+        noi_dung "$(dirname "$3")/$(sed -n 's/^ *build: *//p' "$3")" > "$MAY/noi-dung/script-dung-nginx"
+        ma=$(anh script-dung-nginx); ten=$(sed -n 's/^ *image: *//p' "$3")
+        echo "$ma" >> "$MAY/anh"; sed -i "\|^$ten |d" "$MAY/tag"; echo "$ten $ma" >> "$MAY/tag"; go_anh_het_ten ;;
+    "image inspect -f {{.Id}} "*) awk -v t="$cuoi" '$1 == t {print $2; co = 1} END {exit !co}' "$MAY/tag" ;;
     "image inspect "*) hong hoi-anh; grep -qxF "$cuoi" "$MAY/anh" ;;
     "tag "*) hong gan-tag; grep -qxF "$2" "$MAY/anh" || exit 1; sed -i "\|^$3 |d" "$MAY/tag"; echo "$3 $2" >> "$MAY/tag"; go_anh_het_ten ;;
     "restart -t 10 cid-nginx") ghi "docker restart cid-nginx"; : > "$MAY/nginx-biet-dia-chi" ;;
@@ -6142,9 +6149,13 @@ class _MayGia:
         self.sha: dict[str, str] = {}
         cay_moi = {"Dockerfile": "FROM nen-moi\n", "nginx.conf": "moi", "templates/chi-ban-moi.template": "moi"}
         cay = {"cu": cay_moi if chung_nginx else {"Dockerfile": "FROM nen-cu\n", "nginx.conf": "cu"}, "moi": cay_moi}
-        self.anh = {ban: {s: f"{ban}-{s}" for s in _NAM_DICH_VU} for ban in ("cu", "moi", "dung-lai")}
+        self.anh = {ban: {s: f"{ban}-{s}" for s in _NAM_DICH_VU} for ban in ("cu", "moi", "sau", "dung-lai")}
         if chung_nginx:
             self.anh["cu"]["nginx"] = "moi-nginx"
+        cay_sau = {"nginx.conf": "sau", "templates/chi-ban-moi.template": "moi", "templates/chi-ban-sau.template": "sau"}
+        for ban, noi_dung in {**cay, "dung-lai": cay_moi, "sau": cay_sau}.items():
+            _ghi_tep(goc / "may" / "noi-dung" / f"{ban}-nginx",
+                     "".join(f"./{ten} {nd}\n" for ten, nd in sorted(noi_dung.items()) if ten != "Dockerfile"))
         for ban in ("cu", "moi"):
             for ten, noi_dung in {".gitignore": "nginx-test.env\n", "docker-compose.rollback.yml": _doc(_ROLLBACK),
                                   "docker-compose.yml": ban, **{f"nginx/{t}": nd for t, nd in cay[ban].items()}}.items():
@@ -6215,6 +6226,9 @@ class _MayGia:
     def gan_tag(self, tag: str, ban: str, dich_vu: str) -> None:
         with (self.goc / "may" / "tag").open("a", encoding="utf-8", newline="\n") as tep:
             tep.write(f"{tag} {self.ma_anh(ban, dich_vu)}\n")
+
+    def anh_cua_tag(self, tag: str) -> list[str]:
+        return [_ANH_8_5[ma] for ten, ma in (dong.split() for dong in _doc(self.goc / "may" / "tag").splitlines()) if ten == tag]
 
     def them_migration(self, ban: str, cha: str) -> None:
         _ghi_tep(self.repo / "Backend_FastAPI" / "alembic" / "versions" / f"moc_{ban}.py",
@@ -6463,10 +6477,12 @@ def test_doi_ban_marker_giu_ma_container_cu_van_la_tron_ban(tmp_path):
 @_can_bash_va_git
 @pytest.mark.parametrize("cho, cach", [
     *((cho, "treo") for cho in ("preflight", "dang-lap", "anh-nen", "truoc-up", "thay-frontend", "nginx-truoc", "truoc-up-2")),
-    ("thay-frontend", "li")])
+    ("dung-nginx", "treo"), ("thay-frontend", "li")])
 def test_doi_ban_buoc_nao_treo_cung_tu_dung_roi_chay_lai_duoc(tmp_path, cho, cach):
     may = _MayGia(tmp_path, STEP_LIMIT=3, STEP_GRACE=2)
     may.hong(cho, cach)
+    if cho == "dung-nginx":
+        may.go_anh("moi", "nginx")
     kq = may.chay("to-old")
     assert kq.returncode != 0 and "Quá 3 giây mà chưa xong" in kq.stderr and "HOÀN TẤT" not in kq.stdout, _ra(kq)
     may.het_hong()
@@ -7216,21 +7232,35 @@ def test_doi_ban_ban_cua_luot_gan_nhat_khong_len_noi_thi_lenh_trong_so_mo_duong_
 
 
 @_can_bash_va_git
-@pytest.mark.parametrize("anh_cu_con", [False, True], ids=["anh-cu-da-mat", "anh-cu-con"])
-def test_doi_ban_gat_can_dong_bang_truoc_khi_lui_van_ve_lai_duoc_ban_moi(tmp_path, anh_cu_con):
-    """§6.1b dựng lại ảnh nginx rồi áp: nginx chạy ảnh khác mã, marker vẫn ghi mã cũ. Ảnh cũ hết tên thì Docker gỡ mất, trừ khi còn
-    một tag khác giữ nó."""
+@pytest.mark.parametrize("cay, anh_cu_con, cac_lenh", [
+    pytest.param("dung-lai", False, ["to-old", "to-new"], id="cay-ban-moi-anh-cu-da-mat"),
+    pytest.param("dung-lai", True, ["to-old", "to-new"], id="cay-ban-moi-anh-cu-con"),
+    pytest.param("sau", False, ["to-old", "to-new"], id="cay-ban-sau-anh-cu-da-mat"),
+    pytest.param("sau", False, ["to-new"], id="cay-ban-sau-anh-cu-da-mat-ve-thang-ban-moi"),
+    pytest.param("sau", True, ["to-old", "to-new"], id="cay-ban-sau-anh-cu-con"),
+])
+def test_doi_ban_nginx_da_bi_dung_lai_tu_cay_nao_cung_ve_lai_duoc_ban_moi(tmp_path, cay, anh_cu_con, cac_lenh):
+    """§6.1b dựng lại ảnh nginx từ cây của HEAD rồi áp: marker vẫn ghi ảnh trước đó. HEAD có khi đã sang một bản bị từ chối, nên ảnh đang
+    chạy không phải của bản nào trong hai bản. Ảnh mà marker ghi hết tên thì Docker gỡ mất, trừ khi còn một tag khác giữ nó."""
     may = _MayGia(tmp_path)
-    may.dat_kho_anh("cu", "moi", "dung-lai")
-    may.dat_container("dung-lai", "nginx")
+    if cay == "sau":
+        may.head_sang_ban_sau()
+    may.dat_kho_anh("cu", "moi", cay)
+    may.dat_container(cay, "nginx")
+    may.gan_tag("qlts-nginx:local", cay, "nginx")
     if anh_cu_con:
         may.gan_tag("qlts-nginx:tag-khac", "moi", "nginx")
     else:
         may.go_anh("moi", "nginx")
-        may.anh["moi"]["nginx"] = "dung-lai-nginx"
-    kq = _phai_dat(may, "to-old")
-    assert ("giữ ảnh nginx đang chạy thay cho nó" in kq.stderr) == (not anh_cu_con), _ra(kq)
-    _phai_dat(may, "to-new")
+        may.anh["moi"]["nginx"] = "script-dung-nginx"
+    _ghi_tep(tmp_path / "ops" / f"kept-{may.sha['moi']}" / "nginx" / "templates" / "la.template", "một lượt trước bị ngắt để lại")
+    so_lan_dung = []
+    for lenh in cac_lenh:
+        kq = _phai_dat(may, lenh)
+        so_lan_dung.append(may.goi.count("compose build nginx"))
+        assert (f"đang dựng lại nó từ nginx/ của bản {may.sha['moi']}" in kq.stdout) == bool(so_lan_dung[-1]), _ra(kq)
+    assert so_lan_dung == [0 if anh_cu_con else 1, 0][: len(cac_lenh)], "chỉ dựng khi thiếu, và dựng một lần là giữ được"
+    assert may.anh_cua_tag("qlts-nginx:local") == [f"{cay}-nginx"], "lượt gạt cần hay deploy sau còn dùng tên ấy"
 
 
 @_can_bash_va_git
@@ -7280,10 +7310,15 @@ def test_doi_ban_hai_tag_cung_ban_moi_ma_khac_ban_cu_thi_la_hai_luot(tmp_path):
 @_can_bash_va_git
 @pytest.mark.parametrize("dich_vu", ["backend", "nginx"])
 def test_doi_ban_khong_giu_duoc_ban_moi_thi_dung_va_noi_cach_van_lui(tmp_path, dich_vu):
+    """Ảnh nginx thì dựng lại được, trừ khi không kéo được ảnh nền. Tag giữ bản mới của một lượt trước không thay được cho nó: chưa ai so nó
+    với cây của bản mới."""
     may = _MayGia(tmp_path)
     may.go_anh("moi", dich_vu)
     if dich_vu == "nginx":
-        _ghi_tep(tmp_path / "may" / "nginx", "khong-co\n")
+        may.dat_kho_anh("cu", "moi", "sau")
+        may.go_anh("moi", dich_vu)
+        may.gan_tag(f"qlts-nginx:kept-{may.sha['moi']}", "sau", "nginx")
+        may.hong("dung-nginx", "do")
     kq = _phai_dung_khi_chua_doi_gi(may, f"không giữ được ảnh {dich_vu} của bản mới", "to-old")
     assert f"đổi tên {may.marker.as_posix()} rồi chạy lại" in kq.stderr, _ra(kq)
     may.marker.rename(f"{may.marker}.stale-tay")
