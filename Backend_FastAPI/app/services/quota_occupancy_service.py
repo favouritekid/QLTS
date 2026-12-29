@@ -8,31 +8,37 @@ vọng từng chép tay tập trạng thái chiếm chỗ). ``admission_service`
 (:data:`OCCUPYING_STATUSES`; nơi khác trỏ vào CÙNG đối tượng — kiểm kê AST trong
 ``tests/integration/test_quota_occupancy_db.py``).
 
-Số chỗ đã dùng ở MỘT nơi đếm = **Phần A** + **Phần B**:
+Số chỗ đã dùng ở MỘT nơi đếm = **Phần A** + **Phần B** + **Phần C**:
 
 * **Phần A** — hồ sơ ở trạng thái chiếm chỗ, đếm ĐÚNG cách hiện có của nơi gọi, CHỈ hồ sơ KHÔNG có dòng
-  Quyết định còn hiệu lực (:func:`no_effective_row`).
+  Quyết định còn hiệu lực (:func:`no_effective_row`) và KHÔNG đang giữ chỗ (:func:`no_seat_hold`); ba điều kiện ấy
+  viết MỘT chỗ (:func:`_in_part_a`).
 * **Phần B** — dòng Quyết định còn hiệu lực (``EFFECTIVE_ROW_CONDITION`` — một chuỗi với U3) nối DÒNG BỘ
   nguồn (``set_row_id``), đếm theo KHOÁ ĐẾM CHỤP ở dòng bộ (đường xét / thông tin học vụ / ngành + năm học
   của nguyện vọng in lúc dựng bộ) — KHÔNG theo giá trị hiện tại của hồ sơ (ảnh chụp thắng — J1 dòng 6). Hồ
   sơ đã ``withdrawn`` (rút hẳn) trả chỗ (C3); ``withdrawal_pending`` VẪN đếm (J1 dòng 5: chờ hoàn vẫn giữ
   chỗ). Trạng thái hồ sơ ở Phần B không cần thuộc tập chiếm chỗ (em có Quyết định ở "Đã nộp" vẫn giữ chỗ).
+* **Phần C** — em ĐANG GIỮ CHỖ (:func:`_part_c`): trúng ở lượt khoá của một lần xét đang khoá, chưa có dòng Quyết định
+  hiệu lực, chưa rút hẳn (``HELD_SEAT_CONDITION`` — một chuỗi với chốt đổi trạng thái). Đếm theo ô CUỐI chụp ở dòng
+  khoá (``final_*``) và năm của lần xét, KHÔNG theo giá trị hiện tại của hồ sơ. Như Phần B: trạng thái hồ sơ không cần
+  thuộc tập chiếm chỗ, và ``withdrawal_pending`` vẫn đếm.
 
-Mỗi hồ sơ đếm ĐÚNG MỘT lần: có dòng hiệu lực ⇒ chỉ ở B; không ⇒ chỉ ở A (U3: ≤ 1 dòng hiệu lực / hồ sơ;
-Phần B vẫn ``count(DISTINCT profile_id)``). ``exclude_profile_id`` loại ở CẢ HAI phần; lọc năm: Phần A theo
-``admission_profile.academic_year`` (như hôm nay), Phần B theo ``council_document_set_row.academic_year`` —
+Mỗi hồ sơ đếm ĐÚNG MỘT lần: có dòng hiệu lực ⇒ chỉ ở B; không thì đang giữ chỗ ⇒ chỉ ở C; không thì ⇒ ở A (U3: ≤ 1 dòng
+hiệu lực / hồ sơ; Phần B, Phần C vẫn ``count(DISTINCT profile_id)``). ``exclude_profile_id`` loại ở CẢ BA phần; lọc năm:
+Phần A theo ``admission_profile.academic_year`` (như hôm nay), Phần B theo ``council_document_set_row.academic_year`` —
 năm học của bộ, CHÍNH là năm học của hồ sơ lúc dựng (bộ chỉ nhận hồ sơ của năm học đã chọn —
-``council_candidate_repository.SQL_RESOLVE_CODES``).
+``council_candidate_repository.SQL_RESOLVE_CODES``), Phần C theo ``admission_review_session.academic_year``.
 
-MỘT ẢNH CHỤP (F260 — Codex lần 15): mỗi hàm đếm tính Phần A + Phần B trong MỘT câu SQL (:func:`_tong`, hợp
-``UNION ALL`` ở ma trận). READ COMMITTED chụp ảnh theo TỪNG CÂU ⇒ hai câu riêng cho A và B để một thao tác
-chuyển hồ sơ A↔B (huỷ hiệu lực / huỷ ghi nhận / điều chỉnh bỏ dòng; ghi nhận ở ma trận không khoá) commit chen
-giữa ⇒ đếm 0 (B→A) hoặc 2 (A→B) cho cùng một em. Một câu ⇒ em đếm đúng một lần.
+MỘT ẢNH CHỤP (F260 — Codex lần 15): mỗi hàm đếm tính cả ba phần trong MỘT câu SQL (:func:`_sum`, hợp
+``UNION ALL`` ở ma trận). READ COMMITTED chụp ảnh theo TỪNG CÂU ⇒ mỗi phần một câu thì một thao tác chuyển hồ sơ giữa hai
+phần (huỷ hiệu lực / huỷ ghi nhận / điều chỉnh bỏ dòng; ghi nhận ở ma trận không khoá; khoá hay mở khoá lần xét) commit chen
+giữa ⇒ đếm 0 hoặc 2 cho cùng một em. Một câu ⇒ em đếm đúng một lần.
 
 "ĐÃ DÙNG" (``used``) của một học vụ hay một nhóm = số EM KHÁC NHAU trên hợp của mọi cách đếm (:func:`_distinct_profiles`), KHÔNG
 phải số lớn hơn của hai cách đếm: nhóm có một em chỉ cách công bố thấy và một em khác chỉ cách Phê duyệt cũ thấy thì đã dùng HAI chỗ.
-Hợp còn gồm em nhiều nguyện vọng duyệt bằng nút Phê duyệt cũ, tính ở nguyện vọng thứ nhất khi học vụ của nó CÙNG NĂM với hồ sơ
-(:func:`_part_a_first_choice`). Em có các khoá trỏ hai ngành khác nhau thì tính ở CẢ HAI ngành: báo thừa thì có người xem lại, báo thiếu
+Hợp ấy có BẢY nhánh (:func:`_seat_branches`): năm nhánh của hai cách đếm, em nhiều nguyện vọng duyệt bằng nút Phê duyệt cũ, tính ở
+nguyện vọng thứ nhất khi học vụ của nó CÙNG NĂM với hồ sơ (:func:`_part_a_first_choice`), và em đang giữ chỗ, tính ở ngành cuối đã
+chụp. Em có các khoá trỏ hai ngành khác nhau thì tính ở CẢ HAI ngành: báo thừa thì có người xem lại, báo thiếu
 thì vượt chỉ tiêu mà không ai hay. Vì vậy đừng dựa vào ``used`` ≥ hai số kia (em có hai nguyện vọng cùng ``admitted`` thì cách công bố
 đếm 2), ``used`` ≤ tổng hai số kia, hay ``used`` của nhóm = tổng ``used`` các học vụ của nhóm. Cổng chỉ tiêu ngành của Phê duyệt cũ /
 công bố và cảnh báo lúc ghi nhận Quyết định (:func:`_cell_warnings`) KHÔNG đọc ``used``: vẫn theo từng cách đếm.
@@ -66,7 +72,7 @@ chốt rút sau hoàn tiền) khoá CÙNG thứ tự — khoá năm chia sẻ (:
 ``admission_state_service.transition`` (:func:`check_quota_locked_for_transition`). Chỉ khoá — luật chặn / cảnh báo giữ nguyên.
 """
 from dataclasses import dataclass
-from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 import structlog
 from sqlalchemy import Integer, String, and_, cast, distinct, func, or_, select, text, tuple_, union_all
@@ -181,6 +187,12 @@ async def sessions_holding(db: AsyncSession, profile_ids: Iterable[int]) -> Dict
     return {profile_id: tuple(seats) for profile_id, seats in found.items()}
 
 
+def _in_part_a(ap) -> Tuple[Any, ...]:
+    """Ba điều kiện "hồ sơ đếm ở Phần A", MỘT chỗ cho mọi câu đếm: đang ở trạng thái chiếm chỗ, không có dòng Quyết định hiệu lực (em ấy
+    ở Phần B), không đang giữ chỗ (em ấy ở Phần C)."""
+    return ap.status.in_(OCCUPYING_STATUSES), no_effective_row(ap.id), no_seat_hold(ap.id)
+
+
 def _effective_row():
     """Dòng Quyết định còn hiệu lực — câu con riêng (biểu thức một nguồn, cột không bí danh)."""
     return (
@@ -209,13 +221,30 @@ def _part_b(group_column, *conditions, exclude_profile_id: Optional[int] = None)
     return q
 
 
+def _part_c(group_column, *conditions, exclude_profile_id: Optional[int] = None):
+    """Phần C, cùng khuôn :func:`_part_b`: ``count(DISTINCT hồ sơ)`` của dòng đang giữ chỗ (:func:`_held_rows`), khoá đếm là ô CUỐI chụp
+    ở dòng khoá (``final_*``) và năm của lần xét. ``group_column`` (cột của dòng khoá) ⇒ đếm theo nhóm; ``None`` ⇒ một số."""
+    r, p = models.AdmissionReviewRow, models.AdmissionProfile
+    counts = func.count(distinct(p.id))
+    q = (
+        (_held_rows(counts) if group_column is None else _held_rows(group_column, counts))
+        .join(p, p.id == r.profile_id)
+        .where(*conditions)
+    )
+    if exclude_profile_id is not None:
+        q = q.where(p.id != exclude_profile_id)
+    if group_column is not None:
+        q = q.group_by(group_column)
+    return q
+
+
 async def _scalar(db: AsyncSession, stmt) -> int:
     return int((await db.execute(stmt)).scalar_one() or 0)
 
 
 async def _sum(db: AsyncSession, *part) -> int:
     """F260: cộng các phần đếm (mỗi phần một ``select count``) trong MỘT câu SQL ⇒ MỘT ảnh chụp READ
-    COMMITTED cho cả A và B (câu con vô hướng dùng chung ảnh chụp của câu ngoài)."""
+    COMMITTED cho cả A, B và C (câu con vô hướng dùng chung ảnh chụp của câu ngoài)."""
     total = None
     for c in part:
         s = func.coalesce(c.scalar_subquery(), 0)
@@ -245,29 +274,40 @@ async def count_by_offering_year(
 ) -> int:
     """Phê duyệt cũ (ADM-026 — ``admission_service._assert_quota_or_bypass``): Phần A = hồ sơ chiếm chỗ theo
     ``lead.offering_id`` + ``admission_profile.academic_year`` (đúng truy vấn cũ); Phần B = dòng bộ
-    ``offering_id`` + ``academic_year`` CHỤP."""
-    ap = models.AdmissionProfile
-    a = (
-        select(func.count(ap.id))
-        .join(models.Lead, ap.lead_id == models.Lead.id)
-        .where(
-            models.Lead.offering_id == offering_id,
-            ap.academic_year == academic_year,
-            ap.status.in_(OCCUPYING_STATUSES),
-            no_effective_row(ap.id),
-        )
+    ``offering_id`` + ``academic_year`` CHỤP; Phần C = loại hình cuối chụp ở dòng khoá + năm của lần xét."""
+    a = _part_a_by_lead(
+        models.Lead.offering_id == offering_id,
+        models.AdmissionProfile.academic_year == academic_year,
+        exclude_profile_id=exclude_profile_id,
     )
-    if exclude_profile_id is not None:
-        a = a.where(ap.id != exclude_profile_id)
     b = _part_b(
         None,
         CouncilDocumentSetRow.offering_id == offering_id,
         CouncilDocumentSetRow.academic_year == academic_year,
         exclude_profile_id=exclude_profile_id,
     )
-    n = await _sum(db, a, b)
+    c = _part_c(
+        None,
+        models.AdmissionReviewRow.final_offering_id == offering_id,
+        models.AdmissionReviewSession.academic_year == academic_year,
+        exclude_profile_id=exclude_profile_id,
+    )
+    n = await _sum(db, a, b, c)
     await _report_missing_lock(db, CouncilDocumentSetRow.offering_id, "nganh_nam")
     return n
+
+
+def _part_a_by_lead(*conditions, exclude_profile_id: Optional[int] = None):
+    """Phần A theo cách đếm của Phê duyệt cũ: hồ sơ chiếm chỗ nối khách của nó, vì ngành ghi ở ``lead.offering_id``."""
+    ap = models.AdmissionProfile
+    q = (
+        select(func.count(ap.id))
+        .join(models.Lead, ap.lead_id == models.Lead.id)
+        .where(*conditions, *_in_part_a(ap))
+    )
+    if exclude_profile_id is not None:
+        q = q.where(ap.id != exclude_profile_id)
+    return q
 
 
 def _part_a_multi_choice(*conditions, exclude_profile_id: Optional[int]):
@@ -278,12 +318,7 @@ def _part_a_multi_choice(*conditions, exclude_profile_id: Optional[int]):
     q = (
         select(func.count(c.id))
         .join(ap, ap.id == c.admission_profile_id)
-        .where(
-            c.decision == "admitted",
-            ap.status.in_(OCCUPYING_STATUSES),
-            no_effective_row(ap.id),
-            *conditions,
-        )
+        .where(c.decision == "admitted", *_in_part_a(ap), *conditions)
     )
     if exclude_profile_id is not None:
         q = q.where(ap.id != exclude_profile_id)
@@ -302,8 +337,7 @@ def _part_a_legacy(path_condition, exclude_profile_id: Optional[int]):
     ap = models.AdmissionProfile
     q = select(func.count(ap.id)).where(
         ap.uses_choice_engine.is_(False),
-        ap.status.in_(OCCUPYING_STATUSES),
-        no_effective_row(ap.id),
+        *_in_part_a(ap),
         path_condition(_legacy_path_id(ap)),
     )
     if exclude_profile_id is not None:
@@ -334,8 +368,7 @@ def _part_a_first_choice(cell_condition):
             ap.uses_choice_engine.is_(True),
             c.display_order == first_order,
             ~has_admitted,
-            ap.status.in_(OCCUPYING_STATUSES),
-            no_effective_row(ap.id),
+            *_in_part_a(ap),
             cell_condition(path.academic_info_id, ap.academic_year),
         )
     )
@@ -352,6 +385,42 @@ def _distinct_profiles(*count_queries, correlate_to=None):
         branches = [q.correlate(correlate_to) for q in branches]
     occupants = union_all(*branches).subquery("occupants")
     return select(func.count(distinct(occupants.c.id)))
+
+
+class _SeatBranches(NamedTuple):
+    """Bảy nhánh của "đã dùng", mỗi nhánh một câu ``SELECT count`` hỏi "em nào chiếm chỗ ở tập học vụ này"."""
+
+    published: Any  #: công bố, nhiều nguyện vọng: đường xét của nguyện vọng trúng
+    published_legacy: Any  #: công bố, kiểu cũ: đường xét ghi ở ``applied_rules``
+    decided_by_major: Any  #: có Quyết định hiệu lực: học vụ chụp ở dòng bộ
+    approved: Any  #: Phê duyệt cũ: ngành ở khách + năm của hồ sơ
+    decided_by_offering: Any  #: có Quyết định hiệu lực: loại hình + năm chụp ở dòng bộ
+    first_choice: Any  #: nhiều nguyện vọng, chiếm chỗ mà chưa nguyện vọng nào trúng: nguyện vọng thứ nhất
+    held: Any  #: đang giữ chỗ: ngành cuối chụp ở dòng khoá
+
+
+def _seat_branches(major: Callable, offering_year: Callable, major_same_year: Callable) -> _SeatBranches:
+    """ĐỊNH NGHĨA DUY NHẤT của "em chiếm chỗ ở tập học vụ này": câu đếm một nhóm, câu đếm mọi học vụ và phép đối soát
+    (:func:`unclear_major_occupants`) đều dựng từ đây nên không thể hiểu khác nhau.
+
+    Nơi gọi nêu tập học vụ bằng ba phép thử, vì mỗi nhánh giữ một loại khoá: ``major(học vụ)``; ``offering_year(loại hình, năm)``;
+    ``major_same_year(học vụ, năm của hồ sơ)`` cho nguyện vọng thứ nhất, vốn chỉ tính khi học vụ cùng năm hồ sơ.
+
+    Đường xét kiểu cũ nối NGAY trong câu đếm (``path.id`` là khoá chính nên mỗi hồ sơ khớp tối đa một đường xét ⇒ ``count`` bằng bản
+    ``IN`` của :func:`count_by_academic_info`), không lồng thêm một cấp: lồng thì phép thử tương quan theo học vụ ở câu ngoài mất tác
+    dụng (xem :func:`academic_infos_count_statement`)."""
+    path, b = models.AdmissionPath, CouncilDocumentSetRow
+    return _SeatBranches(
+        published=_part_a_multi_choice(major(path.academic_info_id), exclude_profile_id=None).join(
+            path, path.id == models.AdmissionProfileChoice.admission_path_id
+        ),
+        published_legacy=_part_a_legacy(lambda column: path.id == column, None).where(major(path.academic_info_id)),
+        decided_by_major=_part_b(None, major(b.academic_info_id)),
+        approved=_part_a_by_lead(offering_year(models.Lead.offering_id, models.AdmissionProfile.academic_year)),
+        decided_by_offering=_part_b(None, offering_year(b.offering_id, b.academic_year)),
+        first_choice=_part_a_first_choice(major_same_year),
+        held=_part_c(None, major(models.AdmissionReviewRow.final_offering_academic_info_id)),
+    )
 
 
 async def part_a_cells_of_profiles(
@@ -373,7 +442,8 @@ async def part_a_cells_of_profiles(
     * kiểu cũ (:func:`_part_a_legacy`): đường xét ``applied_rules->>'admission_path_id'`` + học vụ của nó.
 
     ``counted_now`` = True (C2-1 — ô MẤT chỗ khi em được THÊM dòng hiệu lực, A → B): chỉ em ĐANG được đếm ở Phần A (thêm đúng
-    ``no_effective_row`` của các hàm đếm) — em đã có dòng hiệu lực thì không chiếm ô Phần A nào để mất.
+    ``no_effective_row``, ``no_seat_hold`` của các hàm đếm) — em đã có dòng hiệu lực, hay đang giữ chỗ, thì không chiếm ô Phần A nào
+    để mất.
 
     ``assume_occupying`` = True (F230 — :func:`profile_quota_cells`): BỎ điều kiện trạng thái — ô em SẼ / ĐÃ chiếm khi ở trạng
     thái chiếm chỗ, dùng cho đường làm em VÀO hoặc RA khỏi trạng thái chiếm chỗ (Phê duyệt, công bố, rút, trả về Nháp…).
@@ -389,7 +459,7 @@ async def part_a_cells_of_profiles(
     occupying = (
         (ap.id.in_(ids),)
         + (() if assume_occupying else (ap.status.in_(OCCUPYING_STATUSES),))
-        + ((no_effective_row(ap.id),) if counted_now else ())
+        + ((no_effective_row(ap.id), no_seat_hold(ap.id)) if counted_now else ())
     )
     ai_ids = set(
         (
@@ -431,7 +501,7 @@ async def count_by_academic_info(
 ) -> int:
     """Công bố — mức năm (``check_choice_admit_capacity`` Tier 1): Phần A = nguyện vọng trúng trên đường xét
     thuộc ``academic_info_id`` + hồ sơ kiểu cũ có đường xét thuộc nó; Phần B = dòng bộ ``academic_info_id``
-    CHỤP."""
+    CHỤP; Phần C = ngành cuối chụp ở dòng khoá."""
     path = models.AdmissionPath
     a1 = _part_a_multi_choice(
         path.academic_info_id == academic_info_id, exclude_profile_id=exclude_profile_id
@@ -445,7 +515,12 @@ async def count_by_academic_info(
         CouncilDocumentSetRow.academic_info_id == academic_info_id,
         exclude_profile_id=exclude_profile_id,
     )
-    n = await _sum(db, a1, a2, b)
+    c = _part_c(
+        None,
+        models.AdmissionReviewRow.final_offering_academic_info_id == academic_info_id,
+        exclude_profile_id=exclude_profile_id,
+    )
+    n = await _sum(db, a1, a2, b, c)
     await _report_missing_lock(db, CouncilDocumentSetRow.academic_info_id, "thong_tin_hoc_vu")
     return n
 
@@ -454,7 +529,8 @@ async def count_by_path(
     db: AsyncSession, *, admission_path_id: int, exclude_profile_id: Optional[int] = None
 ) -> int:
     """Công bố — mức đường xét (``check_choice_admit_capacity`` Tier 2): Phần A = nguyện vọng trúng trên
-    đường xét + hồ sơ kiểu cũ trỏ đường xét; Phần B = dòng bộ ``admission_path_id`` CHỤP."""
+    đường xét + hồ sơ kiểu cũ trỏ đường xét; Phần B = dòng bộ ``admission_path_id`` CHỤP; Phần C = đường xét cuối chụp ở
+    dòng khoá."""
     a1 = _part_a_multi_choice(
         models.AdmissionProfileChoice.admission_path_id == admission_path_id,
         exclude_profile_id=exclude_profile_id,
@@ -465,7 +541,12 @@ async def count_by_path(
         CouncilDocumentSetRow.admission_path_id == admission_path_id,
         exclude_profile_id=exclude_profile_id,
     )
-    n = await _sum(db, a1, a2, b)
+    c = _part_c(
+        None,
+        models.AdmissionReviewRow.final_admission_path_id == admission_path_id,
+        exclude_profile_id=exclude_profile_id,
+    )
+    n = await _sum(db, a1, a2, b, c)
     await _report_missing_lock(db, CouncilDocumentSetRow.admission_path_id, "duong_xet")
     return n
 
@@ -476,27 +557,23 @@ async def count_admitted_by_path(
     """Cột "approved" của ma trận chỉ tiêu (``quota_matrix_service._compute_funnel_counts``) — {đường xét:
     số}. Phần A = hai nhánh hôm nay của ma trận (M1 nguyện vọng trúng: ``count(DISTINCT hồ sơ)``; M2 kiểu cũ:
     so ``applied_rules->>'admission_path_id'`` DẠNG CHỮ, không ép kiểu); Phần B = dòng bộ
-    ``admission_path_id`` CHỤP. Các cột phễu khác KHÔNG đếm ở đây (giữ nguyên ở ma trận)."""
+    ``admission_path_id`` CHỤP; Phần C = đường xét cuối chụp ở dòng khoá. Các cột phễu khác KHÔNG đếm ở đây (giữ nguyên ở
+    ma trận)."""
     out: Dict[int, int] = {int(p): 0 for p in path_ids}
     if not out:
         return out
     ap = models.AdmissionProfile
     c = models.AdmissionProfileChoice
     rows = list(out)
-    # Khoá nhóm của ba nhánh ở DẠNG CHỮ (M2 so ``applied_rules`` dạng chữ, không ép kiểu — như cũ) để hợp
-    # được trong MỘT câu ``UNION ALL`` (F260: một ảnh chụp cho A và B).
+    # Khoá nhóm của bốn nhánh ở DẠNG CHỮ (M2 so ``applied_rules`` dạng chữ, không ép kiểu — như cũ) để hợp
+    # được trong MỘT câu ``UNION ALL`` (F260: một ảnh chụp cho A, B và C).
     m1 = (
         select(
             cast(c.admission_path_id, String),
             func.count(distinct(c.admission_profile_id)),
         )
         .join(ap, ap.id == c.admission_profile_id)
-        .where(
-            c.admission_path_id.in_(rows),
-            c.decision == "admitted",
-            ap.status.in_(OCCUPYING_STATUSES),
-            no_effective_row(ap.id),
-        )
+        .where(c.admission_path_id.in_(rows), c.decision == "admitted", *_in_part_a(ap))
         .group_by(c.admission_path_id)
     )
     fill_text = ap.applied_rules["admission_path_id"].astext
@@ -505,8 +582,7 @@ async def count_admitted_by_path(
         .where(
             ap.uses_choice_engine.is_(False),
             fill_text.in_([str(p) for p in rows]),
-            ap.status.in_(OCCUPYING_STATUSES),
-            no_effective_row(ap.id),
+            *_in_part_a(ap),
         )
         .group_by(fill_text)
     )
@@ -514,7 +590,9 @@ async def count_admitted_by_path(
         cast(CouncilDocumentSetRow.admission_path_id, String),
         CouncilDocumentSetRow.admission_path_id.in_(rows),
     )
-    for owner_id, n in (await db.execute(union_all(m1, m2, b))).all():
+    final_path = models.AdmissionReviewRow.final_admission_path_id
+    held = _part_c(cast(final_path, String), final_path.in_(rows))
+    for owner_id, n in (await db.execute(union_all(m1, m2, b, held))).all():
         try:
             pid = int(owner_id)
         except (TypeError, ValueError):
@@ -546,57 +624,33 @@ async def count_by_group(db: AsyncSession, *, group_id: int) -> Dict[str, int]:
     * ``used``: số EM KHÁC NHAU chiếm chỗ ở nhóm (:func:`_distinct_profiles`) — em tính ở hai ngành cùng nhóm thì nhóm tính MỘT.
 
     MỘT câu SQL (F260): mọi phần của ba số là câu con vô hướng của một câu ngoài ⇒ một ảnh chụp READ COMMITTED; không có ca một em
-    chuyển A↔B giữa hai câu đếm. Không khoá (nơi gọi khoá nếu cần — GĐ2-C khoá năm + mọi ngành của nhóm). Phần C (giữ chỗ của lần
-    xét đã khoá) THÊM ở GĐ2-C cùng bảng giữ chỗ."""
+    chuyển giữa ba phần A, B, C xen vào hai câu đếm. Không khoá: nơi gọi khoá nếu cần (chốt trần nhóm khoá dòng nhóm trước khi đếm)."""
     m = models.AdmissionQuotaGroupMember
     oai = models.OfferingAcademicInfo
-    path = models.AdmissionPath
     member_ai = select(m.offering_academic_info_id).where(m.group_id == group_id)
     member_pairs = (
         select(oai.offering_id, oai.academic_year)
         .join(m, m.offering_academic_info_id == oai.id)
         .where(m.group_id == group_id)
     )
-    # Cách đếm công bố (Σ count_by_academic_info): mỗi nguyện vọng / hồ sơ kiểu cũ thuộc ĐÚNG một học vụ ⇒ Σ theo thành
-    # viên = đếm trên tập thành viên; Phần B cộng theo TỪNG học vụ (``count(DISTINCT)`` mỗi ô rồi cộng).
-    pub_a1 = _part_a_multi_choice(path.academic_info_id.in_(member_ai), exclude_profile_id=None).join(
-        path, path.id == models.AdmissionProfileChoice.admission_path_id
-    )
-    pub_a2 = _part_a_legacy(
-        lambda column: column.in_(select(path.id).where(path.academic_info_id.in_(member_ai))), None
-    )
-    pub_b = _sum_of_groups(
-        _part_b(CouncilDocumentSetRow.academic_info_id, CouncilDocumentSetRow.academic_info_id.in_(member_ai))
-    )
-    # Cách đếm Phê duyệt cũ (Σ count_by_offering_year): Phần A theo ``lead.offering_id`` + năm của hồ sơ; Phần B theo cặp
-    # ngành + năm CHỤP ở dòng bộ, cộng theo từng cặp.
-    ap = models.AdmissionProfile
-    old_a = (
-        select(func.count(ap.id))
-        .join(models.Lead, ap.lead_id == models.Lead.id)
-        .where(
-            tuple_(models.Lead.offering_id, ap.academic_year).in_(member_pairs),
-            ap.status.in_(OCCUPYING_STATUSES),
-            no_effective_row(ap.id),
-        )
-    )
-    # Mọi thành viên cùng MỘT năm (khoá ngoại ghép năm) ⇒ nhóm theo ``offering_id`` = nhóm theo cặp (ngành, năm).
-    b = CouncilDocumentSetRow
-    old_b = _sum_of_groups(
-        _part_b(b.offering_id, tuple_(b.offering_id, b.academic_year).in_(member_pairs))
-    )
-    # Đã dùng: CHÍNH các câu trên (Phần B: cùng điều kiện, không chia theo ô vì chỉ hỏi "em nào") + nguyện vọng thứ nhất.
-    used = _distinct_profiles(
-        pub_a1,
-        pub_a2,
-        _part_b(None, b.academic_info_id.in_(member_ai)),
-        old_a,
-        _part_b(None, tuple_(b.offering_id, b.academic_year).in_(member_pairs)),
-        _part_a_first_choice(
-            lambda ai_id, year: tuple_(ai_id, year).in_(
-                select(m.offering_academic_info_id, m.academic_year).where(m.group_id == group_id)
-            )
+    branches = _seat_branches(
+        lambda ai_id: ai_id.in_(member_ai),
+        lambda offering_id, year: tuple_(offering_id, year).in_(member_pairs),
+        lambda ai_id, year: tuple_(ai_id, year).in_(
+            select(m.offering_academic_info_id, m.academic_year).where(m.group_id == group_id)
         ),
+    )
+    # Hai số đối chiếu cộng theo TỪNG thành viên. Phần A: mỗi nguyện vọng / hồ sơ kiểu cũ thuộc ĐÚNG một học vụ, mỗi hồ sơ đúng một cặp
+    # (ngành ở khách, năm) ⇒ Σ theo thành viên = đếm trên tập thành viên. Phần B, Phần C: ``count(DISTINCT)`` mỗi ô rồi cộng; mọi thành viên
+    # cùng MỘT năm (khoá ngoại ghép năm) ⇒ nhóm theo loại hình = nhóm theo cặp (loại hình, năm).
+    b, r, s = CouncilDocumentSetRow, models.AdmissionReviewRow, models.AdmissionReviewSession
+    decided_major = _sum_of_groups(_part_b(b.academic_info_id, b.academic_info_id.in_(member_ai)))
+    decided_offering = _sum_of_groups(_part_b(b.offering_id, tuple_(b.offering_id, b.academic_year).in_(member_pairs)))
+    held_major = _sum_of_groups(
+        _part_c(r.final_offering_academic_info_id, r.final_offering_academic_info_id.in_(member_ai))
+    )
+    held_offering = _sum_of_groups(
+        _part_c(r.final_offering_id, tuple_(r.final_offering_id, s.academic_year).in_(member_pairs))
     )
 
     def _sc(q):
@@ -606,9 +660,11 @@ async def count_by_group(db: AsyncSession, *, group_id: int) -> Dict[str, int]:
         (
             await db.execute(
                 select(
-                    (_sc(pub_a1) + _sc(pub_a2) + _sc(pub_b)).label("publish_count"),
-                    (_sc(old_a) + _sc(old_b)).label("approved_count"),
-                    _sc(used).label("used"),
+                    (
+                        _sc(branches.published) + _sc(branches.published_legacy) + _sc(decided_major) + _sc(held_major)
+                    ).label("publish_count"),
+                    (_sc(branches.approved) + _sc(decided_offering) + _sc(held_offering)).label("approved_count"),
+                    _sc(_distinct_profiles(*branches)).label("used"),
                 )
             )
         ).one()
@@ -628,10 +684,10 @@ async def count_by_academic_infos(
     ảnh chụp) — ``{id học vụ: {"publish_count", "approved_count", "used"}}``, ba số nguyên không âm.
 
     ``publish_count`` / ``approved_count`` của mỗi học vụ là ĐÚNG phép đếm của :func:`count_by_academic_info` (công bố) và
-    :func:`count_by_offering_year` (Phê duyệt cũ, theo ngành + năm CỦA học vụ) — cùng các phần ``_part_a_multi_choice`` /
-    ``_part_a_legacy`` / ``_part_b``, ghép như :func:`count_by_group` (câu con vô hướng TƯƠNG QUAN theo dòng
-    ``offering_academic_info``). ``used``: số EM KHÁC NHAU chiếm chỗ ở học vụ (:func:`_distinct_profiles`). Test khoá bằng nhau với hai
-    hàm ấy và với ``count_by_group`` (nhóm một thành viên).
+    :func:`count_by_offering_year` (Phê duyệt cũ, theo ngành + năm CỦA học vụ) — cùng các phần ``_part_a_*`` / ``_part_b`` /
+    ``_part_c``, ghép như :func:`count_by_group` (câu con vô hướng TƯƠNG QUAN theo dòng ``offering_academic_info``). ``used``: số EM
+    KHÁC NHAU chiếm chỗ ở học vụ (:func:`_distinct_profiles`). Test khoá bằng nhau với hai hàm ấy và với ``count_by_group`` (nhóm một
+    thành viên).
 
     Danh sách rỗng ⇒ ``{}``, không chạy câu nào. Học vụ không có trong CSDL ⇒ vắng khoá. Không khoá; không lọc học vụ đã xoá (nơi gọi
     quyết). Câu báo dòng bộ thiếu khoá đếm chạy như hai hàm gốc (lớp phụ, chỉ ghi log)."""
@@ -654,31 +710,16 @@ def academic_infos_count_statement(academic_info_ids: Sequence[int]):
     Codex 22-11 lượt 2 B-P5: bản trước đặt điều kiện học vụ của phần hồ sơ kiểu cũ trong câu con ``IN (SELECT path.id …)`` lồng
     THÊM một cấp ⇒ câu ấy không tương quan, ``FROM admission_path, offering_academic_info`` (tích Descartes) ⇒ một hồ sơ kiểu cũ ở
     X làm tăng cả Y. Nay đường xét nằm NGAY trong câu đếm (``path.id = applied_rules->>'admission_path_id'`` — cùng vị từ
-    ``_part_a_legacy``; ``path.id`` là khoá chính nên mỗi hồ sơ khớp tối đa một đường xét ⇒ ``count`` bằng bản ``IN`` của
-    :func:`count_by_academic_info`) và so ``path.academic_info_id = oai.id`` ở CÙNG cấp — như ``pub_a1``."""
+    ``_part_a_legacy``) và so ``path.academic_info_id = oai.id`` ở CÙNG cấp, như mọi nhánh khác (:func:`_seat_branches`)."""
     ids = sorted({int(i) for i in academic_info_ids})
     oai = models.OfferingAcademicInfo
-    path = models.AdmissionPath
-    ap = models.AdmissionProfile
-    b = CouncilDocumentSetRow
-    pub_a1 = _part_a_multi_choice(path.academic_info_id == oai.id, exclude_profile_id=None).join(
-        path, path.id == models.AdmissionProfileChoice.admission_path_id
+    branches = _seat_branches(
+        lambda ai_id: ai_id == oai.id,
+        lambda offering_id, year: and_(offering_id == oai.offering_id, year == oai.academic_year),
+        lambda ai_id, year: and_(ai_id == oai.id, year == oai.academic_year),
     )
-    pub_a2 = _part_a_legacy(lambda column: path.id == column, None).where(path.academic_info_id == oai.id)
-    pub_b = _part_b(None, b.academic_info_id == oai.id)
-    old_a = (
-        select(func.count(ap.id))
-        .join(models.Lead, ap.lead_id == models.Lead.id)
-        .where(
-            models.Lead.offering_id == oai.offering_id,
-            ap.academic_year == oai.academic_year,
-            ap.status.in_(OCCUPYING_STATUSES),
-            no_effective_row(ap.id),
-        )
-    )
-    old_b = _part_b(None, b.offering_id == oai.offering_id, b.academic_year == oai.academic_year)
-    first_choice = _part_a_first_choice(lambda ai_id, year: and_(ai_id == oai.id, year == oai.academic_year))
-    used = _distinct_profiles(pub_a1, pub_a2, pub_b, old_a, old_b, first_choice, correlate_to=oai)
+    r, s = models.AdmissionReviewRow, models.AdmissionReviewSession
+    held_offering = _part_c(None, r.final_offering_id == oai.offering_id, s.academic_year == oai.academic_year)
 
     def _sc(q):
         return func.coalesce(q.scalar_subquery().correlate(oai), 0)
@@ -686,9 +727,11 @@ def academic_infos_count_statement(academic_info_ids: Sequence[int]):
     return (
         select(
             oai.id.label("academic_info_id"),
-            (_sc(pub_a1) + _sc(pub_a2) + _sc(pub_b)).label("publish_count"),
-            (_sc(old_a) + _sc(old_b)).label("approved_count"),
-            _sc(used).label("used"),
+            (
+                _sc(branches.published) + _sc(branches.published_legacy) + _sc(branches.decided_by_major) + _sc(branches.held)
+            ).label("publish_count"),
+            (_sc(branches.approved) + _sc(branches.decided_by_offering) + _sc(held_offering)).label("approved_count"),
+            _sc(_distinct_profiles(*branches, correlate_to=oai)).label("used"),
         )
         .where(oai.id.in_(ids))
         .order_by(oai.id)

@@ -885,7 +885,8 @@ async def _count_quota_occupying_profiles(
 
     F230 chặng 2b: đếm qua MỘT helper ``quota_occupancy_service.count_by_offering_year``
     = Phần A (hồ sơ chiếm chỗ theo ``lead.offering_id`` + năm như cũ, KHÔNG có dòng
-    Quyết định hiệu lực) + Phần B (dòng Quyết định hiệu lực theo khoá CHỤP ở dòng bộ).
+    Quyết định hiệu lực, KHÔNG đang giữ chỗ) + Phần B (dòng Quyết định hiệu lực theo khoá
+    CHỤP ở dòng bộ) + Phần C (em đang giữ chỗ theo ngành cuối CHỤP ở dòng khoá).
     """
     return await _qos.count_by_offering_year(
         db,
