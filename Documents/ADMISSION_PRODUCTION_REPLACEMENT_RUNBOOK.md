@@ -1405,6 +1405,7 @@ Dừng dở ở đâu cũng vậy (bước đỏ, Docker treo, rớt mạng, t�
 - Báo đang có lượt deploy hay lượt đổi bản khác ⇒ script in ra ai đang giữ khoá. Chờ nó xong rồi chạy lại, đừng giết nó.
 - Báo `chính cửa sổ lệnh này đang giữ khoá` ⇒ cửa sổ ấy đã chạy Step 0 của §8.1: `exec 9>&-` rồi chạy lại.
 - Báo Docker lỗi hoặc không trả lời ⇒ `systemctl status docker`; Docker trả lời lại rồi mới chạy lại.
+- Báo `không có container redis` ⇒ có người đã xoá nó. Chưa có gì bị đổi. Chép nguyên lệnh script in ngay dưới dòng ấy để tạo lại nó, rồi chạy lại đúng lệnh vừa gõ: dữ liệu của redis nằm ở volume nên container mới dùng tiếp được. Thiếu container postgres, hay có hơn một container của một trong hai dịch vụ ấy, thì báo owner, đừng tự tạo lại, đừng xoá cái nào.
 - Dòng `[NGINX-NEN]` báo đỏ ⇒ máy thiếu ảnh nền nginx của bản đích mà không kéo về được. Chưa có gì bị đổi: nối lại được mạng ngoài rồi chạy lại.
 - Bước nginx đỏ sau khi bốn dịch vụ ứng dụng đã đổi ⇒ trang web vẫn chạy, bằng nginx của bản vừa rời. Báo `candidate KHÔNG mang cấu hình của cây nguồn hiện tại` thì chạy lại vẫn đỏ: ảnh nginx của bản đích từng được dựng từ một `nginx/` có sửa tay, hoặc cần đóng băng được gạt lúc HEAD đã sang bản khác. Đừng dựng lại ảnh theo lệnh mà dòng ấy gợi ý, nó dựng từ `nginx/` của HEAD. Chạy lệnh kia để về trọn bản vừa rời, rồi báo owner.
 - Báo `máy đang ở bản … không phải bản nào của tag` ⇒ lấy nhầm tag: dùng tag bắt đầu bằng đúng những chữ mà dòng ấy in ra, trừ khi chính tag ấy vừa báo `CSDL đang ở mốc …`: lúc ấy làm theo gạch của câu đó.

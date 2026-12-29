@@ -15,7 +15,7 @@
 # đang sửa dở còn nguyên, và lùi xong thì deploy bản đã sửa theo đường thường, không có gì phải trả lại trước.
 #
 # Script này chỉ xếp thứ tự và đo. Bốn dịch vụ ứng dụng và marker do `rollback-up.sh` đổi, nginx do `nginx-apply.sh` đổi.
-# Không khôi phục CSDL, không `alembic downgrade`, không dựng lại postgres hay redis.
+# Không khôi phục CSDL, không `alembic downgrade`, không tạo cũng không dựng lại postgres hay redis.
 # =============================================================================
 set -euo pipefail
 
@@ -34,6 +34,7 @@ STEP_LIMIT=900  # giây cho một script con
 STEP_GRACE=60   # từ TERM tới KILL, để script con kịp dọn thứ nó dựng
 DOCKER_LIMIT=60 # giây cho một lệnh Docker gọi thẳng ở đây
 STEADY=30       # giây một dịch vụ phải chạy liền thì mới tính là đã lên
+DB_LIMIT=300    # giây đợi postgres và redis trả lời được
 
 OPS=/opt/qlts-ops/rollback
 LOCK=/run/lock/qlts-deploy.lock
@@ -213,6 +214,19 @@ containers() {
         --filter "label=com.docker.compose.service=$3"
 }
 
+# Mã container của postgres và redis. Script này không tạo cái nào: thiếu hay thừa thì dừng ngay ở đây, trước các bước tốn thời gian.
+# Container của `compose run` không tính, ứng dụng không nối tới nó.
+declare -A DATABASE
+for service in postgres redis; do
+    DATABASE[$service]=$(containers -aq False "$service") || stop "không hỏi được Docker về container của $service"
+    case "$service ${DATABASE[$service]}" in
+        *$'\n'*) stop "có hơn một container $service, không biết cái nào đang giữ dữ liệu. Đừng xoá cái nào, báo owner" ;;
+        "redis ") stop "không có container redis. Dữ liệu của nó nằm ở volume redis_data: tạo lại nó bằng lệnh dưới đây, rồi chạy lại đúng lệnh vừa gõ
+(cd $PWD && ${COMPOSE[*]} up -d --no-build --wait redis)" ;;
+        "postgres ") stop "không có container postgres, chỉ có container của một lệnh chạy một lần. Đừng tự tạo lại nó, báo owner" ;;
+    esac
+done
+
 # marker_sha <tệp>: bản mà marker ghi, rỗng khi marker hỏng khuôn. Cùng luật với Step 3b của deploy.sh: dễ hơn thì `to-old` báo
 # HOÀN TẤT rồi lượt deploy bản đã sửa lại dừng.
 marker_sha() {
@@ -338,12 +352,19 @@ latest_tag() {
     } | sort | tail -n 1 | cut -d ' ' -f 2
 }
 
-# postgres, redis: đang dừng thì bật lại đúng container ấy, đang chạy thì để yên. `rollback-up.sh apply` mang `--no-deps` nên không tự
-# làm việc này. Rồi hỏi CSDL có đủ migration của bản đích không. Thiếu là nó đã được khôi phục từ một bản sao cũ hơn (RUNBOOK §8.1): đưa
-# bản đích lên lúc ấy là chạy mã mới trên lược đồ cũ, mà nhìn container và marker thì không thấy.
+# postgres, redis: đang dừng thì bật lại đúng container ấy, đang chạy thì để yên, rồi đợi cả hai trả lời được. `rollback-up.sh apply` mang
+# `--no-deps` nên không tự làm việc này. Không dùng `compose up`: `--no-recreate` chỉ giữ container đang có, thiếu thì nó vẫn tạo mới. Rồi
+# hỏi CSDL có đủ migration của bản đích không. Thiếu là nó đã được khôi phục từ một bản sao cũ hơn (RUNBOOK §8.1): đưa bản đích lên lúc ấy
+# là chạy mã mới trên lược đồ cũ, mà nhìn container và marker thì không thấy.
 databases_ready() {
-    local at parents head
-    step "${COMPOSE[@]}" up -d --no-recreate --no-build --wait postgres redis || exit 1
+    local at parents head service deadline=$((SECONDS + DB_LIMIT))
+    for service in postgres redis; do
+        docker start "${DATABASE[$service]}" > /dev/null || stop "không bật lại được container $service, xem lỗi Docker ở trên"
+        until [ "$(docker inspect -f '{{.State.Health.Status}}' "${DATABASE[$service]}")" = healthy ]; do
+            [ "$SECONDS" -lt "$deadline" ] || stop "đợi $DB_LIMIT giây mà $service vẫn chưa trả lời được, xem \`docker logs\` của nó"
+            sleep 2
+        done
+    done
     # Đòi khoá ngoại nhiều hơn số bảng, lúc bình thường là gần gấp đôi: `pg_restore` dựng chúng sau cùng, nên đứt giữa chừng thì mốc đã
     # có mà nhiều bảng còn trống, khoá ngoại chỉ còn vài cái của những bảng không có trong bản sao.
     # shellcheck disable=SC2016 # hai biến là của container postgres

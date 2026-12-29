@@ -5829,6 +5829,7 @@ def test_moi_loi_goi_nginx_apply_deu_co_build_nginx_dung_truoc():
 # nguyên từng byte không. Kho git là thật (hai commit); docker, curl và bốn script con là bản giả, giữ trạng thái máy trong tệp.
 # `flock` là bản giả, trừ các ca về khoá. Kết luận đọc từ trạng thái ấy, không từ dòng chữ script in ra.
 _NAM_DICH_VU = ("backend", "celery-beat", "celery-worker", "frontend", "nginx")
+_HAI_CSDL = ("postgres", "redis")
 # Đường dẫn máy chủ mà script ghi cứng ⇒ chỗ thay trong thư mục tạm.
 _DUONG_MAY_CHU = {"/opt/qlts-ops/rollback": "ops", "/run/lock/qlts-deploy.lock": "khoa"}
 # Mã ảnh ⇒ tên đọc được. `cu`, `moi` là hai bản; `dung-lai` là CHÍNH bản mới được dựng thêm lần nữa: cùng nội dung, khác mã.
@@ -5922,8 +5923,8 @@ dung_cum
 lan=-2; [ "$(grep -c '^rollback-up apply' "$GOC/lenh.log")" != 1 ] || lan=""
 hong "truoc-up$lan"
 # Thiếu `--no-deps` thì Compose đi theo `depends_on` tới CSDL, và dựng lại nó khi tệp Compose khai khác.
-[ "$2" = --no-deps ] || echo dung-lai > "$MAY/csdl"
-[ "$(cat "$MAY/csdl")" != exited ] || { echo "giả: backend không nối được CSDL" >&2; exit 1; }
+[ "$2" = --no-deps ] || echo "running dung-lai" | tee "$MAY/postgres" > "$MAY/redis"
+! grep -q '^exited ' "$MAY/postgres" "$MAY/redis" || { echo "giả: backend không nối được CSDL" >&2; exit 1; }
 trap '[ ! -e "$MARKER" ] || mv "$MARKER" "$MARKER.stale-$(date -u +%Y%m%dT%H%M%SZ)-$$"' EXIT
 # Biến của backend theo luật gộp của Compose: tệp lùi bản THẬT của kho thắng `.env.production`.
 co=$(awk '/^  [a-z-]+:$/ {s = $1} s == "backend:" && $1 == "RUN_MIGRATIONS_ON_STARTUP:" {gsub(/"/, "", $2); print $2}' docker-compose.rollback.yml)
@@ -6029,17 +6030,40 @@ case "$*" in
     "$D ps -aq --status created "*)
         hong hoi-tao-do
         for s in "${@:12}"; do ! grep -qx "$s" "$MAY/do-dang" || echo "tam-$s"; done ;;
-    "$D ps -aq postgres") hong docker; [ -e "$GOC/hong/sai-cum" ] || echo cid-postgres ;;
-    "$D up -d --no-recreate --no-build --wait postgres redis") hong csdl; echo running > "$MAY/csdl" ;;
+    "$D ps -aq postgres")
+        hong docker
+        [ ! -e "$GOC/hong/sai-cum" ] || exit 0
+        grep -q '^khong-co' "$MAY/postgres" || echo cid-postgres
+        [ ! -e "$MAY/mot-lan-postgres" ] || echo mot-lan-postgres ;;
+    # Như Compose thật: `--no-recreate` giữ container đang có, còn thiếu cái nào thì vẫn tạo cái ấy; `--wait` đỏ khi có cái không khoẻ.
+    "$D up -d --no-recreate --no-build --wait "* | "$D up -d --no-build --wait "*)
+        for s in postgres redis; do
+            [[ "$* " == *" $s "* ]] || continue
+            case "$(cat "$MAY/$s") $*" in
+                khong-co*) echo "running tao-moi" > "$MAY/$s" ;;
+                *--no-recreate*) sed -i 's/^exited/running/' "$MAY/$s" ;;
+                *) echo "running dung-lai" > "$MAY/$s" ;;
+            esac
+            [ ! -e "$GOC/hong/khong-khoe-$s" ] || { echo "container $s is unhealthy" >&2; exit 1; }
+        done ;;
+    # Đang chạy thì không làm gì. Vừa bật thì Docker báo `starting` cho tới lần kiểm sức khoẻ đầu tiên.
+    "start cid-postgres" | "start cid-redis")
+        s="${cuoi#cid-}"; hong "bat-$s"
+        ! grep -q '^exited ' "$MAY/$s" || { sed -i 's/^exited/running/' "$MAY/$s"; : > "$MAY/vua-bat-$s"; } ;;
+    "inspect -f {{.State.Health.Status}} cid-"*)
+        s="${cuoi#cid-}"
+        if rm "$MAY/vua-bat-$s" 2>/dev/null; then echo starting
+        elif [ -e "$GOC/hong/khong-khoe-$s" ] || ! grep -q '^running ' "$MAY/$s"; then echo unhealthy
+        else echo healthy; fi ;;
     # Biến của tài khoản và tên CSDL chỉ có trong container.
     "$D exec -T postgres sh -c "*)
-        [ "$(cat "$MAY/csdl")" = running ] || { echo "giả: postgres không chạy" >&2; exit 1; }
+        [ "$(cat "$MAY/postgres")" = "running goc" ] || { echo "giả: postgres không chạy" >&2; exit 1; }
         POSTGRES_USER=nguoi-dung POSTGRES_DB=kho-du-lieu bash -c "$cuoi" ;;
     # Như Compose thật: `ps -a` kể cả container của lệnh chạy một lần.
     "$D ps -aq "*) grep -q '^khong-co' "$MAY/$cuoi" || echo "cid-$cuoi"; [ "$cuoi" != backend ] || [ ! -s "$MAY/mot-lan" ] || echo mot-lan ;;
     "ps -q "* | "ps -aq "* | "ps --format={{.Names}}: {{.Command}}, {{.RunningFor}} "*)
         s="${cuoi##*=}"
-        case "$*" in *oneoff=True*) hong hoi-mot-lan ;; *) hong hoi-container ;; esac
+        case "$*" in *oneoff=True*) hong hoi-mot-lan ;; *) hong "hoi-container-$s" ;; esac
         if [[ "$*" != *oneoff=True* ]]; then
             grep -qE '^(running|restarting) ' "$MAY/$s" && echo "cid-$s"
             [ "$2" = -q ] || { grep -q '^exited ' "$MAY/$s" && echo "cid-$s"; grep -qx "$s" "$MAY/do-dang" && echo "tam-$s"; }
@@ -6050,9 +6074,10 @@ case "$*" in
             case "$2" in --format=*) ten="dcg-mig-gia: \"$lenh\", 3 minutes ago" ;; *) ten=mot-lan ;; esac
             [ "$2" != -aq ] && ! grep -q running "$MAY/mot-lan" || echo "$ten"
         fi
+        [[ "$*" == *oneoff=False* ]] || [ "$s" != postgres ] || [ ! -e "$MAY/mot-lan-postgres" ] || echo mot-lan-postgres
         [ ! -s "$MAY/cum-khac" ] || [[ "$*" == *"compose.project=repo "* ]] || echo "khac-$s"
         exit 0 ;;
-    'inspect -f {{index .Config.Labels "com.docker.compose.project"}} cid-postgres') hong ten-cum; echo repo ;;
+    'inspect -f {{index .Config.Labels "com.docker.compose.project"}} '*-postgres) hong ten-cum; echo repo ;;
     "$D rm -f "*)
         for s in "${@:10}"; do
             sed -i "/^$s\$/d" "$MAY/do-dang"
@@ -6141,7 +6166,8 @@ class _MayGia:
         _ghi_tep(goc / "may" / "do-dang", "")
         _ghi_tep(goc / "may" / "mot-lan", "")  # container của một lệnh `compose run` backend: rỗng là không có
         _ghi_tep(goc / "may" / "cum-khac", "")  # một cụm Compose khác trên cùng máy, trùng tên dịch vụ: rỗng là không có
-        _ghi_tep(goc / "may" / "csdl", "running\n")
+        for s in _HAI_CSDL:
+            _ghi_tep(goc / "may" / s, "running goc\n")  # `goc`: chính container của máy, chưa ai dựng lại hay tạo cái khác thay nó
         self.dat_moc("moc_moi")
         self.dat_container("moi", *_NAM_DICH_VU)
         self.dat_co("true")
@@ -6288,7 +6314,7 @@ class _MayGia:
             "marker": re.findall(r"^# deployed-sha\t(.*)$", _doc(self.marker), re.M) if self.marker.is_file() else None,
             "web": (self.goc / "may" / "nginx-biet-dia-chi").is_file(),
             "do_dang": _doc(self.goc / "may" / "do-dang").split(),
-            "csdl": _doc(self.goc / "may" / "csdl").strip(),
+            "csdl": {s: _doc(self.goc / "may" / s).strip() for s in _HAI_CSDL},
         }
 
     def chua_thay_chay_lien(self) -> list[str]:
@@ -6305,7 +6331,7 @@ class _MayGia:
             "marker": [self.sha[ban]],
             "web": True,
             "do_dang": [],
-            "csdl": "running",
+            "csdl": dict.fromkeys(_HAI_CSDL, "running goc"),
         }
 
 
@@ -6436,7 +6462,7 @@ def test_doi_ban_marker_giu_ma_container_cu_van_la_tron_ban(tmp_path):
 
 @_can_bash_va_git
 @pytest.mark.parametrize("cho, cach", [
-    *((cho, "treo") for cho in ("preflight", "dang-lap", "anh-nen", "csdl", "truoc-up", "thay-frontend", "nginx-truoc", "truoc-up-2")),
+    *((cho, "treo") for cho in ("preflight", "dang-lap", "anh-nen", "truoc-up", "thay-frontend", "nginx-truoc", "truoc-up-2")),
     ("thay-frontend", "li")])
 def test_doi_ban_buoc_nao_treo_cung_tu_dung_roi_chay_lai_duoc(tmp_path, cho, cach):
     may = _MayGia(tmp_path, STEP_LIMIT=3, STEP_GRACE=2)
@@ -6813,11 +6839,48 @@ def test_doi_ban_khong_giu_duoc_ban_moi_thi_bao_truoc_va_khong_xui_chay_to_new(t
 @pytest.mark.parametrize("truoc, lenh", [([], "to-old"), (["to-old"], "to-new"), ([], "to-new")], ids=["to-old", "to-new", "da-o-tron-ban"])
 def test_doi_ban_csdl_dang_dung_thi_bat_lai_dung_container_ay(tmp_path, truoc, lenh):
     """`/health` không hỏi CSDL, nên năm dịch vụ ở trọn bản và trang web vào được chưa nói lên là CSDL đang chạy."""
-    may = _MayGia(tmp_path)
+    may = _MayGia(tmp_path, DB_LIMIT=30)
     for lenh_truoc in truoc:
         _phai_dat(may, lenh_truoc)
-    _ghi_tep(tmp_path / "may" / "csdl", "exited\n")
+    for s in _HAI_CSDL:
+        _ghi_tep(tmp_path / "may" / s, "exited goc\n")
     _phai_dat(may, lenh)
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("dich_vu", _HAI_CSDL)
+def test_doi_ban_csdl_chay_ma_khong_tra_loi_duoc_thi_dung_khi_chua_doi_gi(tmp_path, dich_vu):
+    may = _MayGia(tmp_path, DB_LIMIT=2)
+    may.hong(f"khong-khoe-{dich_vu}")
+    _phai_dung_khi_chua_doi_gi(may, f"đợi 2 giây mà {dich_vu} vẫn chưa trả lời được", "to-old")
+    may.het_hong()
+    may.dat_script()
+    _phai_dat(may, "to-old")
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("lenh", ["to-old", "to-new"])
+def test_doi_ban_thieu_container_redis_thi_dung_som_va_in_lenh_tao_lai_no(tmp_path, lenh):
+    may, redis = _MayGia(tmp_path), tmp_path / "may" / "redis"
+    _ghi_tep(redis, "khong-co\n")
+    kq = _phai_dung_khi_chua_doi_gi(may, "không có container redis", lenh)
+    assert may.goi == [], f"phải biết trước các bước tốn thời gian: {may.goi}"
+    tao_lai = re.search(r"(?m)^\(cd .* redis\)$", kq.stderr)
+    assert tao_lai, _ra(kq)
+    subprocess.run([_BASH, "-c", f'PATH="$(cd bin && pwd):$PATH"\n{tao_lai[0]}'], cwd=str(tmp_path), timeout=30, check=True)
+    assert _doc(redis) == "running tao-moi\n", "chạy đúng lệnh vừa in ra mà vẫn chưa có container redis"
+    _ghi_tep(redis, "running goc\n")  # người trực đã tạo: từ đây nó là container của máy
+    _phai_dat(may, lenh)
+
+
+@_can_bash_va_git
+def test_doi_ban_chi_con_container_postgres_cua_lenh_chay_mot_lan_thi_dung(tmp_path):
+    """Nó cũng mang tên dịch vụ ấy, mà ứng dụng không nối tới nó. Đừng xúi tạo lại postgres: hai postgres cùng ghi một volume là hỏng CSDL."""
+    may = _MayGia(tmp_path)
+    _ghi_tep(tmp_path / "may" / "postgres", "khong-co\n")
+    _ghi_tep(tmp_path / "may" / "mot-lan-postgres", "")
+    kq = _phai_dung_khi_chua_doi_gi(may, "không có container postgres, chỉ có container của một lệnh chạy một lần", "to-old")
+    assert may.goi == [] and "up -d" not in kq.stderr, _ra(kq)
 
 
 @_can_bash_va_git
@@ -7340,7 +7403,12 @@ _CHUA_KHOI_PHUC = "không đọc được mốc lược đồ của CSDL, hoặc
     pytest.param(lambda m: m.hong("anh-nen", "do"), "giả: anh-nen đỏ", ["to-old"], {}, id="khong-keo-duoc-anh-nen"),
     *(pytest.param(lambda m, c=cho: m.hong(c, "do"), "không dựng được cây riêng", ["to-old"], {}, id=f"git-khong-ra-duoc-{cho}")
       for cho in ("lay-nginx", "lay-compose")),
-    pytest.param(lambda m: m.hong("csdl", "do"), "giả: csdl đỏ", ["to-old"], {}, id="csdl-khong-len"),
+    *(pytest.param(lambda m, s=s: m.hong(f"bat-{s}", "do"), f"không bật lại được container {s}", ["to-old"], {}, id=f"csdl-khong-len-{s}")
+      for s in _HAI_CSDL),
+    *(pytest.param(lambda m, s=s: _ghi_tep(m.goc / "may" / "do-dang", f"{s}\n"), f"có hơn một container {s}", ["to-old"], {}, id=f"hai-container-{s}")
+      for s in _HAI_CSDL),
+    pytest.param(lambda m: m.hong("hoi-container-redis", "do"), "không hỏi được Docker về container của redis", ["to-old"], {},
+                 id="khong-hoi-duoc-container-redis"),
     pytest.param(lambda m: m.hong("doc-moc", "do"), _CHUA_KHOI_PHUC, ["to-old"], {}, id="khong-doc-duoc-moc"),
     pytest.param(lambda m: m.dat_moc(), _CHUA_KHOI_PHUC, ["to-old"], {}, id="bang-moc-khong-co-dong-nao"),
     pytest.param(lambda m: m.hong("doc-migration", "do"), "không đọc được các migration của bản", ["to-old"], {}, id="khong-doc-duoc-migration"),
@@ -7349,7 +7417,7 @@ _CHUA_KHOI_PHUC = "không đọc được mốc lược đồ của CSDL, hoặc
     pytest.param(lambda m: m.hong("ten-cum", "do"), "không đọc được tên cụm Compose", ["to-old"], {}, id="khong-doc-duoc-ten-cum"),
     pytest.param(lambda m: m.hong("hoi-mot-lan", "do"), "không hỏi được Docker có migration nào còn chạy", ["to-old"], {},
                  id="khong-hoi-duoc-migration"),
-    pytest.param(lambda m: [m.tag_lui(_TAG_SAU_CUNG), m.hong("hoi-container", "do")], "không hỏi được Docker về container của", ["to-old"], {},
+    pytest.param(lambda m: [m.tag_lui(_TAG_SAU_CUNG), m.hong("hoi-container-backend", "do")], "không hỏi được Docker về container của backend", ["to-old"], {},
                  id="khong-hoi-duoc-may-con-nguyen"),
     pytest.param(lambda m: (m.goc / "ops" / "last-switch").mkdir(), "không ghi được", ["to-old"], {}, id="khong-ghi-duoc-luot-doi-ban"),
     pytest.param(None, "cách dùng", ["before-deploy"], {}, id="lenh-da-bo"),
@@ -7440,7 +7508,7 @@ def test_muc_8_5_loi_bao_nao_duoc_giai_thich_cung_la_loi_script_dang_in():
     script = _doc(_GOC / "scripts" / "rollback-keep-data.sh")
     script = script.replace("$STEADY", re.search(r"(?m)^STEADY=(\d+)", script)[1])
     loi = re.findall(r"(?m)^- (?:Báo|`to-new` báo)[^`\n]*`([^`]+)` ⇒", _muc_8_5())
-    assert len(loi) == 9, loi
+    assert len(loi) == 10, loi
     la = [c for c in loi if not re.search(".*".join(re.escape(k) for k in c.split("…")), script)]
     assert not la, f"script không in câu nào như vậy: {la}"
     deploy = _doc(_GOC / "scripts" / "deploy.sh")
