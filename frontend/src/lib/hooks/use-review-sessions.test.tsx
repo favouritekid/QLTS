@@ -17,7 +17,7 @@
  *    ma trận ĐỎ.
  * 5. S2 — bảng tổng (`outcome`) và số em trên Quyết định cũ (`caps`) theo CÙNG khuôn, và được làm mới sau mọi thao tác ghi trên lần xét; năm
  *    thao tác ghi mới cũng làm mới tất cả. Chi tiết em đang mở (M2) tải lại sau khi ghi / bỏ lựa chọn, điều chỉnh, nhưng KHÔNG sau khi bỏ
- *    chính em ấy (tải lại chỉ ra 404). Biến thể phá: đổi `refreshAfterDecisionWrite` thành `refreshAfterReviewWrite` ⇒ 4 ca M2 ĐỎ; thêm M2
+ *    chính em ấy (tải lại chỉ ra 404). Biến thể phá: đổi `refreshAfterResultChange` thành `refreshAfterReviewWrite` ⇒ 5 ca M2 ĐỎ; thêm M2
  *    vào `refreshAfterReviewWrite` ⇒ ca "bỏ em" ĐỎ.
  */
 import type { ReactNode } from "react"
@@ -504,7 +504,7 @@ describe("S2 — chi tiết em đang mở (M2) sau một thao tác ghi", () => {
     return { dem, ...r }
   }
 
-  it.each(CA_GHI_MOT_EM)("$ten ⇒ tải lại", async (ca) => {
+  it.each([...CA_GHI_MOT_EM, ...CA_GHI.filter((ca) => ca.ten.startsWith("E6"))])("$ten ⇒ tải lại", async (ca) => {
     server.use((ca.method === "put" ? http.put : http.post)(ca.url, () => ca.thanhCong()))
     const { dem, result, unmount } = dungKhung(ca.dung)
     await waitFor(() => expect(result.current.e3.isSuccess && result.current.m2.isSuccess).toBe(true))

@@ -144,7 +144,8 @@ function OutcomeBody({ data }: { data: ReviewOutcome }) {
               <TableCell>—</TableCell>
               <TableCell>—</TableCell>
               <TableCell>
-                {other.paper_total}
+                {/* Không có dòng nào trên giấy: "0" ở cột này đọc thành đóng tuyệt đối. */}
+                {other.paper_total === 0 && !other.differs ? "—" : other.paper_total}
                 {other.differs ? (
                   <Badge variant="warning" className="ml-2">
                     {DIFFERS_LABEL}

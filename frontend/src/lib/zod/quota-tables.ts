@@ -18,8 +18,8 @@ export const groupUsageSchema = z
     publish_count: z.number().int(),
     approved_count: z.number().int(),
     used: z.number().int(),
-    /** Số em đang giữ chỗ ở lần xét đã khoá, đã nằm trong `used`. */
-    held: z.number().int(),
+    /** Số em đang giữ chỗ ở lần xét đã khoá, đã nằm trong `used`. Máy chủ bản trước chưa có khoá này. */
+    held: z.number().int().default(0),
   })
   .strict()
 

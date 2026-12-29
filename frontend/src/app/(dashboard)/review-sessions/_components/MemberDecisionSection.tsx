@@ -5,7 +5,12 @@
  * cờ, số do máy chủ trả.
  */
 import { ReviewSelectionPicker, type AnswerDraft } from "@/components/admission-review/ReviewSelectionPicker"
-import { NO_SECRETARY_QUESTION, decisionSourceLabel, seatTieText } from "@/lib/review-selections/messages"
+import {
+  RUN_RULE_OUTDATED_FACT,
+  RUN_RULE_OUTDATED_MESSAGE,
+  decisionSourceLabel,
+  seatTieText,
+} from "@/lib/review-selections/messages"
 import type { MemberDecision } from "@/lib/zod/review-decision"
 import type { SecretaryQuestion } from "@/lib/zod/review-selections"
 import type { ReviewMemberDetail } from "@/lib/zod/review-sessions"
@@ -57,8 +62,11 @@ export function MemberDecisionSection({
         </p>
       ))}
 
+      {/* Câu "loại khỏi lần này" luôn có mặt; máy chủ chỉ trả rỗng khi lượt kiểm tính theo luật xét cũ. */}
       {decision.questions.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{NO_SECRETARY_QUESTION}</p>
+        <p className="text-sm text-muted-foreground" data-testid="cau-hoi-luat-cu">
+          {decision.can_answer ? RUN_RULE_OUTDATED_MESSAGE : RUN_RULE_OUTDATED_FACT}
+        </p>
       ) : (
         decision.questions.map((q) => (
           <ReviewSelectionPicker

@@ -1,6 +1,6 @@
 /**
  * GĐ2-C C2 — React Query cho lựa chọn của Ban thư ký; S2 — bỏ lựa chọn và điều chỉnh của Admin. Ghi xong HAY lỗi (409 cũ / đã đổi, 404)
- * ⇒ làm mới lựa chọn của lần xét, lần xét, bảng tổng và chi tiết em đang mở (`refreshAfterDecisionWrite`).
+ * ⇒ làm mới lựa chọn của lần xét, lần xét, bảng tổng và chi tiết em đang mở (`refreshAfterResultChange`).
  */
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query"
 import axios from "axios"
@@ -13,7 +13,7 @@ import {
   putReviewAdjustment,
   putReviewSelection,
 } from "@/lib/api/review-selections"
-import { refreshAfterDecisionWrite } from "@/lib/hooks/use-review-sessions"
+import { refreshAfterResultChange } from "@/lib/hooks/use-review-sessions"
 import type {
   AdjustmentClearBody,
   AdjustmentPutBody,
@@ -56,7 +56,7 @@ export function useReviewSelectionHistory(sessionId: number, profileId: number, 
 /** Chung cho bốn thao tác dưới, gọi khi thao tác KẾT THÚC bất kể kết quả (GĐ2-B đính chính 1 §1, đính chính 2 §1). */
 function refreshSelections(queryClient: QueryClient, sessionId: number): void {
   void queryClient.invalidateQueries({ queryKey: reviewSelectionKeys.session(sessionId) })
-  refreshAfterDecisionWrite(queryClient, sessionId)
+  refreshAfterResultChange(queryClient, sessionId)
 }
 
 export function usePutReviewSelection(sessionId: number) {

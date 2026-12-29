@@ -5,7 +5,7 @@ import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/re
 import { delay, http, HttpResponse } from "msw"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { NO_SECRETARY_QUESTION } from "@/lib/review-selections/messages"
+import { RUN_RULE_OUTDATED_FACT, RUN_RULE_OUTDATED_MESSAGE } from "@/lib/review-selections/messages"
 import {
   RESELECT_ALL_NOTE,
   REMOVE_AS_MISTAKE_HINT,
@@ -120,16 +120,26 @@ describe("S2 — khối Kết quả cuối", () => {
     expect(oCau("exclude").queryByText("Cần trả lời")).toBeNull()
   })
 
-  it("em trúng ⇒ nêu ai quyết và nguyện vọng cuối; không câu nào ⇒ nói rõ", async () => {
+  it("em trúng ⇒ nêu ai quyết và nguyện vọng cuối", async () => {
     mayChu(
       chiTiet(
-        { outcome: "admitted", decision_source: "secretary", final_choice_id: 5002, questions: [], seat_ties: [] },
+        { outcome: "admitted", decision_source: "secretary", final_choice_id: 5002, questions: [questionLoaiGia()], seat_ties: [] },
         { item: memberGia({ outcome: "admitted", outcome_label: "Trúng", decision_source: "secretary" }) },
       ),
     )
     await moEm()
     expect(screen.getByTestId("ket-qua-cuoi-dong").textContent).toBe("Trúng · Ban thư ký quyết · Nguyện vọng 2")
-    expect(screen.getByText(NO_SECRETARY_QUESTION)).toBeInTheDocument()
+    expect(screen.queryByTestId("cau-hoi-luat-cu")).toBeNull()
+  })
+
+  // Máy chủ chỉ trả danh sách câu hỏi rỗng khi lượt kiểm tính theo luật cũ: nói "không có câu nào phải trả lời" là sai.
+  it.each([
+    ["còn ghi được ⇒ bảo kiểm lại", true, RUN_RULE_OUTDATED_MESSAGE],
+    ["không ghi được ⇒ chỉ nêu sự thật", false, RUN_RULE_OUTDATED_FACT],
+  ])("lượt kiểm theo luật cũ, %s", async (_ten, canAnswer, cau) => {
+    mayChu(chiTiet({ questions: [], can_answer: canAnswer }))
+    await moEm()
+    expect(screen.getByTestId("cau-hoi-luat-cu").textContent).toBe(cau)
   })
 
   it("nút tắt: không bấm được, có lý do của máy chủ, trình đọc màn hình đọc được", async () => {
@@ -220,6 +230,53 @@ describe("S2 — khối Kết quả cuối", () => {
     fireEvent.click(screen.getByTestId("ghi-seat"))
     expect(await oCau("seat").findByTestId("loi-seat")).toHaveTextContent(cau)
     expect(screen.queryByTestId("loi-exclude")).toBeNull()
+  })
+
+  /** Đường ghi lựa chọn treo tới khi gọi `tuChoi()`, rồi máy chủ trả 409. */
+  function ghiTreo(): () => void {
+    let tuChoi: () => void = () => undefined
+    const cong = new Promise<void>((r) => {
+      tuChoi = () => r()
+    })
+    server.use(
+      http.put(EM, async () => {
+        await cong
+        return HttpResponse.json({ detail: "<x>", error_code: "SELECTION_CHANGED", reason_code: "selection_changed" }, { status: 409 })
+      }),
+    )
+    return () => tuChoi()
+  }
+
+  it("đang gửi một câu ⇒ nút ghi của câu khác khoá", async () => {
+    mayChu(chiTiet({}))
+    const tuChoi = ghiTreo()
+    await moEm()
+    fireEvent.click(oCau("exclude").getByLabelText("Loại khỏi lần này"))
+    fireEvent.change(screen.getByTestId("ly-do-exclude"), { target: { value: "<lý do>" } })
+    fireEvent.click(oCau("seat").getByLabelText("Cho trúng"))
+    expect(screen.getByTestId("ghi-exclude")).toBeEnabled()
+    fireEvent.click(screen.getByTestId("ghi-seat"))
+    await waitFor(() => expect(screen.getByTestId("ghi-exclude")).toBeDisabled())
+    tuChoi()
+    await waitFor(() => expect(screen.getByTestId("ghi-exclude")).toBeEnabled())
+  })
+
+  it("đang gửi ⇒ bấm Esc không đóng khung; bị từ chối thì câu lỗi và lý do đã gõ còn", async () => {
+    mayChu(chiTiet({}))
+    const tuChoi = ghiTreo()
+    await moEm()
+    fireEvent.click(oCau("exclude").getByLabelText("Loại khỏi lần này"))
+    fireEvent.change(screen.getByTestId("ly-do-exclude"), { target: { value: "<lý do>" } })
+    fireEvent.click(screen.getByTestId("ghi-exclude"))
+    await waitFor(() => expect(screen.getByTestId("ghi-exclude")).toBeDisabled())
+    fireEvent.keyDown(document, { key: "Escape" })
+    tuChoi()
+    expect(await screen.findByTestId("loi-exclude")).toHaveTextContent(SELECTION_CHANGED_RELOADED)
+    expect(screen.getByTestId("ly-do-exclude")).toHaveValue("<lý do>")
+    // gửi xong thì đóng được như thường
+    await waitFor(() => expect(screen.getByTestId("ghi-exclude")).toBeEnabled())
+    fireEvent.keyDown(document, { key: "Escape" })
+    await waitFor(() => expect(screen.queryByTestId("khung-ho-so")).toBeNull())
   })
 
   it("chi tiết em đang tải lại sau khi ghi ⇒ mọi nút ghi khoá", async () => {

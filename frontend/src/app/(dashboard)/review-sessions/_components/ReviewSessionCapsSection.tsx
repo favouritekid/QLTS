@@ -76,8 +76,8 @@ function CapsView({ caps }: { caps: ReviewCaps }) {
           <h3 className="font-semibold">{PAPER_TITLE}</h3>
           <p className="text-xs text-muted-foreground">{PAPER_NOTE}</p>
           <ul className="space-y-1">
-            {caps.paper_only.map((p) => (
-              <li key={p.major_label}>
+            {caps.paper_only.map((p, i) => (
+              <li key={`${i}-${p.major_label}`}>
                 {p.major_label}: {p.max_admissions}
                 {p.from_removed_major ? <span className="block text-xs text-muted-foreground">{PAPER_FROM_REMOVED}</span> : null}
               </li>

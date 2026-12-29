@@ -92,7 +92,8 @@ export function MemberDetailSheet({ sessionId, memberId, version, busy, draft, o
   const removing = own?.remove ?? null
   const reason = removing?.reason ?? ""
   const asMistake = removing?.asMistake ?? false
-  // Đang gửi hoặc đang tải lại ⇒ lần ghi sau phải chờ `version`, `last_selection_id` mới.
+  // Đang gửi hoặc đang tải lại ⇒ lần ghi sau phải chờ `version`, `last_selection_id` mới. Đang gửi thì khung cũng chưa đóng: đóng là mất câu
+  // từ chối của máy chủ và lý do đã gõ.
   const sending = useIsMutating() > 0
   const locked = busy || q.isFetching || sending
   const change = (patch: (current: MemberDraft) => MemberDraft) => {
@@ -122,7 +123,7 @@ export function MemberDetailSheet({ sessionId, memberId, version, busy, draft, o
   }
 
   return (
-    <Sheet open={memberId !== null} onOpenChange={(open) => (open || remove.isPending ? undefined : close())}>
+    <Sheet open={memberId !== null} onOpenChange={(open) => (open || sending ? undefined : close())}>
       <SheetContent className="w-full overflow-y-auto sm:max-w-xl" data-testid="khung-ho-so">
         <SheetHeader>
           <SheetTitle data-testid="khung-ten">{item ? item.full_name : "Chi tiết hồ sơ"}</SheetTitle>

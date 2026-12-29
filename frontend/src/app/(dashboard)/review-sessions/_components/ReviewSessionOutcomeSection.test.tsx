@@ -3,7 +3,7 @@
  *
  * Biến thể phá: cảnh báo mang nhãn "Phải xong"; mất `note` của em ngoài danh sách; thiếu trình độ cạnh tên ngành.
  */
-import { fireEvent, screen, within } from "@testing-library/react"
+import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { http, HttpResponse } from "msw"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -87,6 +87,32 @@ describe("thẻ chốt lần xét", () => {
     expect(screen.getByTestId("chot-vuot-tran").textContent).toBe(
       "Nhóm <nhóm>: trần 100, đã dùng 99 (gồm 4 chỗ đang giữ), lần này trúng 3.",
     )
+  })
+
+  it.each([
+    ["không dòng nào trên giấy ⇒ không viết 0", false, "—"],
+    ["có Quyết định cũ mà giấy không ghi ⇒ 0, lệch", true, "0Lệch"],
+  ])("ngành khác trên giấy: %s", async (_ten, differs, chu) => {
+    await moTrang(outcomeGia({ other_on_paper: { paper_total: 0, in_list: 1, removed_counted: 0, differs } }))
+    const dong = await screen.findByTestId("chot-nganh-khac")
+    expect(within(dong).getAllByRole("cell")[4].textContent).toBe(chu)
+  })
+
+  it("nút Tải lại của trang tải lại thẻ này và bảng danh sách", async () => {
+    await moTrang(outcomeGia())
+    await screen.findByTestId("chot-so-em")
+    let danhSach = 0
+    server.use(
+      http.get(`${RS}/3/outcome`, () => HttpResponse.json(outcomeGia({ admitted: 2, undecided: 0 }))),
+      http.get(`${RS}/3/members`, () => {
+        danhSach += 1
+        return HttpResponse.json(memberPageGia())
+      }),
+    )
+    await waitFor(() => expect(screen.getByTestId("lan-xet-tai-lai")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("lan-xet-tai-lai"))
+    await waitFor(() => expect(screen.getByTestId("chot-so-em")).toHaveTextContent("Trúng 2, loại 0, chưa có kết quả 0"))
+    expect(danhSach).toBe(1)
   })
 
   it("điều vướng gộp theo người xử lý; cảnh báo không mang nhãn phải xong; liên kết hồ sơ kèm ghi chú", async () => {

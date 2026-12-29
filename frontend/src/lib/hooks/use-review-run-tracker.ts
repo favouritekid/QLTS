@@ -39,7 +39,7 @@ import {
 } from "@/lib/review-sessions/run-tracking"
 import { LIST_PAGE_SIZE_DEFAULT } from "@/lib/zod/review-sessions"
 
-import { refreshAfterReviewWrite, useCreateReviewRun } from "./use-review-sessions"
+import { refreshAfterResultChange, useCreateReviewRun } from "./use-review-sessions"
 
 export interface ReviewRunTracker {
   phase: RunTrackPhase
@@ -84,7 +84,7 @@ export function useReviewRunTracker(sessionId: number, onDone: (runId: number) =
         }
         if (controller.signal.aborted) return
         setPhase(next)
-        if (isSettledPhase(next)) refreshAfterReviewWrite(queryClient, sessionId)
+        if (isSettledPhase(next)) refreshAfterResultChange(queryClient, sessionId)
         if (next.kind === "done") onDoneRef.current(next.runId)
       })()
     }, current.delayMs)

@@ -123,6 +123,28 @@ describe("thân gửi", () => {
   })
 })
 
+describe("hai dòng theo tên trùng nhau (hai học vụ cùng tên cùng không còn hợp lệ)", () => {
+  const trung = () => caps({ paper_only: [{ ...paper("Dược", 1), from_removed_major: true }, { ...paper("Dược", 2), from_removed_major: true }] })
+
+  it("sửa tên một dòng ⇒ dòng kia giữ nguyên, gửi đủ hai số", () => {
+    const c = trung()
+    expect(buildCapsPlan(c, newCapDraft(2), 2).valid).toBe(false)
+    const draft = setPaperRow(newCapDraft(2), paperDraftRows(c, newCapDraft(2))[1], { label: "Dược liên thông" })
+    expect(buildCapsPlan(c, draft, 2).body.paper_only).toEqual([
+      { major_label: "Dược", max_admissions: 1 },
+      { major_label: "Dược liên thông", max_admissions: 2 },
+    ])
+    expect(capDraftConflicts(c, draft)).toEqual([expect.objectContaining({ target: "Dược", mine: "Dược liên thông: 2", saved: 2 })])
+  })
+
+  it("xoá một dòng ⇒ dòng kia còn", () => {
+    const c = trung()
+    const draft = removePaperRow(newCapDraft(2), paperDraftRows(c, newCapDraft(2))[1])
+    expect(buildCapsPlan(c, draft, 2).body.paper_only).toEqual([{ major_label: "Dược", max_admissions: 1 }])
+    expect(capDraftConflicts(c, draft)).toEqual([expect.objectContaining({ target: "Dược", mine: null, saved: 2 })])
+  })
+})
+
 describe("so với bản vừa lưu", () => {
   it("chỉ nêu chỗ đã sửa mà khác", () => {
     const c = caps({ rows: [capRowGia(), capRowGia({ offering_academic_info_id: 42, max_admissions: 8 })] })

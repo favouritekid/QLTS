@@ -10,6 +10,7 @@ import {
   CAP_MAX,
   type CapIn,
   type CapsPutBody,
+  type PaperOnly,
   type PaperOnlyIn,
   type ReviewCaps,
 } from "@/lib/zod/review-outcome"
@@ -27,9 +28,9 @@ export interface CapDraft {
   typed: Readonly<Record<number, string>>
   /** ngành thêm tay từ `other_majors` */
   added: readonly number[]
-  /** dòng theo tên đang có mà người dùng đã sửa, khoá = tên đang lưu */
+  /** dòng theo tên đang có mà người dùng đã sửa, khoá = `savedPaperRows` */
   paperEdits: Readonly<Record<string, PaperText>>
-  /** tên các dòng theo tên người dùng đã xoá */
+  /** khoá các dòng theo tên người dùng đã xoá */
   paperRemoved: readonly string[]
   /** dòng theo tên người dùng thêm mới */
   paperAdded: readonly (PaperText & { key: number })[]
@@ -101,29 +102,40 @@ export function addableMajors(caps: ReviewCaps, draft: CapDraft): MajorRef[] {
 export interface PaperDraftRow extends PaperText {
   /** khoá ổn định của dòng trên màn */
   id: string
-  source: { kind: "saved"; name: string } | { kind: "new"; key: number }
+  source: { kind: "saved"; key: string } | { kind: "new"; key: number }
   fromRemovedMajor: boolean
 }
+
+/** Khoá của từng dòng theo tên đang lưu: tên, thêm số thứ tự khi trùng (hai học vụ cùng tên cùng không còn hợp lệ). Tên không chứa xuống dòng. */
+function savedPaperRows(caps: ReviewCaps): (PaperOnly & { key: string })[] {
+  const times = new Map<string, number>()
+  return caps.paper_only.map((p) => {
+    const n = (times.get(p.major_label) ?? 0) + 1
+    times.set(p.major_label, n)
+    return { ...p, key: n === 1 ? p.major_label : `${p.major_label}\n${n}` }
+  })
+}
+const labelOfKey = (key: string) => key.split("\n")[0]
 
 export function paperDraftRows(caps: ReviewCaps, draft: CapDraft): PaperDraftRow[] {
   const rows: PaperDraftRow[] = []
   const saved = new Set<string>()
-  for (const p of caps.paper_only) {
-    saved.add(p.major_label)
-    if (draft.paperRemoved.includes(p.major_label)) continue
-    const own = draft.paperEdits[p.major_label]
+  for (const p of savedPaperRows(caps)) {
+    saved.add(p.key)
+    if (draft.paperRemoved.includes(p.key)) continue
+    const own = draft.paperEdits[p.key]
     rows.push({
-      id: `luu:${p.major_label}`,
-      source: { kind: "saved", name: p.major_label },
+      id: `luu:${p.key}`,
+      source: { kind: "saved", key: p.key },
       label: own?.label ?? p.major_label,
       count: own?.count ?? String(p.max_admissions),
       fromRemovedMajor: p.from_removed_major,
     })
   }
   // Dòng đã sửa mà người khác vừa xoá: giữ chữ đã gõ.
-  for (const [name, own] of Object.entries(draft.paperEdits)) {
-    if (saved.has(name) || draft.paperRemoved.includes(name)) continue
-    rows.push({ id: `luu:${name}`, source: { kind: "saved", name }, ...own, fromRemovedMajor: false })
+  for (const [key, own] of Object.entries(draft.paperEdits)) {
+    if (saved.has(key) || draft.paperRemoved.includes(key)) continue
+    rows.push({ id: `luu:${key}`, source: { kind: "saved", key }, ...own, fromRemovedMajor: false })
   }
   for (const a of draft.paperAdded) {
     rows.push({ id: `moi:${a.key}`, source: { kind: "new", key: a.key }, label: a.label, count: a.count, fromRemovedMajor: false })
@@ -157,7 +169,7 @@ export function addPaperRow(draft: CapDraft): CapDraft {
 export function setPaperRow(draft: CapDraft, row: PaperDraftRow, patch: Partial<PaperText>): CapDraft {
   const text: PaperText = { label: patch.label ?? row.label, count: patch.count ?? row.count }
   const source = row.source
-  if (source.kind === "saved") return { ...draft, paperEdits: { ...draft.paperEdits, [source.name]: text } }
+  if (source.kind === "saved") return { ...draft, paperEdits: { ...draft.paperEdits, [source.key]: text } }
   return { ...draft, paperAdded: draft.paperAdded.map((a) => (a.key === source.key ? { key: a.key, ...text } : a)) }
 }
 
@@ -165,8 +177,8 @@ export function removePaperRow(draft: CapDraft, row: PaperDraftRow): CapDraft {
   const source = row.source
   if (source.kind === "new") return { ...draft, paperAdded: draft.paperAdded.filter((a) => a.key !== source.key) }
   const paperEdits = { ...draft.paperEdits }
-  delete paperEdits[source.name]
-  return { ...draft, paperEdits, paperRemoved: [...draft.paperRemoved, source.name] }
+  delete paperEdits[source.key]
+  return { ...draft, paperEdits, paperRemoved: [...draft.paperRemoved, source.key] }
 }
 
 // ───────────────────────────── kiểm + thân gửi ─────────────────────────────
@@ -245,16 +257,17 @@ export function capDraftConflicts(caps: ReviewCaps, draft: CapDraft): CapConflic
     if (v.kind === "empty" && saved === null) continue
     out.push({ id: `nganh:${id}`, target: row.major, mine, saved })
   }
-  const savedPaper = new Map(caps.paper_only.map((p) => [p.major_label, p.max_admissions]))
-  for (const [name, own] of Object.entries(draft.paperEdits)) {
-    const saved = savedPaper.get(name) ?? null
+  const savedPaper = new Map(savedPaperRows(caps).map((p) => [p.key, p.max_admissions]))
+  for (const [key, own] of Object.entries(draft.paperEdits)) {
+    const label = labelOfKey(key)
+    const saved = savedPaper.get(key) ?? null
     const v = parseCap(own.count)
-    if (own.label === name && v.kind === "ok" && v.value === saved) continue
-    out.push({ id: `ten:${name}`, target: name, mine: `${own.label}: ${own.count}`, saved })
+    if (own.label === label && v.kind === "ok" && v.value === saved) continue
+    out.push({ id: `ten:${key}`, target: label, mine: `${own.label}: ${own.count}`, saved })
   }
-  for (const name of draft.paperRemoved) {
-    const saved = savedPaper.get(name)
-    if (saved !== undefined) out.push({ id: `ten:${name}`, target: name, mine: null, saved })
+  for (const key of draft.paperRemoved) {
+    const saved = savedPaper.get(key)
+    if (saved !== undefined) out.push({ id: `ten:${key}`, target: labelOfKey(key), mine: null, saved })
   }
   return out
 }

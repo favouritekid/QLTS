@@ -55,7 +55,6 @@ export function seatTieText(tie: SeatTie): string {
 export const IN_ADVANCE_NOTE = "Trả lời trước, phòng khi Admin cho vào."
 export const ANSWER_REQUIRED_LABEL = "Cần trả lời"
 export const CLEAR_SELECTION_LABEL = "Bỏ lựa chọn"
-export const NO_SECRETARY_QUESTION = "Em này không có câu nào cần Ban thư ký trả lời."
 export const ADJUSTMENT_ANSWERS_NEEDED = "Ban thư ký còn phải trả lời:"
 export const STALE_BADGE = "Đã cũ — kết quả của hồ sơ đã đổi sau lần chọn này"
 /**

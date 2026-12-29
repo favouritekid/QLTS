@@ -2,7 +2,7 @@
  * S2 — khối "Admin điều chỉnh" ở khung chi tiết em, dựng qua ĐÚNG trang lần xét, máy chủ giả MSW. Dữ liệu giả.
  */
 import { fireEvent, screen, waitFor, within } from "@testing-library/react"
-import { http, HttpResponse } from "msw"
+import { delay, http, HttpResponse } from "msw"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { mocCoMenu } from "@/test/navigation-test-helpers"
@@ -221,6 +221,28 @@ describe("S2 — Admin điều chỉnh", () => {
     fireEvent.click(screen.getByTestId("bo-dieu-chinh"))
     await waitFor(() => expect(than).toHaveLength(1))
     expect(than[0]).toEqual({ supersedes_id: 90 })
+  })
+
+  it("chi tiết em đang tải lại sau khi ghi ⇒ nút của khối này khoá", async () => {
+    let lan = 0
+    const than = nhanGhi()
+    await moEm({ last_selection_id: 90, adjustment: adjustmentGia({ current: DIEU_CHINH, can_clear: true }) })
+    server.use(
+      http.get(`${RS}/3/members/501`, async () => {
+        lan += 1
+        await delay("infinite")
+        return HttpResponse.json({})
+      }),
+    )
+    fireEvent.click(screen.getByTestId("loai-ra-mo"))
+    goLyDo("<lý do>")
+    expect(screen.getByTestId("xac-nhan-nut")).toBeEnabled()
+    fireEvent.click(screen.getByTestId("bo-dieu-chinh"))
+    await waitFor(() => expect(than).toHaveLength(1))
+    await waitFor(() => expect(lan).toBe(1))
+    await new Promise((r) => setTimeout(r, 50)) // lệnh ghi đã xong, chỉ còn lần tải lại đang treo
+    expect(screen.getByTestId("xac-nhan-nut")).toBeDisabled()
+    expect(screen.getByTestId("bo-dieu-chinh")).toBeDisabled()
   })
 
   it("máy chủ từ chối ⇒ hiện nguyên câu, lý do đang gõ còn", async () => {

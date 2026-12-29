@@ -6,6 +6,7 @@
  */
 import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { http, HttpResponse } from "msw"
+import { toast } from "sonner"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { MEMBER_STALE } from "@/lib/review-sessions/member-messages"
@@ -134,6 +135,15 @@ describe("thẻ số em — xem", () => {
     expect(dem.caps).toBe(0)
   })
 
+  it("nút Tải lại của trang tải lại cả thẻ này", async () => {
+    mayChu(sessionDanhSachGia(), capsGia(), capsGia({ rows: [capRowGia({ max_admissions: 27 })] }))
+    await moTrang()
+    await screen.findByTestId("so-em-nganh-41")
+    await waitFor(() => expect(screen.getByTestId("lan-xet-tai-lai")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("lan-xet-tai-lai"))
+    await waitFor(() => expect(within(screen.getByTestId("so-em-nganh-41")).getAllByRole("cell")[1]).toHaveTextContent("27"))
+  })
+
   it("phản hồi caps không cho edit_caps ⇒ không nút sửa", async () => {
     mayChu(sessionDanhSachGia(), capsGia({ available_actions: ["edit_members"] }))
     await moTrang()
@@ -201,6 +211,22 @@ describe("thẻ số em — soạn", () => {
       ],
       paper_only: [],
     })
+  })
+
+  it("409 lần xét không còn nháp ⇒ đóng bản soạn, báo câu của máy chủ", async () => {
+    mayChu()
+    batPut(() =>
+      HttpResponse.json(
+        { error_code: "REVIEW_SESSION_NOT_DRAFT", reason_code: "review_session_not_draft", detail: "<không còn nháp>" },
+        { status: 409 },
+      ),
+    )
+    await moTrang()
+    await moBanSoan()
+    go("so-em-o-41", "5")
+    fireEvent.click(screen.getByTestId("so-em-luu"))
+    await waitFor(() => expect(screen.queryByTestId("so-em-soan")).toBeNull())
+    expect(toast.error).toHaveBeenCalledWith("<không còn nháp>")
   })
 
   it("trang tải lại lỗi rồi được ⇒ chữ đã gõ còn nguyên", async () => {

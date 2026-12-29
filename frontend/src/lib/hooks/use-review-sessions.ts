@@ -262,18 +262,24 @@ export function refreshAfterReviewWrite(queryClient: QueryClient, sessionId: num
   void queryClient.invalidateQueries({ queryKey: reviewSessionKeys.runLists(sessionId) })
   void queryClient.invalidateQueries({ queryKey: reviewSessionKeys.runDetails(sessionId) })
   void queryClient.invalidateQueries({ queryKey: reviewSessionKeys.floorCandidates(sessionId) })
-  // S1 — M1. M2 (chi tiết một em) KHÔNG làm mới ở đây: "bỏ em" cũng gọi hàm này, mà tải lại đúng em vừa bỏ chỉ ra 404. Ghi lựa chọn hay
-  // điều chỉnh thì em vẫn còn ⇒ `refreshAfterDecisionWrite`. `gcTime 0` ⇒ mở lại khung là tải mới.
+  // S1 — M1. M2 (chi tiết một em) KHÔNG làm mới ở đây: "bỏ em" cũng gọi hàm này, mà tải lại đúng em vừa bỏ chỉ ra 404. Thao tác đổi kết
+  // quả của em mà em vẫn còn ⇒ `refreshAfterResultChange`. `gcTime 0` ⇒ mở lại khung là tải mới.
   void queryClient.invalidateQueries({ queryKey: reviewSessionKeys.memberLists(sessionId) })
   // S2 — số chỗ, số em và điều còn vướng đổi theo MỌI thao tác ghi của lần xét.
   void queryClient.invalidateQueries({ queryKey: reviewSessionKeys.outcome(sessionId) })
   void queryClient.invalidateQueries({ queryKey: reviewSessionKeys.caps(sessionId) })
 }
 
-/** Làm mới sau khi ghi hoặc bỏ một lựa chọn, một điều chỉnh: như trên, thêm chi tiết em đang mở. */
-export function refreshAfterDecisionWrite(queryClient: QueryClient, sessionId: number): void {
+/** Kết quả của em có thể vừa đổi (ghi hoặc bỏ lựa chọn, điều chỉnh; lượt kiểm vừa xong): như trên, thêm chi tiết em đang mở. */
+export function refreshAfterResultChange(queryClient: QueryClient, sessionId: number): void {
   refreshAfterReviewWrite(queryClient, sessionId)
   void queryClient.invalidateQueries({ queryKey: reviewSessionKeys.memberDetails(sessionId) })
+}
+
+/** Nút "Tải lại" của trang lần xét: mọi thẻ đang hiện, không riêng E3. */
+export function useReloadReviewSession(sessionId: number): () => void {
+  const queryClient = useQueryClient()
+  return () => void queryClient.invalidateQueries({ queryKey: reviewSessionKeys.session(sessionId) })
 }
 
 /** E1. Đợt có thể vừa đổi (400 `review_round_invalid`) ⇒ làm mới cả danh sách đợt. */
@@ -319,7 +325,7 @@ export function useCreateReviewRun(sessionId: number) {
     mutationFn: (body: ReviewRunCreateBody) => createReviewRun(sessionId, body),
     retry: false,
     gcTime: 0,
-    onSettled: () => refreshAfterReviewWrite(queryClient, sessionId),
+    onSettled: () => refreshAfterResultChange(queryClient, sessionId),
   })
 }
 

@@ -50,6 +50,7 @@ import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
 import {
   RS,
+  memberDetailGia,
   memberPageGia,
   pageGia,
   runDanhSachGia,
@@ -714,6 +715,29 @@ describe("M4 — nút chạy kiểm đã mất thì băng theo dõi không còn 
     expect(screen.getByTestId("nut-run_evaluate")).toBeDisabled()
     expect(screen.getByTestId("bang-cau-hinh-doi").textContent).toBe(CONFIG_CHANGED_FACT)
     expect(screen.getByTestId("bang-luat-cu").textContent).toBe(RUN_RULE_OUTDATED_FACT)
+  })
+
+  it("lượt xong lúc khung một em đang mở ⇒ khung tải lại kết quả của em", async () => {
+    let xong = false
+    const m2 = mayChuGet(`${RS}/3/members/501`, [json(memberDetailGia())])
+    server.use(
+      http.get(`${RS}/3/members`, () => HttpResponse.json(memberPageGia())),
+      http.get(`${RS}/3/runs/12`, () =>
+        HttpResponse.json(
+          xong ? runDanhSachGia({ id: 12 }) : runDanhSachGia({ id: 12, status: "running", finished_at: null, duration_ms: null, summary: null, quota_view: null }),
+        ),
+      ),
+    )
+    mayChuE3([json(sessionDanhSachGia())])
+    mayChuE6([tao(runDanhSachGia({ id: 12, status: "queued", finished_at: null, duration_ms: null, summary: null, quota_view: null }))])
+    await moChiTiet()
+    await bamKiem()
+    await screen.findByTestId("kiem-trang-thai-luot")
+    fireEvent.click(await screen.findByTestId("em-501-chi-tiet"))
+    await screen.findByTestId("khung-muc")
+    expect(m2.lan).toBe(1)
+    xong = true
+    await waitFor(() => expect(m2.lan).toBe(2))
   })
 
   it("lần xét theo danh sách đã có lượt: nút ghi 'Kiểm lại' ⇒ băng gọi đúng chữ ấy", async () => {

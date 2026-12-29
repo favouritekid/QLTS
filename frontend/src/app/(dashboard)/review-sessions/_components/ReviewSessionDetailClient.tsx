@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button"
 import { NavGatedLink } from "@/components/common/NavGatedLink"
 import { formatDateTimeVN } from "@/lib/document-review/messages"
 import { useReviewRunTracker } from "@/lib/hooks/use-review-run-tracker"
-import { useReviewSession } from "@/lib/hooks/use-review-sessions"
+import { useReloadReviewSession, useReviewSession } from "@/lib/hooks/use-review-sessions"
 import type { CapDraft } from "@/lib/review-sessions/cap-draft"
 import { EMPTY_FLOOR_DRAFT, type FloorDraft } from "@/lib/review-sessions/floor-draft"
 import { RUN_RULE_OUTDATED_FACT, RUN_RULE_OUTDATED_MESSAGE } from "@/lib/review-selections/messages"
@@ -90,6 +90,7 @@ function Banner({ testId, children }: { testId: string; children: string }) {
  */
 export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) {
   const q = useReviewSession(sessionId)
+  const reload = useReloadReviewSession(sessionId)
   const [cancelOpen, setCancelOpen] = useState(false)
   const [cancelReason, setCancelReason] = useState("")
   const [floorEditing, setFloorEditing] = useState(false)
@@ -286,7 +287,7 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
             {actions.map(actionButton)}
           </div>
         ) : null}
-        <Button variant="ghost" onClick={() => void q.refetch()} disabled={busy} data-testid="lan-xet-tai-lai">
+        <Button variant="ghost" onClick={reload} disabled={busy} data-testid="lan-xet-tai-lai">
           <RefreshCw className="mr-1 h-4 w-4" />
           Tải lại
         </Button>
