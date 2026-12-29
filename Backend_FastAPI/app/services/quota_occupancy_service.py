@@ -615,6 +615,11 @@ async def count_by_group(db: AsyncSession, *, group_id: int) -> Dict[str, int]:
     )
 
 
+def group_over_ceiling(used: int, incoming: int, ceiling: int) -> bool:
+    """Thêm ``incoming`` em vào nhóm đang dùng ``used`` chỗ thì có vượt trần ``ceiling`` không."""
+    return used + incoming > ceiling
+
+
 # ═══════════════════════════════ GĐ2-B — mọi học vụ trong MỘT câu ══════════════════════════════
 async def count_by_academic_infos(
     db: AsyncSession, *, academic_info_ids: Sequence[int]
