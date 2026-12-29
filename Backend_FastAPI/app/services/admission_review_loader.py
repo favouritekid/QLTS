@@ -244,10 +244,12 @@ async def load_run_facts(
         raise errors.review_session_stale(int(s.version))
     year = int(s.academic_year)
     member_ids: List[int] = []
+    caps = review_repo.NO_SESSION_CAPS
     if scope_kind == REVIEW_SCOPE_LIST:
         member_ids = (await review_repo.active_member_ids(conn, [session_id])).get(int(session_id), [])
         if not member_ids:
             raise errors.review_list_empty()
+        caps = (await review_repo.caps_by_session(conn, [session_id])).get(int(session_id), caps)
 
     floors = await read_floors(conn, session_id)
     table = await load_repo.read_quota_table(conn, year)
@@ -461,6 +463,8 @@ async def load_run_facts(
         object_rates=object_rates,
         other_draft_auto_profile_ids=other_auto,
         scope_kind=scope_kind,
+        session_caps=caps.by_academic_info,
+        session_caps_unmatched=caps.by_label,
     )
     return LoadedRun(
         int(session_id), int(s.version), year, run, tuple(facts), quota_table, scope_kind, tuple(member_ids)

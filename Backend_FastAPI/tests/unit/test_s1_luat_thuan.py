@@ -222,17 +222,20 @@ def test_pool_total_cua_danh_sach_dem_ca_em_cho_rut():
 # ═══════════════════════════════════════════ dấu tập em + "đầu vào đã đổi" ═══════════════════════════════════════════
 SAN = ({"offering_academic_info_id": 41, "floor_score": "15.00"},)
 BANG_CT = {"status": "draft", "version": 3, "quota_fingerprint": "f" * 64}
+TOI_DA = ({"offering_academic_info_id": 41, "max_admissions": 2},)
 
 
-def _dau_vao(ids, floors=SAN):
+def _dau_vao(ids, floors=SAN, caps=()):
     return {
         "member_set_sha256": R.member_set_sha256(ids), "member_count": len(ids), "floors": [dict(f) for f in floors],
-        "quota_table": dict(BANG_CT),
+        "quota_table": dict(BANG_CT), "session_caps": [dict(c) for c in caps],
     }
 
 
-def _hien_tai(ids, floors=SAN, bang=BANG_CT):
-    return R.SessionInputs(scope_kind="list", member_ids=tuple(ids), floors=tuple(floors), quota_table=bang)
+def _hien_tai(ids, floors=SAN, bang=BANG_CT, caps=()):
+    return R.SessionInputs(
+        scope_kind="list", member_ids=tuple(ids), floors=tuple(floors), quota_table=bang, session_caps=tuple(caps)
+    )
 
 
 def test_dau_tap_em_la_sha256_cua_id_sap_tang_noi_phay():
@@ -263,6 +266,17 @@ def test_doi_diem_san_thi_cu():
     assert R.input_outdated(_dau_vao([1, 2]), _hien_tai([1, 2], san_moi)) is True
 
 
+@pytest.mark.parametrize(
+    "caps", [(), ({"offering_academic_info_id": 41, "max_admissions": 1},), ({"offering_academic_info_id": 42, "max_admissions": 2},),
+             (*TOI_DA, {"offering_academic_info_id": 42, "max_admissions": 0})],
+    ids=["go_so", "doi_so", "doi_nganh", "them_nganh"],
+)
+def test_doi_so_toi_da_thi_cu(caps):
+    """Số trên Quyết định cũ quyết ai còn chỗ ⇒ đổi số thì thứ hạng đã tính không còn đúng."""
+    assert R.input_outdated(_dau_vao([1, 2], caps=TOI_DA), _hien_tai([1, 2], caps=TOI_DA)) is False  # đối chứng: số y nguyên
+    assert R.input_outdated(_dau_vao([1, 2], caps=TOI_DA), _hien_tai([1, 2], caps=caps)) is True
+
+
 @pytest.mark.parametrize("khoa, gia", [("status", "locked"), ("version", 4), ("quota_fingerprint", "e" * 64)])
 def test_doi_bang_chi_tieu_thi_cu(khoa, gia):
     """Bổ sung 3 §1: danh sách, điểm sàn y nguyên mà chỉ tiêu đổi ⇒ thứ hạng và số chỗ của lượt không còn đúng. ``version`` phải tự nó
@@ -281,7 +295,7 @@ def test_san_da_giai_phong_khi_huy_thi_luon_cu():
     assert R.input_outdated(_dau_vao([1, 2], ()), da_huy) is True
 
 
-@pytest.mark.parametrize("khoa", ["member_set_sha256", "floors", "quota_table"])
+@pytest.mark.parametrize("khoa", ["member_set_sha256", "floors", "quota_table", "session_caps"])
 def test_luot_thieu_khoa_dau_vao_thi_coi_la_cu(khoa):
     vao = _dau_vao([1, 2])
     del vao[khoa]
@@ -325,8 +339,9 @@ def test_toan_nam_van_so_bang_chi_tieu_nhu_truoc():
 
 
 # ═══════════════════════════════════════════ hậu kiểm + ``inputs`` của lượt ═══════════════════════════════════════════
-def _nap(ids, pham_vi="list"):
-    return SimpleNamespace(scope_kind=pham_vi, member_ids=tuple(ids))
+def _nap(ids, pham_vi="list", toi_da=None, nganh_khac=()):
+    run = SimpleNamespace(session_caps=toi_da or {}, session_caps_unmatched=tuple(nganh_khac))
+    return SimpleNamespace(scope_kind=pham_vi, member_ids=tuple(ids), run=run)
 
 
 def _cac_dong(*ids):
@@ -362,11 +377,22 @@ def test_inputs_cua_luot_toan_nam_khong_them_khoa_nao():
     assert list_run_inputs(_nap((), "year")) == {}
 
 
-def test_inputs_cua_luot_danh_sach_them_dung_ba_khoa():
+def test_inputs_cua_luot_danh_sach_them_dung_nam_khoa():
+    """Hai khoá số tối đa LUÔN có mặt, chưa nhập số nào thì là mảng rỗng: vắng khoá là lần xét không bao giờ khoá được."""
     from app.services.admission_review_run_service import list_run_inputs
 
-    assert list_run_inputs(_nap([5, 6])) == {
-        "scope_kind": "list", "member_count": 2, "member_set_sha256": R.member_set_sha256([5, 6]),
+    chung = {"scope_kind": "list", "member_count": 2, "member_set_sha256": R.member_set_sha256([5, 6])}
+    assert list_run_inputs(_nap([5, 6])) == {**chung, "session_caps": [], "session_caps_unmatched": []}
+    co_so = _nap([5, 6], toi_da={42: 3, 41: 0}, nganh_khac=[("Đông y", 2), ("a", 1), ("Z", 4)])
+    assert list_run_inputs(co_so) == {
+        **chung,
+        "session_caps": [
+            {"offering_academic_info_id": 41, "max_admissions": 0}, {"offering_academic_info_id": 42, "max_admissions": 3},
+        ],
+        "session_caps_unmatched": [
+            {"major_label": "Z", "max_admissions": 4}, {"major_label": "a", "max_admissions": 1},
+            {"major_label": "Đông y", "max_admissions": 2},
+        ],
     }
 
 

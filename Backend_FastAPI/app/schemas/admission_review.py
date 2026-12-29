@@ -299,13 +299,27 @@ class RunFloorInputOut(BaseModel):
 
 
 #: S1 — ba khoá ``inputs`` chỉ lượt của lần xét theo danh sách có.
-LIST_RUN_INPUT_KEYS = ("scope_kind", "member_count", "member_set_sha256")
+LIST_RUN_INPUT_KEYS = ("scope_kind", "member_count", "member_set_sha256", "session_caps", "session_caps_unmatched")
+
+
+class RunSessionCapInputOut(BaseModel):
+    """Số tối đa của một ngành trên Quyết định cũ, đã chụp lúc chạy."""
+
+    offering_academic_info_id: int
+    max_admissions: int
+
+
+class RunSessionCapUnmatchedInputOut(BaseModel):
+    """Số của một ngành trên Quyết định cũ không còn học vụ: chỉ để cộng tổng, không xếp hạng ai theo nó."""
+
+    major_label: str
+    max_admissions: int
 
 
 class RunInputsOut(BaseModel):
-    """Đầu vào của run — BẤT BIẾN; ``floors`` là ẢNH CHỤP GIÁ TRỊ (P4), không tham chiếu bảng sàn. Ba khoá S1
-    (:data:`LIST_RUN_INPUT_KEYS`) VẮNG hẳn ở lượt toàn năm — không trả ``null``: phản hồi giữ đúng JSON đã ghi, và giao diện khai ba
-    khoá này là "có thể vắng", không phải "có thể null"."""
+    """Đầu vào của run — BẤT BIẾN; ``floors`` là ẢNH CHỤP GIÁ TRỊ (P4), không tham chiếu bảng sàn. Các khoá của lượt theo danh sách
+    (:data:`LIST_RUN_INPUT_KEYS`) VẮNG hẳn ở lượt toàn năm (hai khoá số tối đa vắng cả ở lượt chạy trước khi có chúng) — không trả
+    ``null``: phản hồi giữ đúng JSON đã ghi, và giao diện khai chúng là "có thể vắng", không phải "có thể null"."""
 
     academic_year: int
     session_version: int
@@ -316,6 +330,8 @@ class RunInputsOut(BaseModel):
     scope_kind: Optional[ScopeKind] = None
     member_count: Optional[int] = None
     member_set_sha256: Optional[str] = None
+    session_caps: Optional[List[RunSessionCapInputOut]] = None
+    session_caps_unmatched: Optional[List[RunSessionCapUnmatchedInputOut]] = None
 
     @model_serializer(mode="wrap")
     def _drop_absent_list_keys(self, handler):

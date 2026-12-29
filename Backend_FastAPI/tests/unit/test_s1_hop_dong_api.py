@@ -314,7 +314,7 @@ def _dau_vao_luot(**them):
     }
 
 
-def test_dau_vao_luot_toan_nam_vang_han_ba_khoa_moi():
+def test_dau_vao_luot_toan_nam_vang_han_cac_khoa_cua_danh_sach():
     """Mục 1 §5.9: phản hồi của lượt toàn năm giữ đúng JSON cũ — vắng khoá, không phải ``null``."""
     from app.schemas.admission_review import RunInputsOut
 
@@ -322,12 +322,17 @@ def test_dau_vao_luot_toan_nam_vang_han_ba_khoa_moi():
     assert set(ra) == {"academic_year", "session_version", "floors", "quota_table", "fee_gate_mode", "snapshot_at"}
 
 
-def test_dau_vao_luot_danh_sach_du_ba_khoa():
+def test_dau_vao_luot_danh_sach_du_nam_khoa_luot_truoc_khi_co_so_toi_da_van_doc_duoc():
     from app.schemas.admission_review import RunInputsOut
 
     ba = {"scope_kind": "list", "member_count": 0, "member_set_sha256": "a" * 64}
-    ra = RunInputsOut.model_validate(_dau_vao_luot(**ba)).model_dump(mode="json")
-    assert {k: ra[k] for k in ba} == ba
+    nam = {
+        **ba, "session_caps": [{"offering_academic_info_id": 41, "max_admissions": 0}],
+        "session_caps_unmatched": [{"major_label": "Ngành giả", "max_admissions": 2}],
+    }
+    ra, cu = (RunInputsOut.model_validate(_dau_vao_luot(**x)).model_dump(mode="json") for x in (nam, ba))
+    assert {k: ra[k] for k in nam} == nam
+    assert {k: cu[k] for k in ba} == ba and not set(cu) & (set(nam) - set(ba))
 
 
 # ═══════════════════════════════════════════ mã lỗi ═══════════════════════════════════════════

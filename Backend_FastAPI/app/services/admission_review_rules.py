@@ -1712,6 +1712,17 @@ def floors_snapshot(floors: Mapping[int, Decimal]) -> List[Dict[str, Any]]:
     ]
 
 
+def session_caps_snapshot(caps: Mapping[int, int]) -> List[Dict[str, Any]]:
+    """``inputs.session_caps`` của lượt theo danh sách: số tối đa theo học vụ, sắp theo id. Trigger của lần xét dựng lại CHÍNH mảng này từ
+    bảng số rồi so nguyên giá trị lúc khoá (``admission_review_lock_ddl.py``) ⇒ đổi tên khoá, kiểu hay thứ tự ở đây là không khoá được."""
+    return [{"offering_academic_info_id": int(ai_id), "max_admissions": int(n)} for ai_id, n in sorted(caps.items())]
+
+
+def session_caps_unmatched_snapshot(caps: Iterable[Tuple[str, int]]) -> List[Dict[str, Any]]:
+    """``inputs.session_caps_unmatched``: số của ngành trên giấy không còn học vụ, sắp theo mã ký tự của tên (``COLLATE "C"`` ở trigger)."""
+    return [{"major_label": label, "max_admissions": int(n)} for label, n in sorted(caps)]
+
+
 # ═══════════════════════════════════════════ đầu vào của lượt theo danh sách (S1) ═══════════════════════════════════════════
 def member_set_sha256(profile_ids: Iterable[int]) -> str:
     """Dấu của TẬP em trong danh sách: sha256 của các id hồ sơ đã bỏ trùng và sắp tăng, nối bằng dấu phẩy. Không phụ thuộc thứ tự
@@ -1721,16 +1732,17 @@ def member_set_sha256(profile_ids: Iterable[int]) -> str:
 
 @dataclass(frozen=True)
 class SessionInputs:
-    """Đầu vào HIỆN TẠI của một lần xét mà người dùng sửa được (danh sách + điểm sàn + bảng chỉ tiêu năm) — để so với đầu vào đã chụp
-    của một lượt. ``floors`` cùng dạng ``inputs.floors`` (:func:`floors_snapshot`), ``None`` = sàn đã giải phóng khi huỷ lần xét, không còn
-    gì để so; ``quota_table`` cùng dạng ``inputs.quota_table``
-    (``{status, version, quota_fingerprint}``), ``None`` = nơi gọi không đọc (lần xét chưa có lượt nào để so). Lần xét toàn năm: chỉ
-    ``scope_kind`` có nghĩa."""
+    """Đầu vào HIỆN TẠI của một lần xét mà người dùng sửa được (danh sách + điểm sàn + số tối đa + bảng chỉ tiêu năm) — để so với đầu vào
+    đã chụp của một lượt. ``floors`` cùng dạng ``inputs.floors`` (:func:`floors_snapshot`), ``None`` = sàn đã giải phóng khi huỷ lần xét,
+    không còn gì để so; ``session_caps`` cùng dạng ``inputs.session_caps`` (:func:`session_caps_snapshot`); ``quota_table`` cùng dạng
+    ``inputs.quota_table`` (``{status, version, quota_fingerprint}``), ``None`` = nơi gọi không đọc (lần xét chưa có lượt nào để so). Lần
+    xét toàn năm: chỉ ``scope_kind`` có nghĩa."""
 
     scope_kind: str
     member_ids: Tuple[int, ...] = ()
     floors: Optional[Tuple[Mapping[str, Any], ...]] = ()
     quota_table: Optional[Mapping[str, Any]] = None
+    session_caps: Tuple[Mapping[str, Any], ...] = ()
 
 
 def quota_table_changed(run_inputs: Mapping[str, Any], quota_table: Optional[Mapping[str, Any]]) -> bool:
@@ -1744,16 +1756,17 @@ def quota_table_changed(run_inputs: Mapping[str, Any], quota_table: Optional[Map
 
 
 def input_outdated(run_inputs: Mapping[str, Any], current: SessionInputs) -> bool:
-    """Danh sách, điểm sàn hoặc bảng chỉ tiêu HIỆN TẠI có khác thứ mà lượt chạy đã dùng không — MỘT vị từ cho cờ ``input_outdated`` của
-    lượt, cổng tải bảng kiểm, cổng ghi lựa chọn (409 ``RUN_INPUT_OUTDATED``) và lý do cũ của từng lựa chọn. Lần xét toàn năm: luôn
-    ``False`` (giữ nguyên như trước).
+    """Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu HIỆN TẠI có khác thứ mà lượt chạy đã dùng không — MỘT vị từ cho cờ
+    ``input_outdated`` của lượt, cổng tải bảng kiểm, cổng ghi lựa chọn (409 ``RUN_INPUT_OUTDATED``) và lý do cũ của từng lựa chọn. Lần xét
+    toàn năm: luôn ``False`` (giữ nguyên như trước).
 
-    Danh sách và điểm sàn so NỘI DUNG (dấu tập em + mức sàn), không so số ``version`` của lần xét: mỗi lần thêm / bỏ em đều tăng
-    ``version``, nên so số thì "thêm một em rồi bỏ chính em ấy" cũng thành cũ dù máy xét nhận đúng đầu vào ấy (hợp đồng bổ sung 1 §2).
-    Mọi thay đổi có thật của danh sách hoặc điểm sàn đều đổi nội dung ⇒ không lọt ca nào mà phép so số bắt được. Bảng chỉ tiêu so bằng
-    :func:`quota_table_changed` (bổ sung 3 §1: giảm chỉ tiêu làm đổi ai còn chỗ dù danh sách và giấy tờ y nguyên). Lượt thiếu khoá
-    (dữ liệu dựng tay) ⇒ coi là cũ. Lần xét đã huỷ (``floors`` là ``None``) ⇒ LUÔN cũ: nếu so với bảng sàn đã bị xoá trống thì lượt chạy
-    lúc chưa có sàn, vốn đã cũ trước khi huỷ, lại thành còn đúng."""
+    Danh sách, điểm sàn và số tối đa so NỘI DUNG (dấu tập em, mức sàn, số theo học vụ), không so số ``version`` của lần xét: mỗi lần thêm /
+    bỏ em đều tăng ``version``, nên so số thì "thêm một em rồi bỏ chính em ấy" cũng thành cũ dù máy xét nhận đúng đầu vào ấy (hợp đồng bổ
+    sung 1 §2). Mọi thay đổi có thật của ba thứ ấy đều đổi nội dung ⇒ không lọt ca nào mà phép so số bắt được. Số của ngành trên giấy không
+    còn học vụ KHÔNG so: nó không xếp hạng ai, sửa nó mà bắt Ban thư ký chọn lại là thừa. Bảng chỉ tiêu so bằng :func:`quota_table_changed`
+    (bổ sung 3 §1: giảm chỉ tiêu làm đổi ai còn chỗ dù danh sách và giấy tờ y nguyên). Lượt thiếu khoá (dữ liệu dựng tay, hoặc lượt chạy
+    trước khi có số tối đa) ⇒ coi là cũ. Lần xét đã huỷ (``floors`` là ``None``) ⇒ LUÔN cũ: nếu so với bảng sàn đã bị xoá trống thì lượt
+    chạy lúc chưa có sàn, vốn đã cũ trước khi huỷ, lại thành còn đúng."""
     if current.scope_kind == REVIEW_SCOPE_YEAR:
         return False
     if current.scope_kind != REVIEW_SCOPE_LIST:
@@ -1762,5 +1775,6 @@ def input_outdated(run_inputs: Mapping[str, Any], current: SessionInputs) -> boo
         run_inputs.get("member_set_sha256") != member_set_sha256(current.member_ids)
         or current.floors is None
         or run_inputs.get("floors") != [dict(f) for f in current.floors]
+        or run_inputs.get("session_caps") != [dict(c) for c in current.session_caps]
         or quota_table_changed(run_inputs, current.quota_table)
     )
