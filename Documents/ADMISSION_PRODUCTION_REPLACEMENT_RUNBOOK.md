@@ -958,6 +958,8 @@ TAG_BE=$(docker image inspect -f '{{.Id}}' qlts-backend:latest) \
     || { echo "DUNG LAI: không đọc được tag qlts-backend:latest."; exit 1; }
 [ -n "$TRUOC_BE" ] && [ "$TAG_BE" = "$TRUOC_BE" ] \
     || { echo "DUNG LAI: tag qlts-backend:latest LỆCH ảnh backend đang chạy — dựng lại sẽ ĐỔI ẢNH. KHÔNG dựng lại; báo owner."; exit 1; }
+# `up` đỏ thì vẫn đi tiếp: bản đang lùi có thể chính là bản không lên nổi. Dòng cuối ra 503 là không còn ghi mới từ ngoài vào, đủ cho cửa
+# sổ lùi. Nó KHÔNG nói tầng chặn trong backend đã đóng: nginx đóng một mình cũng ra 503.
 docker compose -f docker-compose.yml --env-file .env.production --profile production up -d --no-deps --no-build --wait backend
 docker compose -f docker-compose.yml --env-file .env.production --profile production build nginx
 bash scripts/nginx-apply.sh "$DOMAIN"
@@ -1035,7 +1037,8 @@ bash scripts/rollback-up.sh plan || exit 1
 # `nginx-apply.sh` từ chối nó ở Step 5b, lúc CSDL và ứng dụng đã lùi xong. Đây là chính phép so ấy, hỏi trước khi chạm CSDL. Bản kê v1
 # không ghi ảnh nginx, Step 5 dựng lại nó từ nguồn. Đỏ mà vẫn phải lùi thì cũng đi cách ấy: ở Step 5 sửa dòng gán thành `NGINX_ANH_GHIM=`,
 # khi đó phần sửa tay không theo sang và marker không tự ghi được, y như bản kê v1.
-ANH_NGINX_CU=$(awk -F'\t' '$1=="nginx"{print $3}' rollback_manifest_${QLTS_ROLLBACK_TAG}.txt)
+ANH_NGINX_CU=$(awk -F'\t' '$1=="nginx"{print $3}' rollback_manifest_${QLTS_ROLLBACK_TAG}.txt) \
+    || { echo "Không đọc được rollback_manifest_${QLTS_ROLLBACK_TAG}.txt ở thư mục này. Step 5 cũng đọc nó ở đây, lúc CSDL đã khôi phục: chép nó về đã. CSDL còn nguyên — DỪNG"; exit 1; }
 NGUON_NGINX_CU=$(mktemp -d)
 [ -z "$ANH_NGINX_CU" ] || {
     git archive "$(awk -F'\t' '$1=="# git-rev"{print $2}' rollback_manifest_${QLTS_ROLLBACK_TAG}.txt)" nginx/ | tar -x -C "$NGUON_NGINX_CU" \
@@ -1070,8 +1073,9 @@ DAU_CU=$(eval "$PSQL -c \"SELECT $CHU_THICH FROM pg_database WHERE datname = cur
 # Hai câu riêng, hỏi phiên TRƯỚC rồi mới hỏi dấu: không còn phiên nào thì dấu đọc sau đó là lời cuối.
 HOI="($PSQL -c \"SELECT 'dang-chay' FROM pg_stat_activity WHERE application_name LIKE 'khoi-phuc-%' LIMIT 1\" \
 -c \"SELECT CASE $CHU_THICH WHEN md5('$DAU') THEN 'xong' WHEN '$DAU_CU' THEN 'nguyen' ELSE 'luot-khac' END FROM pg_database WHERE datname = current_database()\" < /dev/null)"
-# Để hỏi từ cửa sổ khác, khi khoá đã nhả: một lượt deploy hay đổi bản chen vào thì đổi được lược đồ mà không đụng tới dấu. Lượt nào cũng để
-# lại một trong hai tệp này trước khi đổi gì, nên có tệp mới hơn lúc này, hay không tìm được, là không dựa vào dấu được nữa.
+# Để hỏi từ cửa sổ khác, khi khoá đã nhả: một lượt deploy hay đổi bản chen vào thì đổi được lược đồ mà không đụng tới dấu. Lượt deploy
+# thường và lượt đổi bản nào cũng để lại một trong hai tệp này trước khi đổi gì, nên có tệp mới hơn lúc này, hay không tìm được, là không dựa
+# vào dấu được nữa. Migration gõ tay, như ở §7.2, hay do backend tự chạy lúc khởi động, thì không để lại tệp nào: câu này không thấy nó.
 HOI_LAI="if MOI_HON=\$(find $PWD/backups /opt/qlts-ops/rollback -maxdepth 1 \( -name '*.trang-thai' -o -name last-switch \) -newermt $(date +@%s.%N)) && [ -z \"\$MOI_HON\" ]; then $HOI; else echo luot-khac; fi"
 # Khối này đỏ là đóng luôn cửa sổ, tức là nhả khoá: một lượt khác có thể chen vào, ứng dụng có thể được mở lại và có ghi mới. Nên không
 # chạy thẳng lại nó, mà đo và đối soát lại từ đầu.
@@ -1419,8 +1423,8 @@ Nếu cutover đã apply một trong 5 migration trên + phát hiện bug critic
   nền mà nó chưa có thì bỏ việc ấy. Ví dụ `refresh_due_appointments_task`: mất vài lượt tính lại hẹn vừa qua, không
   mất dữ liệu. Lên lại bản mới thì các lượt sau tự tính bù, vì tác vụ chọn lead theo cờ đang lệch chứ không theo giờ chạy.
 - Lùi theo §8.1 thì `nginx/` trên đĩa còn là của bản cũ (Step 5). Trước lượt deploy kế tiếp phải trả nó về HEAD:
-  `git restore --source=HEAD --staged --worktree -- nginx/`. Quên thì `deploy.sh` có thể dựng ảnh nginx từ cây cũ ấy mà không
-  báo gì: cổng nội dung so ảnh với chính cây ấy. Lùi theo §8.5 thì không có bước này.
+  `git restore --source=HEAD --staged --worktree -- nginx/`. Quên thì `deploy.sh` dừng ở Step 3, lúc chưa đổi gì, và kê ra
+  các tệp còn khác. Lùi theo §8.5 thì không có bước này.
 
 ### 8.5. Lùi bản GIỮ NGUYÊN dữ liệu
 

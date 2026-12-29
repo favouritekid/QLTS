@@ -7772,14 +7772,17 @@ def test_doi_ban_khong_so_duoc_anh_nginx_ban_moi_thi_van_lui_va_giu_dung_anh_ay(
     pytest.param(lambda m: m.hong("anh-nen", "do"), False, id="khong-keo-duoc-anh-nen"),
     pytest.param(lambda m: _ghi_tep(m.ban_ke, _doc(m.ban_ke).replace(m.sha["cu"], "c" * 40)), False, id="git-khong-ra-duoc-cay"),
     pytest.param(lambda m: _ghi_tep(m.ban_ke, re.sub(r"(?m)^nginx\t.*\n", "", _doc(m.ban_ke))), True, id="ban-ke-v1-khong-ghi-anh-nginx"),
+    pytest.param(None, False, id="ban-ke-khong-o-thu-muc-nay"),
 ])
 def test_doi_ban_8_1_so_anh_nginx_truoc_khi_cham_csdl(tmp_path, canh, dat):
-    """§8.1 đổi nginx sau cùng: tới lúc ấy mới bị từ chối thì CSDL và ứng dụng đã lùi xong."""
+    """§8.1 đổi nginx sau cùng: tới lúc ấy mới bị từ chối thì CSDL và ứng dụng đã lùi xong. Thiếu bản kê mà coi như bản kê v1 thì cũng vậy:
+    Step 5 đọc chính tệp ấy ở chính thư mục này."""
     truoc_step_3 = _doc(_RUNBOOK).split("\n### 8.1. ", 1)[1].split("\n# Step 3: Restore DB", 1)[0]
     khoi = truoc_step_3.split("|| exit 1\n\n# Ảnh nginx trong bản kê", 1)[1].split("\n\n", 1)[0].split("\n", 1)[1]
     may = _MayGia(tmp_path)
-    canh(may)
-    shutil.copy(may.ban_ke, may.repo)
+    if canh is not None:
+        canh(may)
+        shutil.copy(may.ban_ke, may.repo)
     (tmp_path / "tam").mkdir()
     kq = subprocess.run([_BASH, "-c", f'PATH="$(cd ../bin && pwd):$PATH"\n{khoi}\necho di-tiep'], cwd=str(may.repo), capture_output=True, text=True,
                         encoding="utf-8", errors="replace", timeout=60,
