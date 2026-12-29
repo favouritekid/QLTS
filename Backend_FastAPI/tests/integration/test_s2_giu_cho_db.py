@@ -7,7 +7,7 @@ ca, và mỗi ca đọc bằng CẢ BA đường đang dùng: ``seat_held`` / ``
 ``p`` (tình trạng Quyết định). Ba đường ra khác nhau thì đỏ.
 """
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
