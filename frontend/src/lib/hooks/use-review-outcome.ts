@@ -5,7 +5,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { correctRemovalMark, getReviewCaps, getReviewOutcome, putReviewCaps } from "@/lib/api/review-outcome"
-import { FRESH_ONLY_QUERY_OPTIONS, refreshAfterReviewWrite, reviewSessionKeys } from "@/lib/hooks/use-review-sessions"
+import { FRESH_ONLY_QUERY_OPTIONS, refreshAfterReviewWrite, reviewSessionKeys, reviewWriteKey } from "@/lib/hooks/use-review-sessions"
 import type { CapsPutBody, RemovalMarkBody } from "@/lib/zod/review-outcome"
 
 /** Chỉ lần xét theo danh sách; Ban thư ký và Admin. */
@@ -31,6 +31,7 @@ export function useReviewCaps(sessionId: number, enabled = true) {
 export function usePutReviewCaps(sessionId: number) {
   const queryClient = useQueryClient()
   return useMutation({
+    mutationKey: reviewWriteKey(sessionId),
     mutationFn: (body: CapsPutBody) => putReviewCaps(sessionId, body),
     retry: false,
     gcTime: 0,
@@ -42,6 +43,7 @@ export function usePutReviewCaps(sessionId: number) {
 export function useCorrectRemovalMark(sessionId: number) {
   const queryClient = useQueryClient()
   return useMutation({
+    mutationKey: reviewWriteKey(sessionId),
     mutationFn: ({ memberId, body }: { memberId: number; body: RemovalMarkBody }) => correctRemovalMark(sessionId, memberId, body),
     retry: false,
     gcTime: 0,

@@ -13,7 +13,7 @@ import { Label } from "@/components/ui/label"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Textarea } from "@/components/ui/textarea"
 import { formatDateTimeVN } from "@/lib/document-review/messages"
-import { useRemoveReviewMember, useReviewMember } from "@/lib/hooks/use-review-sessions"
+import { reviewWriteKey, useRemoveReviewMember, useReviewMember } from "@/lib/hooks/use-review-sessions"
 import {
   REMOVE_AS_MISTAKE_HINT,
   REMOVE_AS_MISTAKE_LABEL,
@@ -94,7 +94,7 @@ export function MemberDetailSheet({ sessionId, memberId, version, busy, draft, o
   const asMistake = removing?.asMistake ?? false
   // Đang gửi hoặc đang tải lại ⇒ lần ghi sau phải chờ `version`, `last_selection_id` mới. Đang gửi thì khung cũng chưa đóng: đóng là mất câu
   // từ chối của máy chủ và lý do đã gõ.
-  const sending = useIsMutating() > 0
+  const sending = useIsMutating({ mutationKey: reviewWriteKey(sessionId) }) > 0
   const locked = busy || q.isFetching || sending
   const change = (patch: (current: MemberDraft) => MemberDraft) => {
     if (memberId === null) return

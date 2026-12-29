@@ -95,6 +95,9 @@ export const FRESH_ONLY_QUERY_OPTIONS = {
   refetchOnWindowFocus: false,
 } as const
 
+/** Khoá CHUNG của mọi thao tác ghi trên MỘT lần xét: màn đếm "đang gửi" theo khoá này, không đếm thao tác của màn khác. */
+export const reviewWriteKey = (sessionId: number) => ["review-session-write", sessionId] as const
+
 // ═══════════════════════════════════════ đọc ═══════════════════════════════════════
 /** E2 */
 export function useReviewSessionList(params: ReviewSessionListParams, enabled = true) {
@@ -300,6 +303,7 @@ export function useCreateReviewSession() {
 export function usePutReviewFloors(sessionId: number) {
   const queryClient = useQueryClient()
   return useMutation({
+    mutationKey: reviewWriteKey(sessionId),
     mutationFn: (body: ReviewFloorsPutBody) => putReviewFloors(sessionId, body),
     retry: false,
     gcTime: 0,
@@ -311,6 +315,7 @@ export function usePutReviewFloors(sessionId: number) {
 export function useCancelReviewSession(sessionId: number) {
   const queryClient = useQueryClient()
   return useMutation({
+    mutationKey: reviewWriteKey(sessionId),
     mutationFn: (body: ReviewSessionCancelBody) => cancelReviewSession(sessionId, body),
     retry: false,
     gcTime: 0,
@@ -322,6 +327,7 @@ export function useCancelReviewSession(sessionId: number) {
 export function useCreateReviewRun(sessionId: number) {
   const queryClient = useQueryClient()
   return useMutation({
+    mutationKey: reviewWriteKey(sessionId),
     mutationFn: (body: ReviewRunCreateBody) => createReviewRun(sessionId, body),
     retry: false,
     gcTime: 0,
@@ -333,6 +339,7 @@ export function useCreateReviewRun(sessionId: number) {
 export function useAddReviewMembers(sessionId: number) {
   const queryClient = useQueryClient()
   return useMutation({
+    mutationKey: reviewWriteKey(sessionId),
     mutationFn: (body: ReviewMemberAddBody) => addReviewMembers(sessionId, body),
     retry: false,
     gcTime: 0,
@@ -344,6 +351,7 @@ export function useAddReviewMembers(sessionId: number) {
 export function useRemoveReviewMember(sessionId: number) {
   const queryClient = useQueryClient()
   return useMutation({
+    mutationKey: reviewWriteKey(sessionId),
     mutationFn: ({ memberId, body }: { memberId: number; body: ReviewMemberRemoveBody }) =>
       removeReviewMember(sessionId, memberId, body),
     retry: false,
@@ -356,6 +364,7 @@ export function useRemoveReviewMember(sessionId: number) {
 export function useSetReviewOldDecision(sessionId: number) {
   const queryClient = useQueryClient()
   return useMutation({
+    mutationKey: reviewWriteKey(sessionId),
     mutationFn: (body: ReviewOldDecisionBody) => putReviewOldDecision(sessionId, body),
     retry: false,
     gcTime: 0,

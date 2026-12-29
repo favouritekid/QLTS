@@ -13,7 +13,7 @@ import {
   putReviewAdjustment,
   putReviewSelection,
 } from "@/lib/api/review-selections"
-import { refreshAfterResultChange } from "@/lib/hooks/use-review-sessions"
+import { refreshAfterResultChange, reviewWriteKey } from "@/lib/hooks/use-review-sessions"
 import type {
   AdjustmentClearBody,
   AdjustmentPutBody,
@@ -62,6 +62,7 @@ function refreshSelections(queryClient: QueryClient, sessionId: number): void {
 export function usePutReviewSelection(sessionId: number) {
   const queryClient = useQueryClient()
   return useMutation({
+    mutationKey: reviewWriteKey(sessionId),
     mutationFn: ({ profileId, body }: { profileId: number; body: SelectionPutBody }) =>
       putReviewSelection(sessionId, profileId, body),
     retry: false,
@@ -73,6 +74,7 @@ export function usePutReviewSelection(sessionId: number) {
 export function useClearReviewSelection(sessionId: number) {
   const queryClient = useQueryClient()
   return useMutation({
+    mutationKey: reviewWriteKey(sessionId),
     mutationFn: ({ profileId, body }: { profileId: number; body: SelectionClearBody }) =>
       clearReviewSelection(sessionId, profileId, body),
     retry: false,
@@ -84,6 +86,7 @@ export function useClearReviewSelection(sessionId: number) {
 export function usePutReviewAdjustment(sessionId: number) {
   const queryClient = useQueryClient()
   return useMutation({
+    mutationKey: reviewWriteKey(sessionId),
     mutationFn: ({ profileId, body }: { profileId: number; body: AdjustmentPutBody }) =>
       putReviewAdjustment(sessionId, profileId, body),
     retry: false,
@@ -95,6 +98,7 @@ export function usePutReviewAdjustment(sessionId: number) {
 export function useClearReviewAdjustment(sessionId: number) {
   const queryClient = useQueryClient()
   return useMutation({
+    mutationKey: reviewWriteKey(sessionId),
     mutationFn: ({ profileId, body }: { profileId: number; body: AdjustmentClearBody }) =>
       clearReviewAdjustment(sessionId, profileId, body),
     retry: false,
