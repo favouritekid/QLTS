@@ -1831,6 +1831,7 @@ jobs:
               tests/unit/test_s2_ket_qua_lan_xet.py
               tests/unit/test_s2_cau_chu_ket_qua.py
               tests/unit/test_s2_hop_dong_api.py
+              tests/unit/test_s2_giao_dien_ma_dong.py
               tests/integration/test_s2_giu_cho_db.py
               tests/integration/test_s2_bo_dem_giu_cho_db.py
               tests/integration/test_s2_doi_soat_nganh_db.py
