@@ -100,6 +100,11 @@ OUTCOME_ROW_COLUMNS = (
 )
 
 
+def outcome_columns(row: Any) -> Dict[str, Any]:
+    """Các cột :data:`OUTCOME_ROW_COLUMNS` của một dòng kiểm đã đọc trọn (đối tượng ORM)."""
+    return {c.key: getattr(row, c.key) for c in OUTCOME_ROW_COLUMNS}
+
+
 async def get_row(db: AsyncSession, run_id: int, profile_id: int) -> Optional[Row]:
     """Dòng kiểm của (lượt, hồ sơ), đúng các cột :data:`OUTCOME_ROW_COLUMNS`."""
     return (

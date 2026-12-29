@@ -69,6 +69,8 @@ ADMISSION_ROUTER_MODULES: Final[frozenset[str]] = frozenset(
         "app.routers.admission_review_selection",
         # S1 "lần xét theo danh sách": danh sách em + Quyết định cũ — dưới tiền tố v1 /api/admission-config.
         "app.routers.admission_review_member",
+        # S2: bảng tổng của lần xét + số em trên Quyết định cũ — dưới tiền tố v1 /api/admission-config.
+        "app.routers.admission_review_outcome",
         "app.routers.admin_backfill",
         "app.routers.admin_priority_config",
         "app.routers.admin_v2_admission_round",
@@ -221,6 +223,13 @@ ADMISSION_WRITE_ROUTES: Final[tuple[tuple[str, str], ...]] = (
     ("POST", "/api/admission-config/review-sessions/{session_id}/members"),
     ("POST", "/api/admission-config/review-sessions/{session_id}/members/{member_id}/remove"),
     ("PUT", "/api/admission-config/review-sessions/{session_id}/old-decision"),
+    # S2 "Ban thư ký quyết, Admin điều chỉnh": bỏ một câu trả lời, Admin cho vào / loại ra và bỏ điều chỉnh, số em trên Quyết định cũ, sửa
+    # dấu "đưa nhầm" — rà tay từ route thật.
+    ("POST", "/api/admission-config/review-sessions/{session_id}/selections/{profile_id}/clear"),
+    ("PUT", "/api/admission-config/review-sessions/{session_id}/adjustments/{profile_id}"),
+    ("POST", "/api/admission-config/review-sessions/{session_id}/adjustments/{profile_id}/clear"),
+    ("PUT", "/api/admission-config/review-sessions/{session_id}/caps"),
+    ("POST", "/api/admission-config/review-sessions/{session_id}/members/{member_id}/removal-mark"),
     ("POST", "/api/admission-config/criteria"),
     ("DELETE", "/api/admission-config/criteria/{criteria_id}"),
     ("PUT", "/api/admission-config/criteria/{criteria_id}"),

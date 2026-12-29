@@ -1,6 +1,6 @@
 # app/schemas/admission_review_member.py
 """S1 "lần xét theo danh sách" — thân request / phản hồi M1–M7 (hợp đồng API S1 §4). Bảng kiểm, khung chi tiết, xem trước danh sách
-dán, thêm, bỏ, sửa Quyết định cũ.
+dán, thêm, bỏ, sửa Quyết định cũ. S2 thêm kết quả cuối của từng em và dấu "đưa nhầm" của em đã bỏ.
 
 Mọi thân request ``extra = "forbid"``. KHÔNG trường nào của phản hồi mang CCCD, điện thoại, địa chỉ. CCCD chỉ đi vào ở thân M4
 (:class:`MemberPreviewIn`): phần tử khai kiểu LỎNG để giá trị sai dạng ra dòng lỗi ``bad_format`` của dịch vụ chứ không ra 422; lỗi 422
@@ -14,7 +14,8 @@ from typing import Any, List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..models.admission_review_member import REMOVE_REASON_MAX, REVIEW_MEMBER_LIMIT
-from .admission_review import RowOut, parse_old_decision_number
+from .admission_review import RowOut, parse_old_decision_number, parse_reason
+from .admission_review_decision import DecisionSource, MemberDecisionOut, Outcome
 from .admission_review_selection import INT4_MAX
 
 MEMBER_QUERY_MAX_LENGTH = 100
@@ -80,8 +81,25 @@ class MembersAddIn(BaseModel):
 
 
 class MemberRemoveIn(BaseModel):
-    """M6 — bỏ một em; lý do bắt buộc (1–500 ký tự sau khi cắt khoảng trắng)."""
+    """M6 — bỏ một em; lý do bắt buộc (1–500 ký tự sau khi cắt khoảng trắng). ``as_mistake``: em không có tên trên Quyết định cũ ⇒ không tính
+    vào tổng số em; thiếu ⇒ có tính (màn hình bản cũ không gửi khoá này)."""
 
+    reason: str
+    as_mistake: bool = False
+    version: int = Field(..., ge=1)
+
+    model_config = ConfigDict(extra="forbid")
+
+    @field_validator("reason")
+    @classmethod
+    def _reason(cls, v: str) -> str:
+        return parse_reason(v, name="lý do bỏ", max_length=REMOVE_REASON_MAX)
+
+
+class MemberRemovalMarkIn(BaseModel):
+    """S2 — sửa dấu "đưa nhầm" của một em đã bỏ; lý do bắt buộc, chỉ lưu ở vết."""
+
+    as_mistake: bool
     reason: str
     version: int = Field(..., ge=1)
 
@@ -90,12 +108,7 @@ class MemberRemoveIn(BaseModel):
     @field_validator("reason")
     @classmethod
     def _reason(cls, v: str) -> str:
-        v = v.strip()
-        if not v:
-            raise ValueError("lý do bỏ không được để trống")
-        if len(v) > REMOVE_REASON_MAX:
-            raise ValueError("lý do bỏ tối đa %d ký tự" % REMOVE_REASON_MAX)
-        return v
+        return parse_reason(v, name="lý do sửa dấu", max_length=REMOVE_REASON_MAX)
 
 
 class OldDecisionPutIn(BaseModel):
@@ -140,6 +153,10 @@ class MemberItemOut(BaseModel):
     issues: List[MemberIssueOut]
     warnings: List[MemberIssueOut]
     can_remove: bool
+    #: S2 — kết quả cuối; ``null`` khi em chưa có kết quả, chưa kiểm, hoặc lượt kiểm đã cũ.
+    outcome: Optional[Outcome]
+    outcome_label: str
+    decision_source: Optional[DecisionSource]
 
 
 class MemberRunRefOut(BaseModel):
@@ -192,13 +209,14 @@ class MemberPageOut(BaseModel):
 
 
 class MemberDetailOut(BaseModel):
-    """M2. ``row`` cùng khuôn E9; ``null`` khi em chưa có dòng ở lượt mới nhất. ``can_open_profile``: người gọi mở được trang hồ sơ của em
-    ấy không (đủ mọi cổng của ``GET /admissions/{id}``: ``deps.can_open_profile_page``)."""
+    """M2. ``row`` cùng khuôn E9; ``null`` khi em chưa có dòng ở lượt mới nhất, khi ấy ``decision`` cũng ``null``. ``can_open_profile``: người
+    gọi mở được trang hồ sơ của em ấy không (đủ mọi cổng của ``GET /admissions/{id}``: ``deps.can_open_profile_page``)."""
 
     item: MemberItemOut
     run: Optional[MemberRunRefOut]
     input_outdated: bool
     row: Optional[RowOut]
+    decision: Optional[MemberDecisionOut]
     can_open_profile: bool
 
 

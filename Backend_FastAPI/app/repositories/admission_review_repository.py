@@ -17,9 +17,9 @@ from __future__ import annotations
 
 import json
 from decimal import Decimal
-from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
-from sqlalchemy import case, delete, func, insert, select, text, update
+from sqlalchemy import case, delete, func, insert, or_, select, text, update
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
@@ -291,6 +291,39 @@ async def caps_by_session(db: Executor, session_ids: Sequence[int]) -> Dict[int,
         else:
             by_label.append((label, int(n)))
     return {sid: SessionCaps(by_ai, tuple(by_label)) for sid, (by_ai, by_label) in out.items()}
+
+
+async def delete_caps(db: Executor, session_id: int) -> None:
+    """Xoá MỌI dòng số trên giấy của lần xét. Trigger chặn nếu lần xét không ``draft``."""
+    await db.execute(delete(C).where(C.session_id == session_id))
+
+
+async def insert_caps(
+    db: Executor,
+    *,
+    session_id: int,
+    by_academic_info: Sequence[Tuple[int, int]],
+    by_label: Sequence[Tuple[str, int]],
+    updated_by_user_id: int,
+) -> None:
+    """Chèn số theo học vụ ``(id học vụ, số)`` rồi số theo tên ``(tên trên giấy, số)``, giữ đúng thứ tự đưa vào. Không kiểm gì: trùng / số
+    âm / lần xét không nháp do UNIQUE / CHECK / trigger chặn; dịch vụ kiểm trước để báo lỗi nghiệp vụ."""
+    rows = [(int(ai), None, int(n)) for ai, n in by_academic_info] + [(None, label, int(n)) for label, n in by_label]
+    if not rows:
+        return
+    await db.execute(
+        insert(C),
+        [
+            {
+                "session_id": int(session_id),
+                "offering_academic_info_id": ai,
+                "major_label": label,
+                "max_admissions": n,
+                "updated_by_user_id": int(updated_by_user_id),
+            }
+            for ai, label, n in rows
+        ],
+    )
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -576,6 +609,56 @@ async def read_academic_info_years(db: Executor, academic_info_ids: Sequence[int
     oai = models.OfferingAcademicInfo
     return list(
         (await db.execute(select(oai.id, oai.academic_year, oai.is_deleted).where(oai.id.in_(ids)).order_by(oai.id))).all()
+    )
+
+
+async def read_major_rows(
+    db: Executor, academic_info_ids: Iterable[int], *, academic_year: Optional[int] = None
+) -> List[Row]:
+    """Các học vụ theo id, thêm MỌI học vụ của ``academic_year`` nếu đưa vào (kể cả đã xoá mềm), kèm tên HIỆN TẠI của ngành. Mỗi ``Row``:
+    ``id``, ``academic_year``, ``is_deleted``, ``annual_admission_quota``, ``major_code``, ``major_name``, ``degree_level``,
+    ``offering_type``; nối trái: học vụ thiếu loại hình / ngành vẫn có hàng. Id không có trong CSDL ⇒ không có hàng."""
+    oai, po, mp = models.OfferingAcademicInfo, models.ProgramOffering, models.MajorProgram
+    wanted = oai.id.in_(sorted({int(i) for i in academic_info_ids}))
+    if academic_year is not None:
+        wanted = or_(oai.academic_year == int(academic_year), wanted)
+    return list(
+        (
+            await db.execute(
+                select(
+                    oai.id,
+                    oai.academic_year,
+                    oai.is_deleted,
+                    oai.annual_admission_quota,
+                    mp.code.label("major_code"),
+                    mp.name.label("major_name"),
+                    mp.degree_level.label("degree_level"),
+                    po.offering_type.label("offering_type"),
+                )
+                .select_from(oai)
+                .outerjoin(po, po.id == oai.offering_id)
+                .outerjoin(mp, mp.id == po.program_id)
+                .where(wanted)
+                .order_by(oai.id)
+            )
+        ).all()
+    )
+
+
+async def read_paths(db: Executor, path_ids: Iterable[int]) -> List[Row]:
+    """Tên, chỉ tiêu và học vụ của các đường xét: ``id``, ``display_name`` (có thể trống), ``admit_quota``, ``academic_info_id``."""
+    ids = sorted({int(i) for i in path_ids})
+    if not ids:
+        return []
+    path = models.AdmissionPath
+    return list(
+        (
+            await db.execute(
+                select(path.id, path.display_name, path.admit_quota, path.academic_info_id)
+                .where(path.id.in_(ids))
+                .order_by(path.id)
+            )
+        ).all()
     )
 
 

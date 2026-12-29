@@ -1,14 +1,14 @@
 # app/routers/admission_review_member.py
 """API S1 "lần xét theo danh sách" — M1–M7 (hợp đồng API S1 §4) và route tìm (bổ sung 3 §2): bảng kiểm, tìm trong bảng kiểm, chi tiết
-một em, tải XLSX, xem trước danh sách dán, thêm, bỏ, sửa Quyết định cũ. Router MỎNG: quyền ở ``deps``, luật ở
-``admission_review_member_service``, router commit.
+một em, tải XLSX, xem trước danh sách dán, thêm, bỏ, sửa Quyết định cũ. S2 thêm route sửa dấu "đưa nhầm" của em đã bỏ. Router MỎNG:
+quyền ở ``deps``, luật ở ``admission_review_member_service`` (dấu "đưa nhầm": ``admission_review_caps_service``), router commit.
 
 Dưới tiền tố ``/api/admission-config`` — tiền tố ĐÃ nằm trong ``FROZEN_PREFIXES`` (``app/middleware/admission_freeze.py``) và khối đóng
-băng của nginx ⇒ cần gạt đóng băng tuyển sinh chặn M4–M7 và route tìm (503; bảng kiểm không tìm vẫn đọc được). Module khai trong
-``ADMISSION_ROUTER_MODULES``, năm route POST / PUT trong ``ADMISSION_WRITE_ROUTES``.
+băng của nginx ⇒ cần gạt đóng băng tuyển sinh chặn M4–M7, route tìm và route sửa dấu (503; bảng kiểm không tìm vẫn đọc được). Module khai
+trong ``ADMISSION_ROUTER_MODULES``, sáu route POST / PUT trong ``ADMISSION_WRITE_ROUTES``.
 
 Quyền: ba route GET và route tìm mở cho Ban thư ký — Casbin cán bộ allow (``policy_templates.S1_REVIEW_VIEWER_OBJECTS``) +
-``deps.require_review_viewer`` (chỉ thấy lần xét theo danh sách; không đạt ⇒ 404). Bốn route còn lại CHỈ Admin: Casbin không có dòng
+``deps.require_review_viewer`` (chỉ thấy lần xét theo danh sách; không đạt ⇒ 404). Năm route còn lại CHỈ Admin: Casbin không có dòng
 cho vai khác (admin wildcard) + ``deps.require_review_admin``.
 
 Số CCCD chỉ đi trong thân M4: không lên URL, không vào log / vết / câu lỗi. Chữ của ô tìm có thể là số CCCD dán nhầm ⇒ đi trong thân
@@ -33,6 +33,7 @@ from ..schemas.admission_review_member import (
     MemberPageOut,
     MemberPreviewIn,
     MemberPreviewOut,
+    MemberRemovalMarkIn,
     MemberRemoveIn,
     MemberResultFilter,
     MembersAddIn,
@@ -41,6 +42,7 @@ from ..schemas.admission_review_member import (
     OwnerGroup,
 )
 from ..schemas.admission_review_selection import INT4_MAX
+from ..services import admission_review_caps_service as caps_service
 from ..services import admission_review_member_service as member_service
 from .admission_review import NO_STORE, response_checked_before_commit
 
@@ -239,6 +241,38 @@ async def remove_review_member(
         db,
         session_id,
         member_id,
+        reason=payload.reason,
+        as_mistake=payload.as_mistake,
+        version=payload.version,
+        actor_user_id=current_user.id,
+    )
+    out = response_checked_before_commit(SessionOut, out)
+    await db.commit()
+    if after_commit is not None:
+        await after_commit()
+    return out
+
+
+@router.post(
+    MEMBERS_PATH + "/{member_id}/removal-mark",
+    response_model=SessionOut,
+    summary='S2 — sửa dấu "đưa nhầm" ở lần bỏ gần nhất của một em (lý do bắt buộc; version + 1)',
+)
+@limiter.limit(RateLimits.DATA_WRITE)
+async def correct_review_removal_mark(
+    request: Request,
+    payload: MemberRemovalMarkIn,
+    session_id: int = Path(..., ge=1, le=INT4_MAX),
+    member_id: int = Path(..., ge=1, le=INT4_MAX),
+    current_user: models.User = deps.CasbinAuth,
+    _admin: models.User = Depends(deps.require_review_admin),
+    db: AsyncSession = Depends(database.get_db),
+):
+    out, after_commit = await caps_service.correct_removal_mark(
+        db,
+        session_id,
+        member_id,
+        as_mistake=payload.as_mistake,
         reason=payload.reason,
         version=payload.version,
         actor_user_id=current_user.id,

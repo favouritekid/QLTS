@@ -45,6 +45,7 @@ from app.services import council_set_gate_service as set_gate
 from app.services import quota_occupancy_service as qos
 from app.services.admission_choice_engine_service import t6_profile_load_paths
 from app.services.admission_quota_table_service import quota_fingerprint_of
+from app.services.admission_review_member_view import profile_code
 from app.services.admission_review_service import ACTION_RUN_EVALUATE, read_inputs_and_other_drafts, require_session_action
 from app.services.council_candidate_service import _merge_duplicate_rows, _score_add_rules
 from app.services.council_decision_status_service import from_row
@@ -217,12 +218,13 @@ def _profiles_query(year: int, scope_kind: str, member_ids: Sequence[int]) -> An
 
 def _check_members_loaded(profiles: Sequence[Any], member_ids: Sequence[int], year: int) -> None:
     """Theo danh sách: em nào trong danh sách cũng phải nạp được (khoá ngoại RESTRICT ⇒ thiếu là dữ liệu hỏng) và còn thuộc năm của
-    lần xét (khoá ngoại không giữ được ⇒ kiểm lại mỗi lượt, 409 kèm SỐ em)."""
+    lần xét (khoá ngoại không giữ được ⇒ kiểm lại mỗi lượt, 409 kèm mã hồ sơ của các em ấy). Mã ghi theo năm của LẦN XÉT, đúng mã mà
+    bảng kiểm đang hiện, để người bấm tìm ra em trong danh sách."""
     if [int(p.id) for p in profiles] != [int(i) for i in member_ids]:
         raise rules.ReviewInputError("Đọc hồ sơ của danh sách thiếu em.")
-    moved = sum(1 for p in profiles if p.academic_year is None or int(p.academic_year) != year)
+    moved = [int(p.id) for p in profiles if p.academic_year is None or int(p.academic_year) != year]
     if moved:
-        raise errors.review_member_year_changed(moved)
+        raise errors.review_member_year_changed([profile_code(year, pid) for pid in moved])
 
 
 async def load_run_facts(

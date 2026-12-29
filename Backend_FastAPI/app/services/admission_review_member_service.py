@@ -38,12 +38,18 @@ from app.models.admission_review import (
 from app.models.admission_review_member import REVIEW_MEMBER_LIMIT
 from app.repositories import admission_review_member_repository as repo
 from app.repositories import admission_review_repository as review_repo
+from app.repositories import admission_review_selection_repository as selection_repo
+from app.services import admission_review_decision_view as decision_view
 from app.services import admission_review_errors as errors
 from app.services import admission_review_member_export as member_export
 from app.services import admission_review_member_view as view
 from app.services import admission_review_reason_catalog as catalog
+from app.services import admission_review_selection_service as selection_service
 from app.services import admission_review_service as review_service
 from app.services import council_candidate_service as candidate_service
+from app.services.admission_review_answers import SelectionChain
+from app.services.admission_review_majors import major_refs
+from app.services.admission_review_outcome import OutcomeRow, ProfileOutcome, profile_outcome, row_from_columns
 from app.services.admission_review_rules import input_outdated as rules_input_outdated
 from app.services.admission_review_rules import rule_outdated as rules_rule_outdated
 from app.utils.exceptions import ServiceError
@@ -60,20 +66,26 @@ AUDIT_ACTION_MEMBERS_EXPORTED = "members_exported"
 #: ``(câu cho người kiểm lại được, câu chỉ nêu sự thật)`` — vế sau cho Ban thư ký (chỉ xem) và khi danh sách không còn em nào để kiểm
 #: (:func:`_stale_text`).
 NOTICE_INPUT_OUTDATED = (
-    "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Cần kiểm lại để cập nhật kết quả.",
-    "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm.",
+    "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Cần kiểm lại để cập nhật kết quả.",
+    "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi sau lần kiểm.",
 )
 NOTICE_RULE_OUTDATED = (
     "Luật xét đã đổi sau lần kiểm. Cần kiểm lại để cập nhật kết quả.",
     "Luật xét đã đổi sau lần kiểm.",
 )
 
+#: Vì sao chưa chọn, chưa điều chỉnh được ở chi tiết một em khi lượt kiểm đã cũ.
+DECISION_BLOCKED_INPUT_OUTDATED = (
+    "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Kiểm lại rồi mới chọn được."
+)
+DECISION_BLOCKED_RULE_OUTDATED = "Luật xét đã đổi sau lần kiểm. Kiểm lại rồi mới chọn được."
+
 EXPORT_BLOCKED_CANCELLED = "Lần xét đã huỷ, không tải được bảng kiểm."
 EXPORT_BLOCKED_EMPTY = "Danh sách chưa có em nào."
 EXPORT_BLOCKED_NOT_CHECKED = "Chưa kiểm hồ sơ lần nào. Kiểm xong mới tải được."
 EXPORT_BLOCKED_INPUT_OUTDATED = (
-    "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Cần kiểm lại mới tải được.",
-    "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm nên chưa tải được.",
+    "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Cần kiểm lại mới tải được.",
+    "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi sau lần kiểm nên chưa tải được.",
 )
 EXPORT_BLOCKED_RULE_OUTDATED = (
     "Luật xét đã đổi sau lần kiểm. Cần kiểm lại mới tải được.",
@@ -141,25 +153,43 @@ def _check_version(session: Any, version: int) -> None:
 
 # ═══════════════════════════════════════════ M1 / M2 / M3 — bảng kiểm ═══════════════════════════════════════════
 @dataclass(frozen=True)
+class RunState:
+    """Lượt kiểm XONG mới nhất của lần xét, đặt cạnh số liệu vào và bộ luật hiện tại."""
+
+    run: Optional[Any]
+    input_outdated: bool
+    rule_outdated: bool
+
+    @property
+    def usable(self) -> bool:
+        """Có lượt, và kết quả của nó còn đúng với danh sách, điểm sàn, số tối đa, bảng chỉ tiêu và luật hiện tại."""
+        return self.run is not None and not self.input_outdated and not self.rule_outdated
+
+
+def run_state(session: Any, run: Optional[Any], current: Any) -> RunState:
+    """``current`` = số liệu vào hiện tại (``admission_review_service.session_inputs_of``); chưa có lượt nào thì không cần."""
+    if run is None:
+        return RunState(None, False, False)
+    return RunState(
+        run, rules_input_outdated(run.inputs, current), rules_rule_outdated(run.rule_version, session.scope_kind)
+    )
+
+
+@dataclass(frozen=True)
 class MemberBoard:
     """Cả bảng kiểm của một lần xét: em đang có × dòng của lượt xong mới nhất."""
 
     session: Any
-    run: Optional[Any]
-    input_outdated: bool
-    rule_outdated: bool
+    state: RunState
     items: Tuple[Mapping[str, Any], ...]
     #: Người đang xem kiểm lại được không: có quyền chạy kiểm VÀ danh sách còn em (giao diện khoá nút khi danh sách rỗng).
     can_recheck: bool
 
-    @property
-    def results_current(self) -> bool:
-        """Kết quả trên bảng còn đúng với danh sách, điểm sàn, bảng chỉ tiêu và luật hiện tại."""
-        return self.run is not None and not self.input_outdated and not self.rule_outdated
-
 
 def _allows(session: Any, action: str, can_manage: bool) -> bool:
-    return action in review_service.session_actions(session.status, scope_kind=session.scope_kind, can_manage=can_manage)
+    return action in review_service.session_actions(
+        session.status, scope_kind=session.scope_kind, can_manage=can_manage, is_secretary=True
+    )
 
 
 async def _latest_done_run(db: AsyncSession, session_id: int) -> Optional[Any]:
@@ -181,6 +211,7 @@ async def _member_views(
     *,
     elsewhere: FrozenSet[int],
     can_manage: bool,
+    outcomes: Mapping[int, ProfileOutcome],
 ) -> Tuple[Mapping[str, Any], ...]:
     shown = [rows[int(m.profile_id)] for m in members if int(m.profile_id) in rows]
     names = await repo.document_type_names(db, view.document_codes(shown))
@@ -193,6 +224,7 @@ async def _member_views(
             can_remove=can_remove,
             in_other_draft=int(m.profile_id) in elsewhere,
             session_status=str(session.status),
+            outcome=outcomes.get(int(m.profile_id)),
         )
         for m in members
     ]
@@ -202,34 +234,43 @@ async def _member_views(
     return tuple(v.item for v in views)
 
 
+def outcome_row(row: Any) -> OutcomeRow:
+    """Dòng kiểm đọc ở :func:`admission_review_member_repository.result_rows`, dưới dạng mà luật kết quả cuối đọc."""
+    return row_from_columns(selection_repo.outcome_columns(row))
+
+
 async def _load_board(db: AsyncSession, session: models.AdmissionReviewSession, *, can_manage: bool) -> MemberBoard:
+    """Cột "Kết quả cuối" chỉ có khi lượt kiểm còn dùng được: trúng, loại tính trên một lượt đã cũ là con số không khoá được."""
     sid = int(session.id)
     members = await repo.list_members(db, sid)
     run = await _latest_done_run(db, sid)
-    input_outdated, elsewhere = False, frozenset()
-    if run is not None:
-        current, elsewhere = await _inputs_and_other_drafts(db, session)
-        input_outdated = rules_input_outdated(run.inputs, current)
+    current, elsewhere = await _inputs_and_other_drafts(db, session) if run is not None else (None, frozenset())
+    state = run_state(session, run, current)
     rows = await repo.result_rows(db, run.id) if run is not None else {}
+    outcomes: Mapping[int, ProfileOutcome] = {}
+    if state.usable:
+        outcomes = await selection_service.read_profile_outcomes(
+            db, session, {pid: outcome_row(row) for pid, row in rows.items()}, current=current
+        )
     return MemberBoard(
         session=session,
-        run=run,
-        input_outdated=input_outdated,
-        rule_outdated=run is not None and rules_rule_outdated(run.rule_version, session.scope_kind),
-        items=await _member_views(db, session, members, rows, elsewhere=elsewhere, can_manage=can_manage),
+        state=state,
+        items=await _member_views(
+            db, session, members, rows, elsewhere=elsewhere, can_manage=can_manage, outcomes=outcomes
+        ),
         can_recheck=bool(members) and _allows(session, review_service.ACTION_RUN_EVALUATE, can_manage),
     )
 
 
-def _run_ref(run: Optional[Any]) -> Optional[Dict[str, Any]]:
+def run_ref(run: Optional[Any]) -> Optional[Dict[str, Any]]:
     return None if run is None else {"id": int(run.id), "finished_at": run.finished_at}
 
 
 def _stale_text(board: MemberBoard, input_texts: Tuple[str, str], rule_texts: Tuple[str, str]) -> Optional[str]:
     """Câu "kết quả đã cũ" (đầu vào trước, luật sau) đúng với người đọc: người không kiểm lại được thì chỉ nhận vế nêu sự thật."""
-    if not board.input_outdated and not board.rule_outdated:
+    if not board.state.input_outdated and not board.state.rule_outdated:
         return None
-    act, fact = input_texts if board.input_outdated else rule_texts
+    act, fact = input_texts if board.state.input_outdated else rule_texts
     return act if board.can_recheck else fact
 
 
@@ -247,7 +288,7 @@ def export_blocked_text(board: MemberBoard) -> Optional[str]:
         return EXPORT_BLOCKED_CANCELLED
     if not board.items:
         return EXPORT_BLOCKED_EMPTY
-    if board.run is None:
+    if board.state.run is None:
         return EXPORT_BLOCKED_NOT_CHECKED
     if board.session.status != REVIEW_SESSION_DRAFT:
         return None
@@ -277,16 +318,16 @@ async def list_members(
     return {
         "session_id": int(session.id),
         "session_version": int(session.version),
-        "run": _run_ref(board.run),
-        "input_outdated": board.input_outdated,
-        "rule_outdated": board.rule_outdated,
+        "run": run_ref(board.state.run),
+        "input_outdated": board.state.input_outdated,
+        "rule_outdated": board.state.rule_outdated,
         "notice": board_notice(board),
         "member_count": len(board.items),
         "member_limit": REVIEW_MEMBER_LIMIT,
         "removed_count": await repo.removed_profile_count(db, int(session.id)),
         "passed_total": (
             counts[catalog.RESULT_PASSED] + counts[catalog.RESULT_PASSED_WITH_WARNING]
-            if board.results_current
+            if board.state.usable
             else None
         ),
         "counts": counts,
@@ -297,11 +338,46 @@ async def list_members(
     }
 
 
+def _decision_blocked_text(session: Any, state: RunState) -> Optional[str]:
+    """Vì sao lúc này không ai ghi được lựa chọn hay điều chỉnh nào cho em; ``None`` = ghi được. Cùng thứ tự với cổng ghi."""
+    closed = view.closed_next_step(str(session.status))
+    if closed is not None:
+        return closed
+    if state.rule_outdated:
+        return DECISION_BLOCKED_RULE_OUTDATED
+    return DECISION_BLOCKED_INPUT_OUTDATED if state.input_outdated else None
+
+
+async def _member_decision(
+    db: AsyncSession, session: Any, state: RunState, current: Any, row: OutcomeRow, *, can_manage: bool
+) -> Tuple[Dict[str, Any], SelectionChain]:
+    """Khối ``decision`` của em, kèm chuỗi lựa chọn đã đọc. Số câu đọc cố định, không theo số lần em được chọn lại."""
+    history = await selection_repo.selection_history(db, int(session.id), row.profile_id)
+    chains = await selection_service.read_chains(db, session, history, current=current)
+    chain = chains.get(row.profile_id, SelectionChain())
+    majors = major_refs(await review_repo.read_major_rows(db, decision_view.choice_major_ids(row)))
+    decision = decision_view.member_decision(
+        row,
+        chain,
+        run_id=int(state.run.id),
+        results_current=state.usable,
+        answer_views=selection_service.answer_views(history, chain),
+        majors=majors,
+        gate=decision_view.DecisionGate(
+            can_answer=_allows(session, review_service.ACTION_SELECT, can_manage),
+            can_adjust=_allows(session, review_service.ACTION_ADJUST, can_manage),
+            blocked_text=_decision_blocked_text(session, state),
+            rule_outdated=state.rule_outdated,
+        ),
+    )
+    return decision, chain
+
+
 async def get_member_detail(
     db: AsyncSession, session_id: int, member_id: int, *, scope_kinds: Sequence[str], can_manage: bool
 ) -> Dict[str, Any]:
-    """M2 — một em: mục của bảng kiểm + dòng kết quả đầy đủ (khuôn E9). Không thuộc lần xét, hoặc đã bỏ ⇒ 404 cùng thân.
-    ``can_open_profile`` là câu hỏi về quyền ⇒ router thêm, hỏi ``deps.can_open_profile_page``."""
+    """M2 — một em: mục của bảng kiểm + dòng kết quả đầy đủ (khuôn E9) + phần kết quả cuối (``decision``). Không thuộc lần xét, hoặc đã
+    bỏ ⇒ 404 cùng thân. ``can_open_profile`` là câu hỏi về quyền ⇒ router thêm, hỏi ``deps.can_open_profile_page``."""
     session = await _list_session(db, session_id, scope_kinds=scope_kinds)
     member = await repo.get_member(db, int(session.id), member_id)
     if member is None:
@@ -310,14 +386,23 @@ async def get_member_detail(
     pid = int(member.profile_id)
     rows = await repo.result_rows(db, run.id, [pid]) if run is not None else {}
     current, elsewhere = await _inputs_and_other_drafts(db, session) if run is not None else (None, frozenset())
-    (item,) = await _member_views(db, session, [member], rows, elsewhere=elsewhere, can_manage=can_manage)
+    state = run_state(session, run, current)
     row = rows.get(pid)
-    people = await review_repo.read_profile_people(db, [pid]) if row is not None else {}
+    decision, outcomes, people = None, {}, {}
+    if row is not None:
+        checked = outcome_row(row)
+        decision, chain = await _member_decision(db, session, state, current, checked, can_manage=can_manage)
+        outcomes = {pid: profile_outcome(checked, chain.answers)} if state.usable else {}
+        people = await review_repo.read_profile_people(db, [pid])
+    (item,) = await _member_views(
+        db, session, [member], rows, elsewhere=elsewhere, can_manage=can_manage, outcomes=outcomes
+    )
     return {
         "item": item,
-        "run": _run_ref(run),
-        "input_outdated": run is not None and rules_input_outdated(run.inputs, current),
+        "run": run_ref(run),
+        "input_outdated": state.input_outdated,
         "row": review_service.row_out(row, people.get(pid)) if row is not None else None,
+        "decision": decision,
     }
 
 
@@ -347,7 +432,7 @@ async def export_members(
     heading = [
         ("Lần xét số %d — năm %d — %s" % (session.seq_no, session.academic_year, rnd.round_name), None),
         ("Quyết định cũ", member_export.old_decision_text(review_service.old_decision_out(session))),
-        ("Giờ kiểm", member_export.checked_at_text(board.run.id, board.run.finished_at)),
+        ("Giờ kiểm", member_export.checked_at_text(board.state.run.id, board.state.run.finished_at)),
         ("Bộ lọc", member_export.filter_text(result=result, owner_group=owner_group)),
         (member_export.DISCLAIMER, None),
     ]
@@ -358,13 +443,13 @@ async def export_members(
         AUDIT_ACTION_MEMBERS_EXPORTED,
         actor_user_id,
         new_value={
-            "run_id": int(board.run.id),
+            "run_id": int(board.state.run.id),
             "filters": {"result": result, "owner_group": owner_group},
             "member_count": len(items),
             "row_count": len(rows),
         },
     )
-    log.info("admission_review_members_exported", session_id=int(session.id), run_id=int(board.run.id),
+    log.info("admission_review_members_exported", session_id=int(session.id), run_id=int(board.state.run.id),
              member_count=len(items), row_count=len(rows), actor_id=actor_user_id)
     return content, member_export.export_filename(session.seq_no, session.academic_year)
 
@@ -515,10 +600,10 @@ async def add_members(
 
 # ═══════════════════════════════════════════ M6 — bỏ ═══════════════════════════════════════════
 async def remove_member(
-    db: AsyncSession, session_id: int, member_id: int, *, reason: str, version: int, actor_user_id: int
+    db: AsyncSession, session_id: int, member_id: int, *, reason: str, as_mistake: bool, version: int, actor_user_id: int
 ) -> Tuple[Dict[str, Any], AfterCommit]:
-    """M6 — bỏ MỘT em (giữ dòng, điền ba cột bỏ); ``version`` + 1. Em không thuộc lần xét, hoặc đã bỏ ⇒ 404. Lý do nằm ở cột
-    ``remove_reason``; vết chỉ id và số đếm."""
+    """M6 — bỏ MỘT em (giữ dòng, điền ba cột bỏ và dấu "đưa nhầm"); ``version`` + 1. Em không thuộc lần xét, hoặc đã bỏ ⇒ 404. Lý do nằm ở
+    cột ``remove_reason``; vết chỉ id, dấu và số đếm. ``as_mistake`` = em không có tên trên Quyết định cũ ⇒ không tính vào tổng số em."""
     _, session = await _locked_list_session(db, session_id, review_service.ACTION_EDIT_MEMBERS)
     _check_version(session, version)
     sid = int(session.id)
@@ -527,7 +612,10 @@ async def remove_member(
         raise errors.review_member_not_found()
     pid = int(member.profile_id)
     count = len((await review_repo.active_member_ids(db, [sid])).get(sid, []))
-    if await repo.mark_removed(db, member_id, removed_by_user_id=actor_user_id, reason=reason) != 1:
+    removed = await repo.mark_removed(
+        db, member_id, removed_by_user_id=actor_user_id, reason=reason, as_mistake=as_mistake
+    )
+    if removed != 1:
         raise errors.review_member_not_found()
     old_version = int(session.version)  # chụp TRƯỚC ``update_session``
     new_version = await _bump_version(db, sid, old_version)
@@ -537,7 +625,13 @@ async def remove_member(
         AUDIT_ACTION_MEMBER_REMOVED,
         actor_user_id,
         old_value={"version": old_version, "member_count": count},
-        new_value={"version": new_version, "member_count": count - 1, "member_id": int(member_id), "profile_id": pid},
+        new_value={
+            "version": new_version,
+            "member_count": count - 1,
+            "member_id": int(member_id),
+            "profile_id": pid,
+            "as_mistake": bool(as_mistake),
+        },
     )
     await db.refresh(session)
     out = await review_service.build_session_out(db, session, can_manage=True)

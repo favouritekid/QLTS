@@ -22,6 +22,8 @@ from app.models.admission_review import (
 )
 from app.services import admission_review_reason_catalog as catalog
 from app.services.admission_document_policy import APPLICANT_DOC_MUTATION_STATES, REVIEWER_DOC_MUTATION_BLOCKED_STATES
+from app.services.admission_review_decision_view import outcome_fields
+from app.services.admission_review_outcome import ProfileOutcome
 from app.services.admission_review_rules import (
     ALL_CHOICES_FAILED,
     CHOICE_BELOW_FLOOR,
@@ -64,6 +66,11 @@ _NEXT_STEP_BY_CLOSED_STATUS: Mapping[str, str] = {
     REVIEW_SESSION_LOCKED: catalog.SESSION_LOCKED_NEXT_STEP,
     REVIEW_SESSION_CANCELLED: catalog.SESSION_CLOSED_NEXT_STEP,
 }
+
+
+def closed_next_step(session_status: str) -> Optional[str]:
+    """Câu "lần xét không còn sửa được" theo trạng thái; ``None`` = còn nháp."""
+    return None if session_status == REVIEW_SESSION_DRAFT else _NEXT_STEP_BY_CLOSED_STATUS[session_status]
 
 
 class UnknownReviewTab(ValueError):
@@ -221,11 +228,13 @@ def member_view(
     can_remove: bool,
     in_other_draft: bool,
     session_status: str,
+    outcome: Optional[ProfileOutcome],
 ) -> MemberView:
     """``MemberItemOut`` của một em. ``member`` = hàng của ``admission_review_member_repository.list_members``; ``row`` = dòng của lượt
     xong mới nhất, ``None`` khi em chưa được kiểm. ``in_other_draft`` — xem :func:`warning_entries`. ``session_status`` = trạng thái lần xét;
     không còn nháp thì mọi mục giữ lý do nhưng bước tiếp theo là câu chung của trạng thái ấy (:data:`_NEXT_STEP_BY_CLOSED_STATUS`): không
-    bước nào của bảng tra (bỏ em, nhập điểm sàn, kiểm lại…) làm được ở lần xét này."""
+    bước nào của bảng tra (bỏ em, nhập điểm sàn, kiểm lại…) làm được ở lần xét này. ``outcome`` = kết quả cuối của em; ``None`` khi em chưa
+    được kiểm hoặc lượt kiểm đã cũ."""
     result = result_of(row, in_other_draft=in_other_draft)
     issues = _issues(row, result, document_names) if row is not None else []
     warnings = (
@@ -233,8 +242,8 @@ def member_view(
         if row is not None
         else []
     )
-    if session_status != REVIEW_SESSION_DRAFT:
-        next_step = _NEXT_STEP_BY_CLOSED_STATUS[session_status]
+    next_step = closed_next_step(session_status)
+    if next_step is not None:
         issues, warnings = ([{**entry, "next_step": next_step} for entry in group] for group in (issues, warnings))
     return MemberView(
         item={
@@ -249,6 +258,7 @@ def member_view(
             "issues": issues,
             "warnings": warnings,
             "can_remove": bool(can_remove),
+            **outcome_fields(outcome),
         },
         unknown_codes=_unknown_codes(row) if row is not None else (),
     )
