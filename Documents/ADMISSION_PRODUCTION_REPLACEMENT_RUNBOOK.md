@@ -1251,7 +1251,15 @@ set -a && source .env.production && set +a
 # ⇒ Phương án lùi nginx phải được XÉT RIÊNG, TRƯỚC deploy có PR #718 — không
 # quyết giữa cửa sổ rollback. Lùi cả `scripts/nginx-verify.sh` để cho ảnh cũ
 # qua cổng là MỞ LẠI rò PII N17.04: thao tác có chủ đích, cần owner chấp thuận.
-QLTS_NGINX_ANH_GHIM="${NGINX_ANH_GHIM:-}" bash scripts/nginx-apply.sh "$DOMAIN"
+#
+# Bản kê v1 không có ảnh ghim nên gọi không kèm biến ấy: áp ảnh vừa dựng ở Step 5. Cửa sổ mới, chưa có biến, thì phải làm lại Step 5 trước:
+# gọi trần lúc ấy là áp `qlts-nginx:local`, ảnh của bản lỗi.
+[ -n "${NGINX_ANH_GHIM+co}" ] || { echo "Cửa sổ này chưa chạy Step 5 — DỪNG"; exit 1; }
+if [ -n "$NGINX_ANH_GHIM" ]; then
+  QLTS_NGINX_ANH_GHIM="$NGINX_ANH_GHIM" bash scripts/nginx-apply.sh "$DOMAIN" || exit 1
+else
+  bash scripts/nginx-apply.sh "$DOMAIN" || exit 1
+fi
 
 # Step 6: Verify smoke
 curl http://localhost:8000/api/admissions/health  # Expect 200

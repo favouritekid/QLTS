@@ -7430,6 +7430,23 @@ def test_doi_ban_lenh_khoi_phuc_do_thi_hoi_csdl_roi_moi_ket_luan(tmp_path, hong,
 
 
 @_can_bash_va_git
+@pytest.mark.parametrize("gan, rc_ap, ap", [
+    pytest.param("NGINX_ANH_GHIM=sha256:cu", 0, "sha256:cu", id="ban-ke-v2"),
+    pytest.param("NGINX_ANH_GHIM=", 0, "khong-co-bien", id="ban-ke-v1"),
+    pytest.param("", 0, None, id="cua-so-moi"),
+    pytest.param("NGINX_ANH_GHIM=sha256:cu", 1, "sha256:cu", id="ap-khong-dat"),
+])
+def test_doi_ban_step_5b_cua_8_1_ap_dung_anh_nginx(tmp_path, gan, rc_ap, ap):
+    """Truyền biến ảnh ghim mà để rỗng, hay gọi trần khi cửa sổ này chưa đọc bản kê, thì thứ được áp là `qlts-nginx:local`: ảnh của bản lỗi."""
+    khoi = _RUNBOOK.read_text(encoding="utf-8").split("# Step 5b — ÁP nginx.")[1].split("# Step 6: Verify smoke")[0]
+    _ghi_tep(tmp_path / "scripts/nginx-apply.sh", f'echo "$1 ${{QLTS_NGINX_ANH_GHIM-khong-co-bien}}" > ap; exit {rc_ap}\n')
+    kq = subprocess.run([_BASH, "-c", f"{gan}\nDOMAIN=ten-mien\n# {khoi}\necho DI-TIEP"], cwd=str(tmp_path), capture_output=True, text=True,
+                        encoding="utf-8", errors="replace", timeout=60, env={k: v for k, v in os.environ.items() if "NGINX_ANH_GHIM" not in k})
+    assert ("DI-TIEP" in kq.stdout) == (rc_ap == 0 and ap is not None), _ra(kq)
+    assert (_doc(tmp_path / "ap").split() if (tmp_path / "ap").exists() else None) == (ap and ["ten-mien", ap]), _ra(kq)
+
+
+@_can_bash_va_git
 @pytest.mark.parametrize("hong", ["treo", "phien-9999-commit"], ids=["docker-treo", "phien-chay-mai"])
 def test_doi_ban_hoi_lai_csdl_khong_qua_5_phut_nhu_da_hua(tmp_path, hong):
     """Docker treo mà câu hỏi không có hạn, hay có hạn quá dài, thì người trực ngồi trước một màn hình đứng im trong lúc ứng dụng đang dừng."""
