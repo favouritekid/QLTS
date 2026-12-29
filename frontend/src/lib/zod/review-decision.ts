@@ -91,6 +91,8 @@ export const memberDecisionSchema = z.object({
   final_choice_id: id.nullable(),
   questions: z.array(memberQuestionSchema),
   adjustment: memberAdjustmentSchema,
+  /** Lượt kiểm tính theo luật cũ: `questions` chỉ gồm câu đã có câu trả lời, không câu nào chọn được. */
+  rule_outdated: z.boolean(),
   can_answer: z.boolean(),
   can_adjust: z.boolean(),
 })

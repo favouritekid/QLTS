@@ -62,26 +62,24 @@ export function MemberDecisionSection({
         </p>
       ))}
 
-      {/* Câu "loại khỏi lần này" luôn có mặt; máy chủ chỉ trả rỗng khi lượt kiểm tính theo luật xét cũ. */}
-      {decision.questions.length === 0 ? (
+      {decision.rule_outdated ? (
         <p className="text-sm text-muted-foreground" data-testid="cau-hoi-luat-cu">
           {decision.can_answer ? RUN_RULE_OUTDATED_MESSAGE : RUN_RULE_OUTDATED_FACT}
         </p>
-      ) : (
-        decision.questions.map((q) => (
-          <ReviewSelectionPicker
-            key={q.question}
-            sessionId={sessionId}
-            profileId={item.profile_id}
-            question={q}
-            basedOn={basedOn}
-            canAnswer={decision.can_answer}
-            busy={busy}
-            draft={answers[q.question] ?? null}
-            onDraftChange={(draft) => onAnswerChange(q.question, draft)}
-          />
-        ))
-      )}
+      ) : null}
+      {decision.questions.map((q) => (
+        <ReviewSelectionPicker
+          key={q.question}
+          sessionId={sessionId}
+          profileId={item.profile_id}
+          question={q}
+          basedOn={basedOn}
+          canAnswer={decision.can_answer}
+          busy={busy}
+          draft={answers[q.question] ?? null}
+          onDraftChange={(draft) => onAnswerChange(q.question, draft)}
+        />
+      ))}
 
       {decision.can_adjust || decision.adjustment.current !== null ? (
         <MemberAdjustmentSection

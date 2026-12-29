@@ -149,7 +149,8 @@ export function ReviewSelectionPicker({
         />
       ) : null}
 
-      {canAnswer ? (
+      {/* Không có lựa chọn nào (lượt kiểm theo luật cũ) ⇒ chỉ xem câu đã trả lời. */}
+      {canAnswer && question.options.length > 0 ? (
         <>
           <RadioGroup
             aria-labelledby={`${baseId}-cau`}
