@@ -32,6 +32,7 @@ import { chanRequestRo } from "@/test/review-sessions-msw"
 import {
   RS,
   memberDetailGia,
+  memberGia,
   runDanhSachGia,
   memberPageGia,
   memberPreviewGia,
@@ -118,6 +119,22 @@ describe("S1 — bảng kiểm theo danh sách", () => {
     expect(screen.getByTestId("em-501-nhom")).toHaveTextContent("Người duyệt giấy")
     expect(screen.getByText(LIST_NO_SEAT_NOTE)).toBeInTheDocument()
     expect(screen.getByText(LIST_NOT_ADMITTED_NOTE)).toBeInTheDocument()
+  })
+
+  it("cột 'Kết quả cuối': nhãn của máy chủ và ai quyết; chưa biết ⇒ '—'; màn hẹp gộp vào ô 'Kết quả'", async () => {
+    mayChu(
+      sessionDanhSachGia(),
+      memberPageGia({
+        items: [
+          memberGia({ outcome: "admitted", outcome_label: "Trúng", decision_source: "admin" }),
+          memberGia({ member_id: 502, profile_id: 132, outcome_label: null }),
+        ],
+      }),
+    )
+    await moTrang()
+    expect((await screen.findByTestId("em-501-cuoi")).textContent).toBe("TrúngAdmin điều chỉnh")
+    expect(screen.getByTestId("em-502-cuoi").textContent).toBe("—")
+    expect(screen.getByTestId("em-501-ket-qua")).toHaveTextContent("Kết quả cuối: Trúng · Admin điều chỉnh")
   })
 
   it("lần xét đã huỷ ⇒ không dặn 'chốt … rồi phải kiểm lại'; còn nháp ⇒ có", async () => {

@@ -61,14 +61,15 @@ export function CurrentSelection({
 }) {
   return (
     <div className="space-y-1 text-sm" data-testid={testId}>
-      <p>
+      {/* `Badge` là khối `div` ⇒ không đặt trong `p`. */}
+      <div>
         {title}: <span className="font-medium">{label}</span>
         {staleBadges(selection).map((badge) => (
           <Badge key={badge} variant="warning" className="ml-2">
             {badge}
           </Badge>
         ))}
-      </p>
+      </div>
       {selection.note !== null ? <p className="text-muted-foreground">Lý do: {selection.note}</p> : null}
       <p className="text-xs text-muted-foreground">
         {selection.decided_by_full_name ?? selection.decided_by_username ?? `#${selection.decided_by_user_id}`} ·{" "}
@@ -129,14 +130,14 @@ export function ReviewSelectionPicker({
 
   return (
     <div className="space-y-2 rounded-md border p-3" data-testid={`cau-hoi-${question.question}`}>
-      <p id={`${baseId}-cau`} className="text-sm font-medium">
+      <div id={`${baseId}-cau`} className="text-sm font-medium">
         {question.text}
         {question.required && (answer === null || answer.is_stale) ? (
           <Badge variant="warning" className="ml-2">
             {ANSWER_REQUIRED_LABEL}
           </Badge>
         ) : null}
-      </p>
+      </div>
       {question.in_advance ? <p className="text-sm text-muted-foreground">{IN_ADVANCE_NOTE}</p> : null}
 
       {answer !== null ? (
