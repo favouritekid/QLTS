@@ -21,8 +21,8 @@ import {
 
 import { ReviewErrorAlert } from "./ReviewErrorAlert"
 
-/** Bản soạn lý do bỏ em — do màn cha giữ (sống qua lúc trang tải lại lỗi). */
-export interface RemoveDraft {
+/** Bản soạn dở ở khung chi tiết của MỘT em — do màn cha giữ (sống qua lúc trang tải lại lỗi). */
+export interface MemberDraft {
   memberId: number
   reason: string
 }
@@ -34,8 +34,8 @@ interface Props {
   /** `version` của E3 mới nhất đang xem — gửi kèm M6 */
   version: number
   busy: boolean
-  draft: RemoveDraft | null
-  onDraftChange: (draft: RemoveDraft | null) => void
+  draft: MemberDraft | null
+  onDraftChange: (draft: MemberDraft | null) => void
   onClose: () => void
 }
 

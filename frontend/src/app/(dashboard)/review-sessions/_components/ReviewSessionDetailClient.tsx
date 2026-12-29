@@ -40,7 +40,7 @@ import { REVIEW_SESSIONS_ROUTE, reviewRunHref } from "@/lib/review-sessions/url"
 
 import { CancelReviewSessionDialog } from "./CancelReviewSessionDialog"
 import { LatestRunSummary } from "./LatestRunSummary"
-import { MemberDetailSheet, type RemoveDraft } from "./MemberDetailSheet"
+import { MemberDetailSheet, type MemberDraft } from "./MemberDetailSheet"
 import { EMPTY_MEMBER_FILTERS, MemberListSection, type MemberFilters } from "./MemberListSection"
 import { MemberPasteDialog } from "./MemberPasteDialog"
 import { OldDecisionDialog } from "./OldDecisionDialog"
@@ -91,7 +91,7 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
   const [decisionOpen, setDecisionOpen] = useState(false)
   const [memberFilters, setMemberFilters] = useState<MemberFilters>(EMPTY_MEMBER_FILTERS)
   const [openMemberId, setOpenMemberId] = useState<number | null>(null)
-  const [removeDraft, setRemoveDraft] = useState<RemoveDraft | null>(null)
+  const [memberDraft, setMemberDraft] = useState<MemberDraft | null>(null)
   const changePasteOpen = (open: boolean) => {
     setPasteOpen(open)
     if (!open) setPasteText("")
@@ -321,8 +321,8 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
             memberId={openMemberId}
             version={s.version}
             busy={busy}
-            draft={removeDraft}
-            onDraftChange={setRemoveDraft}
+            draft={memberDraft}
+            onDraftChange={setMemberDraft}
             onClose={() => setOpenMemberId(null)}
           />
           <MemberPasteDialog
