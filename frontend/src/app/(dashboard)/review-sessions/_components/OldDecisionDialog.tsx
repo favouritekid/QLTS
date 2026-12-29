@@ -46,7 +46,9 @@ export function OldDecisionDialog(props: Props) {
       <DialogContent data-testid="hop-quyet-dinh-cu">
         <DialogHeader>
           <DialogTitle>Sửa Quyết định cũ</DialogTitle>
-          <DialogDescription>Để trống cả hai ô để gỡ Quyết định cũ khỏi lần xét.</DialogDescription>
+          <DialogDescription>
+            Để trống cả hai ô để gỡ Quyết định cũ khỏi lần xét. Nếu Ban thư ký đã đề xuất khoá thì sửa xong phải đề xuất lại.
+          </DialogDescription>
         </DialogHeader>
         {props.open ? <OldDecisionForm {...props} /> : null}
       </DialogContent>
