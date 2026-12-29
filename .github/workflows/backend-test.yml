@@ -1820,8 +1820,9 @@ jobs:
           # em và cả lần xét (hàm thuần), các tệp trên CSDL thật; `test_s2_bo_dem_*`: bộ đếm chỗ tính thêm em đang giữ chỗ; `test_s2_doi_soat_*`:
           # em chiếm chỗ mà chưa rõ ngành; `test_s2_chot_*`: chốt ở chỗ đổi trạng thái hồ sơ; `test_s2_tran_nhom_api`: trần nhóm ngành ở bốn nút
           # đang chạy; em đang giữ chỗ thì chặn đổi trạng thái, dữ kiện, họ tên (`test_s2_chan_*`, `test_s2_chot_ho_ten_api`, `test_s2_co_nut_*`)
-          # và ca đọc mã kể mọi nơi ghi dữ kiện hồ sơ. Lát RIÊNG: 5p đã có migration S1 và S2, thêm nữa thì gần trần thời gian. Ngoài mọi
-          # tier thì required check vẫn xanh mà không chạy (CLAUDE.md §11). Ghim WHOLE-FILE. Tệp cũ bị chạm nằm sẵn ở tier của chúng.
+          # và ca đọc mã kể mọi nơi ghi dữ kiện hồ sơ; `test_s2_khoa_{trigger,dong_thoi}_db`: trigger canh lần xét đã khoá, một kết nối và
+          # hai phiên chạy chồng. Lát RIÊNG: 5p đã có migration S1 và S2, thêm nữa thì gần trần thời gian. Ngoài mọi tier thì required
+          # check vẫn xanh mà không chạy (CLAUDE.md §11). Ghim WHOLE-FILE. Tệp cũ bị chạm nằm sẵn ở tier của chúng.
           - tier: Tier 5s — S2 giữ chỗ và kết quả xét
             tests: >-
               tests/unit/test_s2_xep_cho.py
@@ -1844,6 +1845,8 @@ jobs:
               tests/api/test_s2_chan_du_kien_api.py
               tests/api/test_s2_chot_ho_ten_api.py
               tests/api/test_s2_co_nut_ho_so_api.py
+              tests/integration/test_s2_khoa_trigger_db.py
+              tests/integration/test_s2_khoa_dong_thoi_db.py
           # GĐ2 L3 — danh mục THCS (owner 22-11): mã nội bộ NB + 6 số, bộ nạp danh mục Bộ bỏ qua NB, mã xã bắt buộc,
           # KV gợi ý từ xã (từ năm 2000) + câu kiểm lệch; công cụ ghép tên trường THCS gõ tay (bảng ghép + áp ghép có chạy
           # thử, chạy thật khoá bằng cờ). Lát RIÊNG (ca API + migration trên CSDL thật). Ngoài mọi tier thì
