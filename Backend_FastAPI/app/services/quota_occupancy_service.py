@@ -352,10 +352,20 @@ def _part_a_legacy(path_condition, exclude_profile_id: Optional[int]):
     return q
 
 
+def _first_choice_none_admitted() -> Tuple[Any, ...]:
+    """Trên câu đã nối hồ sơ với nguyện vọng: hồ sơ nhiều nguyện vọng, chưa nguyện vọng nào ``admitted``, và nguyện vọng này đứng THỨ NHẤT
+    (``display_order`` nhỏ nhất, bất kể ``decision`` — Quyết định in nguyện vọng ấy). MỘT nguồn cho phép đếm (:func:`_part_a_first_choice`)
+    và ô phải khoá (:func:`_first_choice_cells`)."""
+    ap, c = models.AdmissionProfile, models.AdmissionProfileChoice
+    other = aliased(c)
+    has_admitted = select(other.id).where(other.admission_profile_id == ap.id, other.decision == "admitted").exists()
+    first_order = select(func.min(other.display_order)).where(other.admission_profile_id == ap.id).scalar_subquery()
+    return ap.uses_choice_engine.is_(True), c.display_order == first_order, ~has_admitted
+
+
 def _part_a_first_choice(cell_condition):
     """Phần A — hồ sơ nhiều nguyện vọng ĐANG chiếm chỗ mà chưa nguyện vọng nào ``admitted``, tính ở nguyện vọng THỨ NHẤT
-    (``display_order`` nhỏ nhất, bất kể ``decision`` — Quyết định in nguyện vọng ấy). ``cell_condition(học vụ của nguyện vọng thứ nhất,
-    năm của HỒ SƠ)``: điều kiện "em ở ô nào".
+    (:func:`_first_choice_none_admitted`). ``cell_condition(học vụ của nguyện vọng thứ nhất, năm của HỒ SƠ)``: điều kiện "em ở ô nào".
 
     Phải so cả NĂM, như cách đếm Phê duyệt cũ: học vụ của nguyện vọng có thể ở năm khác hồ sơ (dời năm của học vụ và thêm nguyện vọng đều
     không hỏi), mà em xét ở năm này thì không chiếm chỗ của năm kia.
@@ -364,19 +374,12 @@ def _part_a_first_choice(cell_condition):
     ở ngành ghi trên khách, vốn có thể trống hoặc lệch nguyện vọng. Em ĐÃ có nguyện vọng trúng thì không vào đây: trúng nguyện vọng hai
     là không chiếm chỗ ở nguyện vọng một. CHỈ dùng cho ``used``; hai cách đếm công bố / Phê duyệt cũ không có phần này."""
     ap, path, c = models.AdmissionProfile, models.AdmissionPath, models.AdmissionProfileChoice
-    other = aliased(c)
-    has_admitted = select(other.id).where(other.admission_profile_id == ap.id, other.decision == "admitted").exists()
-    first_order = select(func.min(other.display_order)).where(other.admission_profile_id == ap.id).scalar_subquery()
     return (
         select(func.count(ap.id))
         .join(c, c.admission_profile_id == ap.id)
         .join(path, path.id == c.admission_path_id)
         .where(
-            ap.uses_choice_engine.is_(True),
-            c.display_order == first_order,
-            ~has_admitted,
-            *_in_part_a(ap),
-            cell_condition(path.academic_info_id, ap.academic_year),
+            *_first_choice_none_admitted(), *_in_part_a(ap), cell_condition(path.academic_info_id, ap.academic_year)
         )
     )
 
@@ -1162,32 +1165,83 @@ async def _effective_set_rows_of_profiles(db: AsyncSession, profile_ids: Sequenc
     )
 
 
-async def _years_of_profiles(db: AsyncSession, profile_ids: Sequence[int]) -> Set[int]:
-    """Năm mà bước dò ô của :func:`profile_quota_cells` đọc: năm hồ sơ + năm chụp của dòng bộ của dòng hiệu lực."""
-    return await _years_of(db, await _effective_set_rows_of_profiles(db, profile_ids), profile_ids)
+class _SnapshotSeats(NamedTuple):
+    """Chỗ đếm theo khoá đã CHỤP, không theo giá trị hiện tại của hồ sơ. Đọc MỘT lần rồi dùng cho cả phép kiểm năm lẫn tập ô, để năm và ô
+    không lệch nhau. Rỗng cả hai ⇒ em không có chỗ nào ngoài Phần A."""
+
+    set_row_ids: List[int]  #: Phần B: dòng bộ nguồn của các dòng Quyết định hiệu lực
+    held: Sequence[Any]  #: Phần C: mỗi chỗ đang giữ một dòng (năm của lần xét, học vụ cuối, đường xét cuối)
+
+
+async def _snapshot_seats_of_profiles(db: AsyncSession, profile_ids: Sequence[int]) -> _SnapshotSeats:
+    if not profile_ids:
+        return _SnapshotSeats([], [])
+    r, s = models.AdmissionReviewRow, models.AdmissionReviewSession
+    held = await db.execute(
+        _held_rows(s.academic_year, r.final_offering_academic_info_id, r.final_admission_path_id).where(
+            r.profile_id.in_(list(profile_ids))
+        )
+    )
+    return _SnapshotSeats(await _effective_set_rows_of_profiles(db, profile_ids), held.all())
+
+
+async def _years_of_profiles(
+    db: AsyncSession, profile_ids: Sequence[int], *, seats: Optional[_SnapshotSeats] = None
+) -> Set[int]:
+    """Năm mà bước dò ô của :func:`profile_quota_cells` đọc: năm hồ sơ + năm chụp của dòng bộ của dòng hiệu lực + năm của lần xét đang giữ
+    chỗ cho em. ``seats``: như ở hàm ấy."""
+    if seats is None:
+        seats = await _snapshot_seats_of_profiles(db, profile_ids)
+    return await _years_of(db, seats.set_row_ids, profile_ids) | {int(h.academic_year) for h in seats.held}
+
+
+async def _first_choice_cells(db: AsyncSession, profile_ids: Sequence[int]) -> Tuple[Set[int], Set[int]]:
+    """(id học vụ, id đường xét) của nguyện vọng THỨ NHẤT, với hồ sơ chưa nguyện vọng nào trúng: nơi "đã dùng" sẽ tính em khi em được duyệt
+    bằng nút Phê duyệt cũ. CÙNG điều kiện với :func:`_part_a_first_choice`, kể cả "học vụ cùng năm với hồ sơ"."""
+    if not profile_ids:
+        return set(), set()
+    ap, path, c = models.AdmissionProfile, models.AdmissionPath, models.AdmissionProfileChoice
+    oai = models.OfferingAcademicInfo
+    rows = (
+        await db.execute(
+            select(oai.id, path.id)
+            .select_from(ap)
+            .join(c, c.admission_profile_id == ap.id)
+            .join(path, path.id == c.admission_path_id)
+            .join(oai, oai.id == path.academic_info_id)
+            .where(ap.id.in_(list(profile_ids)), *_first_choice_none_admitted(), oai.academic_year == ap.academic_year)
+        )
+    ).all()
+    return {ai_id for ai_id, _ in rows}, {path_id for _, path_id in rows}
 
 
 async def profile_quota_cells(
     db: AsyncSession,
     profile_ids: Iterable[Optional[int]],
     *,
-    effective_set_rows: Optional[Sequence[int]] = None,
+    seats: Optional[_SnapshotSeats] = None,
 ) -> Tuple[Set[int], Set[int]]:
-    """MỘT nguồn (F230): (id học vụ, id đường xét) mà các hồ sơ CÓ THỂ chiếm — mọi ô Phần A, BẤT KỂ trạng thái hiện tại
-    (:func:`part_a_cells_of_profiles` ``assume_occupying``: ngành theo lead + năm, nguyện vọng trúng, đường xét kiểu cũ) ∪ ô chụp
-    của dòng Quyết định hiệu lực (Phần B, :func:`quota_cells_of_set_rows`). Một tập cho cả đường VÀO lẫn RA khỏi trạng thái chiếm
-    chỗ (rộng hơn cần — chủ ý: không phân nhánh theo cạnh). Gọi SAU khoá năm + khoá hồ sơ. ``effective_set_rows``: dòng bộ của
-    dòng hiệu lực ĐÃ đọc (nơi gọi đọc một lần cho cả năm lẫn ô — :func:`check_quota_locked_for_transition`); ``None`` ⇒ tự đọc."""
+    """MỘT nguồn (F230): (id học vụ, id đường xét) mà các hồ sơ CÓ THỂ chiếm, BẤT KỂ trạng thái hiện tại:
+
+    * mọi ô Phần A (:func:`part_a_cells_of_profiles` ``assume_occupying``: ngành theo lead + năm, nguyện vọng trúng, đường xét kiểu cũ);
+    * ô của nguyện vọng thứ nhất khi em chưa có nguyện vọng trúng (:func:`_first_choice_cells`);
+    * ô chụp của dòng Quyết định hiệu lực (Phần B, :func:`quota_cells_of_set_rows`) và ô cuối của chỗ đang giữ (Phần C).
+
+    Một tập cho cả đường VÀO lẫn RA khỏi trạng thái chiếm chỗ (rộng hơn cần — chủ ý: không phân nhánh theo cạnh). Gọi SAU khoá năm +
+    khoá hồ sơ. ``seats``: các chỗ theo khoá chụp ĐÃ đọc (nơi gọi đọc một lần cho cả năm lẫn ô); ``None`` ⇒ tự đọc."""
     ids = _ids(profile_ids)
-    if effective_set_rows is None:
-        effective_set_rows = await _effective_set_rows_of_profiles(db, ids)
+    if seats is None:
+        seats = await _snapshot_seats_of_profiles(db, ids)
     a_ai, a_path = await part_a_cells_of_profiles(db, ids, assume_occupying=True)
-    b_ai, b_path = await quota_cells_of_set_rows(db, effective_set_rows)
-    return a_ai | b_ai, a_path | b_path
+    first_ai, first_path = await _first_choice_cells(db, ids)
+    b_ai, b_path = await quota_cells_of_set_rows(db, seats.set_row_ids)
+    c_ai = {h.final_offering_academic_info_id for h in seats.held}
+    c_path = {h.final_admission_path_id for h in seats.held}
+    return a_ai | first_ai | b_ai | c_ai, a_path | first_path | b_path | c_path
 
 
 async def lock_years_of_profiles(db: AsyncSession, profile_ids: Iterable[Optional[int]]) -> FrozenSet[int]:
-    """F230: khoá năm CHIA SẺ, CÓ CHỜ, của các hồ sơ (năm hồ sơ + năm chụp của dòng hiệu lực) — gọi TRƯỚC khi khoá dòng hồ sơ
+    """F230: khoá năm CHIA SẺ, CÓ CHỜ, của các hồ sơ (:func:`_years_of_profiles`) — gọi TRƯỚC khi khoá dòng hồ sơ
     (đọc phạm vi khi CHƯA khoá; :func:`lock_quota_for_profiles` kiểm lại dưới khoá hồ sơ). Thứ tự + lý do không vòng chờ:
     ``app.core.review_year_lock`` (đoạn F230)."""
     years = await _years_of_profiles(db, _ids(profile_ids))
@@ -1226,13 +1280,13 @@ async def lock_quota_for_profiles(
     ``locked_years`` bắt buộc (= kết quả :func:`lock_years_of_profiles` / :func:`try_lock_years_of_profiles`): năm THẬT dưới khoá
     hồ sơ ngoài tập đã khoá (hồ sơ vừa đổi năm ở nơi khác) ⇒ 409 "thử lại" — khoá thêm năm sau khi giữ dòng là phá thứ tự."""
     ids = _ids(profile_ids)
-    # Dòng hiệu lực đọc MỘT lần (dưới khoá hồ sơ) cho cả phép kiểm năm lẫn tập ô — năm và ô cùng một ảnh chụp.
-    set_rows = await _effective_set_rows_of_profiles(db, ids)
-    missing = await _years_of(db, set_rows, ids) - set(locked_years)
+    # Dòng hiệu lực và chỗ đang giữ đọc MỘT lần (dưới khoá hồ sơ) cho cả phép kiểm năm lẫn tập ô.
+    seats = await _snapshot_seats_of_profiles(db, ids)
+    missing = await _years_of_profiles(db, ids, seats=seats) - set(locked_years)
     if missing:
         log.warning("quota_nam_ngoai_khoa_nam", years=sorted(missing), where="lock_quota_for_profiles")
         raise ConflictError(CONFLICT_MESSAGE)
-    ai, path = await profile_quota_cells(db, ids, effective_set_rows=set_rows)
+    ai, path = await profile_quota_cells(db, ids, seats=seats)
     ai |= {int(x) for x in extra_ai_ids if x is not None}
     path |= {int(x) for x in extra_path_ids if x is not None}
     await lock_quota_cells(db, ai, path)
@@ -1242,29 +1296,29 @@ async def lock_quota_for_profiles(
 async def check_quota_locked_for_transition(db: AsyncSession, profile: Any, old_status: Optional[str], new_status: str) -> None:
     """F230 — CHỐT ở tầng chủ sở hữu trạng thái (``admission_state_service.transition``; owner Q5): chuyển trạng thái làm đổi số
     chỗ — VÀO / RA khỏi :data:`OCCUPYING_STATUSES`, hoặc sang :data:`RELEASED_STATUSES` khi em còn dòng Quyết định hiệu lực (Phần
-    B) — mà giao dịch CHƯA khoá năm + ĐỦ ô (:func:`profile_quota_cells`) qua module này ⇒ ``ServiceError`` (500) + log lỗi. Đường
-    mới quên khoá bị chặn ngay ở test thay vì lặng lẽ làm mất cảnh báo của văn bản Hội đồng."""
+    B) hay đang giữ chỗ (Phần C) — mà giao dịch CHƯA khoá năm + ĐỦ ô (:func:`profile_quota_cells`) qua module này ⇒ ``ServiceError``
+    (500) + log lỗi. Đường mới quên khoá bị chặn ngay ở test thay vì lặng lẽ làm mất cảnh báo của văn bản Hội đồng."""
     book = _lock_book(db)
     if book is None:
         # Phiên không phải ``Session`` thật (test đơn vị giả lập ``AsyncSession`` bằng MagicMock — không có CSDL để đọc ô) ⇒ không
         # kiểm được. Mọi phiên của ứng dụng là ``AsyncSession`` thật nên đường chạy thật luôn qua chốt.
         return
     crosses = (old_status in OCCUPYING_STATUSES) != (new_status in OCCUPYING_STATUSES)
-    may_release_b = new_status == RELEASED_STATUSES and old_status != RELEASED_STATUSES
-    if not (crosses or may_release_b):
+    may_release_snapshot = new_status == RELEASED_STATUSES and old_status != RELEASED_STATUSES
+    if not (crosses or may_release_snapshot):
         return
     # Phiên ``autoflush=False`` (``app.database``) ⇒ đẩy thay đổi đang chờ (vd ``decision`` nguyện vọng vừa đặt) xuống TRƯỚC MỌI
     # câu đọc của chốt (kể cả câu hỏi dòng hiệu lực ngay dưới) — đường mới quên flush không làm chốt mù (Codex F230 P5 mục 6).
     await db.flush()
-    # Sang "đã rút" mà KHÔNG vượt ranh giới chiếm chỗ (vd ``withdrawal_pending``): chỉ đổi số khi em còn dòng hiệu lực (trả chỗ
-    # Phần B).
-    if not crosses and not await has_effective_row(db, profile.id):
-        return
-    # Dòng hiệu lực đọc MỘT lần cho cả năm lẫn ô.
+    # Dòng hiệu lực và chỗ đang giữ đọc MỘT lần cho cả phép hỏi dưới đây, năm lẫn ô.
     ids = [profile.id]
-    set_rows = await _effective_set_rows_of_profiles(db, ids)
-    years = await _years_of(db, set_rows, ids)
-    ai, path = await profile_quota_cells(db, ids, effective_set_rows=set_rows)
+    seats = await _snapshot_seats_of_profiles(db, ids)
+    # Sang "đã rút" mà KHÔNG vượt ranh giới chiếm chỗ (vd ``withdrawal_pending``): chỉ đổi số khi em còn dòng hiệu lực (trả chỗ
+    # Phần B) hoặc đang giữ chỗ (trả chỗ Phần C).
+    if not crosses and not seats.set_row_ids and not seats.held:
+        return
+    years = await _years_of_profiles(db, ids, seats=seats)
+    ai, path = await profile_quota_cells(db, ids, seats=seats)
     missing = {
         "years": sorted(years - book["years"]),
         "ai": sorted(ai - book["ai"]),
