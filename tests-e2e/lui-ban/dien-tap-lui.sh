@@ -1449,7 +1449,7 @@ kich_ban_G() {
     kiem "g3-dong.qua-ten-mien" "$(ba_ma)" "200 200 401"
 
     muc "4. Vẫn phải đóng cả nginx ngay: hai lệnh của §8.1 Step 1. Ảnh nginx đổi, nên deploy.sh THẬT dừng ở Step 3b như sổ nói"
-    awk '/^# Step 1: Re-freeze admission/ {t = 1} /^# Step 2: / {exit} t' Documents/ADMISSION_PRODUCTION_REPLACEMENT_RUNBOOK.md > "$RA/khoi-8-1"
+    awk '/^# Step 1: Re-freeze admission/ {t = 1} t && /^# Step 2: / {exit} t' Documents/ADMISSION_PRODUCTION_REPLACEMENT_RUNBOOK.md > "$RA/khoi-8-1"
     kiem "g4.khoi-dung-khuon" "$(grep -cE ' build nginx$' "$RA/khoi-8-1")|$(grep -cxF 'bash scripts/nginx-apply.sh "$DOMAIN"' "$RA/khoi-8-1")" "1|1"
     chay g4-dong 900 bash "$RA/khoi-8-1"; phai g4-dong
     kiem "g4-dong.ca-hai-tang" "$(bien_backend)|$(bien_nginx)|$(ma_post /api/admissions/)|$(ai_tra_503)" "true|true|503|NGINX_ADMISSION_FROZEN"
