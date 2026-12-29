@@ -927,18 +927,19 @@ def test_bt19_bang_diem_o_cho_cuoi_thi_ca_hai_tie_at_last_seat(ids):
 
 def test_bt19_bang_diem_khong_phai_cho_cuoi_thi_ca_hai_trong_so_cho():
     assert R.rank_major({1: D("16"), 2: D("16"), 3: D("15")}, 2) == {
-        1: R.SeatOutcome(1, True, None),
-        2: R.SeatOutcome(1, True, None),
-        3: R.SeatOutcome(2, False, R.OVER_MAJOR_QUOTA),
+        1: R.SeatOutcome(1, True),
+        2: R.SeatOutcome(1, True),
+        3: R.SeatOutcome(2, False, (R.OVER_MAJOR_QUOTA,)),
     }
 
 
 def test_bt19_em_diem_cao_hon_nhom_bang_diem_van_trong_so_cho():
+    nhom = {R.SEAT_LIMIT_MAJOR_QUOTA: R.SeatTie(seats=1, tied=2)}
     assert R.rank_major({1: D("18"), 2: D("16"), 3: D("16"), 4: D("15")}, 2) == {
-        1: R.SeatOutcome(1, True, None),
-        2: R.SeatOutcome(2, False, R.TIE_AT_LAST_SEAT),
-        3: R.SeatOutcome(2, False, R.TIE_AT_LAST_SEAT),
-        4: R.SeatOutcome(3, False, R.OVER_MAJOR_QUOTA),
+        1: R.SeatOutcome(1, True),
+        2: R.SeatOutcome(2, False, (R.TIE_AT_LAST_SEAT,), nhom),
+        3: R.SeatOutcome(2, False, (R.TIE_AT_LAST_SEAT,), nhom),
+        4: R.SeatOutcome(3, False, (R.OVER_MAJOR_QUOTA,)),
     }
 
 
@@ -1539,5 +1540,5 @@ def test_e1_qua_cong_nhung_duoi_san_thi_van_below_floor():
 
 def test_e1_doi_luat_thi_doi_nhan_bo_luat():
     """Đổi luật xét ⇒ nhãn ``rule_version`` của lượt chạy đổi (gd2b-1 → gd2b-2: bỏ ngưỡng điểm TB; → gd2b-3: chỗ còn lại theo số em khác
-    nhau); cách dựng vật liệu băm giữ nguyên."""
-    assert (R.RULE_VERSION, R.ROW_HASH_VERSION) == ("gd2b-3", "gd2b-row-v2")
+    nhau; → gd2b-4: tính cả chỗ đang giữ ở lần xét đã khoá). Dòng ghi thêm dữ liệu vào mã băm thì nhãn của mã băm cũng đổi."""
+    assert (R.RULE_VERSION, R.ROW_HASH_VERSION) == ("gd2b-4", "gd2b-row-v3")
