@@ -451,6 +451,33 @@ class BusinessRuleViolation(ValidationError):
     error_code = "BUSINESS_RULE_VIOLATION"
 
 
+class GroupCeilingExceeded(BusinessRuleViolation):
+    """Nhóm ngành đã hết chỗ theo trần của bảng chỉ tiêu năm (HTTP 400): không đưa thêm em vào trạng thái chiếm chỗ, kể cả Admin xin vượt.
+
+    Ném ở chốt đổi trạng thái (``quota_occupancy_service.check_group_ceiling_for_transition``) nên mọi nút gặp cùng một câu, cùng một mã. Số
+    liệu của nhóm để ở ``public_payload`` (mã nhóm, tên, trần, đã dùng, đang giữ chỗ); không dữ liệu cá nhân của em nào khác. Không đặt
+    ``context``: ``str(exc)`` nối ``context`` vào câu, mà phê duyệt hàng loạt đưa thẳng ``str(exc)`` làm lý do của từng em."""
+
+    detail = "Nhóm ngành đã hết chỗ."
+    error_code = "GROUP_CEILING_EXCEEDED"
+
+    def __init__(self, *, group_id: int, group_name: str, used: int, held: int, ceiling: int):
+        super().__init__(
+            detail=(
+                f"Nhóm ngành “{group_name}” đã hết chỗ: trần {ceiling} em, đã dùng {used} em"
+                + (f" (trong đó {held} em đang giữ chỗ)" if held else "")
+                + ". Hồ sơ giữ nguyên trạng thái."
+            ),
+            public_payload={
+                "group_id": int(group_id),
+                "group_name": str(group_name),
+                "ceiling": int(ceiling),
+                "used": int(used),
+                "held": int(held),
+            },
+        )
+
+
 # ============================================================================
 # AUTHENTICATION & AUTHORIZATION EXCEPTIONS (401, 403)
 # ============================================================================
