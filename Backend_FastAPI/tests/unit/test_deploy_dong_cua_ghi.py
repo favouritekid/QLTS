@@ -264,20 +264,33 @@ def test_v3_migration_do_huong_dan_doi_soat_noi_moc_va_duong_tien(tmp_path: Path
     assert "Database restored" not in ra, "còn lời khẳng định đã khôi phục"
 
 
-@_bo_qua_neu_khong_posix
-def test_v3_migration_do_thi_dan_giu_khoa_truoc_buoc_4_va_5(tmp_path: Path) -> None:
-    """`deploy.sh` thoát là nhả khoá. Mở lại mã cũ hay khôi phục CSDL bằng tay mà không giữ khoá thì một lượt khác chen vào giữa được."""
-    import re
-    import subprocess
-
+def _loi_phuc_hoi(tmp_path: Path) -> tuple[str, re.Match[str], str]:
+    """Phần PHỤC HỒI CÓ ĐỐI SOÁT mà deploy.sh in ra khi migration đỏ, dòng lấy khoá trong đó, và tệp khoá của lượt ấy."""
     goc = _dung_san_khau(tmp_path)
     ket, _ = _chay_deploy(goc, STUB_ALEMBIC_RC="1", **_NHANH)
-    ra, khoa = _ra(ket), str(goc / "deploy.lock")
-    lenh = re.search(r"exec 9>>(\S+) && flock -n 9 \|\| \{ .*\}", ra)
-    assert lenh, f"không đưa lệnh lấy khoá:\n{ra[-2500:]}"
-    assert lenh[1] == khoa, f"không phải khoá mà lượt này dùng: {lenh[1]}"
-    assert ra.index("   3. ") < lenh.start() < ra.index("   4. Vân tay KHỚP") < ra.index("   5. Vân tay LỆCH"), "phải dặn trước bước 4"
-    assert "xem lại TỪ BƯỚC 1" in ra and "chạy exec 9>&- trước" in ra, ra[-2500:]
+    loi = _ra(ket)[_ra(ket).index("PHỤC HỒI CÓ ĐỐI SOÁT"):]
+    lenh = re.search(r"\{ \[ /proc/self/fd/9 -ef (\S+) \] \|\| exec 9>>(\S+); \} && flock -n 9 \|\| \{ .*\}", loi)
+    assert lenh, f"không đưa lệnh lấy khoá:\n{loi}"
+    return loi, lenh, str(goc / "deploy.lock")
+
+
+@_bo_qua_neu_khong_posix
+def test_v3_migration_do_thi_dan_giu_khoa_truoc_khi_do(tmp_path: Path) -> None:
+    """`deploy.sh` thoát là nhả khoá. So vân tay xong rồi mới lấy khoá thì một lượt khác đổi lược đồ được ở giữa, và mã cũ được mở lại theo một
+    phép đo đã hết đúng."""
+    loi, lenh, khoa = _loi_phuc_hoi(tmp_path)
+    assert lenh[1] == lenh[2] == khoa, f"không phải khoá mà lượt này dùng: {lenh[0]}"
+    lenh_do = re.search(r"\bdocker (?!deploy)", loi)
+    assert loi.index("   0. Lấy khoá deploy TRƯỚC khi đo") < lenh.start() < lenh_do.start() < loi.index("   2. So vân tay"), loi
+    for dan in ("Số đo in ở TRÊN chỉ để tham khảo", "Cửa sổ ấy đóng là khoá nhả: cũng làm lại từ bước 0", "chạy exec 9>&- trước khi sang đó",
+                "KHÔNG còn migration nào chạy, kể cả của lượt khác", "đo lại nó ngay bây giờ vì T2 là số của lúc in"):
+        assert dan in loi, f"thiếu {dan!r}:\n{loi}"
+
+
+@_bo_qua_neu_khong_posix
+@pytest.mark.skipif(shutil.which("flock") is None, reason="cần flock thật")
+def test_v3_dong_lay_khoa_in_ra_giu_duoc_khoa_va_dung_khi_khoa_ban(tmp_path: Path) -> None:
+    _, lenh, khoa = _loi_phuc_hoi(tmp_path)
     thu = [_BASH, "-c", f"{lenh[0]}\necho giu-duoc"]
     assert subprocess.run(thu, capture_output=True, text=True, timeout=30).stdout == "giu-duoc\n"
     ban = subprocess.run(["flock", khoa, *thu], capture_output=True, text=True, timeout=30)
@@ -2036,6 +2049,7 @@ def test_v6b_treo_voi_ngan_sach_nho_thi_trap_dung_dung_han_chua_xac_dinh(tmp_pat
     assert da <= tran + 3, f"trap chạy {da:.1f}s — VƯỢT ngân sách {tran}s (hạn tổng không được thực thi)"
     assert "mo_lai_cu\tCHUA_XAC_DINH" in tt
     assert _DAU_HET_NS in ra and "het_ngan_sach\thuong_dan_ngan" in tt
+    assert ra.index("Lấy khoá deploy trước") < ra.index("đo TAY trong chính cửa sổ ấy"), "bản ngắn cũng phải dặn giữ khoá rồi mới đo"
     for dv in ("backend", "celery-worker", "celery-beat"):
         assert _so_lan_goi(goc, "start", _cid_gia(dv)) == 1, f"lệnh ghi cho {dv} bị CHẠY LẠI"
 

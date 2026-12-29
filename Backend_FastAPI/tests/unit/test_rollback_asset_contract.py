@@ -1729,6 +1729,9 @@ def test_b27_xv_runbook_8_1_dung_thu_tu_va_khong_up_tay():
     assert not up_tay, "§8.1 còn `docker compose … up` gõ tay chạm dịch vụ ứng dụng sau khi lập kế hoạch lùi: %s" % up_tay
 
 
+# Dạng dài thì cửa sổ đang giữ khoá chạy lại nó vẫn giữ nguyên khoá: khối khôi phục CSDL cần thế, vì nó đứng giữa chừng.
+_DONG_GIU_KHOA_DAI = re.compile(
+    r"\{ \[ /proc/self/fd/9 -ef (/run/lock/qlts-deploy\.lock) \] \|\| exec 9>>\1; \} && flock -n 9 \|\| .*\bexit 1\b")
 _DONG_GIU_KHOA = re.compile(r"exec 9>>/run/lock/qlts-deploy\.lock && flock -n 9 \|\| .*\bexit 1\b")
 
 
@@ -1737,12 +1740,14 @@ def test_runbook_8_1_giu_khoa_deploy_tu_dau_toi_cuoi():
     `rollback-keep-data.sh`, đổi container ngay giữa lúc đang lùi. Khối khôi phục CSDL ở Step 3 lấy lại khoá bằng đúng
     dòng ấy, vì `deploy.sh` trỏ thẳng người trực vào khối đó."""
     lenh = [l for _, l in _lenh_noi_dong("\n".join(_vung_8_1()))]
-    giu = [i for i, l in enumerate(lenh) if _DONG_GIU_KHOA.match(l)]
+    giu = [i for i, l in enumerate(lenh) if _DONG_GIU_KHOA_DAI.match(l)]
     nha = [i for i, l in enumerate(lenh) if l == "exec 9>&-"]
     doi_may = [i for i, l in enumerate(lenh)
                if re.search(r"\bdocker compose\b.* (?:up|build|exec) |rollback-up\.sh apply|nginx-apply\.sh", l)]
     assert len(giu) == 2 and len(nha) == 1 and len(doi_may) > 5, (giu, nha, doi_may)
     assert giu[0] < min(doi_may) and max(doi_may) < nha[0], (giu, nha, doi_may)
+    truoc_khoa = [l for l in lenh[: giu[0]] if re.search(r"\b(?:docker|git|curl|psql|bash)\b", l)]
+    assert not truoc_khoa, f"đo trước khi giữ khoá thì tới lúc làm số đo có thể đã cũ: {truoc_khoa}"
 
 
 def test_noi_khac_tom_tat_cach_lui_cung_bat_dau_bang_giu_khoa():

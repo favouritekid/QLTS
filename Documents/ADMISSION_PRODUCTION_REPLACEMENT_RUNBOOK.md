@@ -923,9 +923,15 @@ Estimate recovery: 1-2h
 
 ```bash
 # Step 0: GIỮ KHOÁ DEPLOY tới hết §8.1, Step 8 mới nhả. `rollback-up.sh`, `nginx-apply.sh` và `pg_restore` không tự giữ khoá
-# nào: thiếu dòng này thì một lượt deploy, hay `rollback-keep-data.sh` của §8.5, đổi container đồng thời được. Khoá nhả khi
-# shell này thoát: mở shell mới thì chạy lại đúng dòng này trước khi đi tiếp. Đổi ý sang §8.5 thì chạy `exec 9>&-` trước.
-exec 9>>/run/lock/qlts-deploy.lock && flock -n 9 || { echo "Khoá deploy đang bận: có lượt deploy hoặc đổi bản khác đang chạy. Chờ nó xong — DỪNG"; exit 1; }
+# nào: thiếu dòng này thì một lượt deploy, hay `rollback-keep-data.sh` của §8.5, đổi container đồng thời được. Shell đang giữ khoá
+# mà chạy lại dòng này thì khoá giữ nguyên. Đổi ý sang §8.5 thì chạy `exec 9>&-` trước.
+# Shell này thoát là khoá nhả. Mở shell mới thì chạy dòng này trước mọi lệnh khác, và coi như chưa đo gì: lượt khác có thể đã chen vào.
+# Chưa khôi phục CSDL thì làm lại từ Step 1. Khôi phục rồi thì chạy lệnh mà Step 3 in ra: nó trả lời `xong` mới làm tiếp từ bước dở. Trả
+# lời khác, hay không còn lệnh ấy, thì báo owner.
+{ [ /proc/self/fd/9 -ef /run/lock/qlts-deploy.lock ] || exec 9>>/run/lock/qlts-deploy.lock; } && flock -n 9 || { echo "Khoá deploy đang bận: có lượt deploy hoặc đổi bản khác đang chạy. Chờ nó xong — DỪNG"; exit 1; }
+# Khoá rảnh chưa nói được là không còn migration nào chạy: lượt deploy bị giết thì lệnh alembic của nó vẫn chạy tiếp trong container riêng.
+CON_CHAY=$(docker ps --filter label=com.docker.compose.oneoff=True --filter label=com.docker.compose.service=backend --format '{{.Names}}: {{.Command}}, {{.RunningFor}}') \
+    && [ -z "$CON_CHAY" ] || { echo "Không hỏi được Docker, hoặc backend còn lệnh chạy một lần, có thể là migration: $CON_CHAY. Chờ nó xong rồi làm lại — DỪNG"; exit 1; }
 
 # Step 1: Re-freeze admission (block writes during rollback window)
 # Edit .env.production: ADMISSION_FROZEN=true + NGINX_ADMISSION_FROZEN=true
@@ -1044,8 +1050,9 @@ echo "$(date -u +%Y%m%dT%H%M%SZ) ${QLTS_ROLLBACK_TAG:?}" > /opt/qlts-ops/rollbac
 # Step 3: Restore DB từ bản sao chụp ngay trước lượt deploy muốn lùi: `.dump` chụp tay ở §5.1, hoặc `.sql` mà lượt nào `deploy.sh`
 # cũng tự chụp ở Step 5 của nó. Lượt ấy đi tiếp sau một migration đỏ thì lấy tệp của lượt đỏ đầu tiên, vì tệp của lượt đi tiếp chụp
 # khi migration đã chạy dở. Giờ trong tên tệp là giờ máy chủ, giờ trong tag lùi là giờ UTC. Tệp `.sql.gz` thì `gunzip -k` trước.
-# Dòng đầu lấy khoá như Step 0: `deploy.sh` đỏ ở migration thì dẫn thẳng tới khối này. Đang giữ khoá rồi thì chạy lại nó vẫn được.
-exec 9>>/run/lock/qlts-deploy.lock && flock -n 9 || { echo "Khoá deploy đang bận: có lượt deploy hoặc đổi bản khác đang chạy. Chờ nó xong — DỪNG"; exit 1; }
+# Dòng đầu lấy khoá như Step 0, vì `deploy.sh` đỏ ở migration thì dẫn tới khối này. Shell đang giữ khoá thì nó không mở lại tệp khoá: mở
+# lại là nhả ra trong chốc lát, đủ cho một lượt khác chen vào giữa lúc đối soát và lúc khôi phục.
+{ [ /proc/self/fd/9 -ef /run/lock/qlts-deploy.lock ] || exec 9>>/run/lock/qlts-deploy.lock; } && flock -n 9 || { echo "Khoá deploy đang bận: có lượt deploy hoặc đổi bản khác đang chạy. Chờ nó xong — DỪNG"; exit 1; }
 BAN_SAO=prod_${DATE}_pre_cutover.dump   # lượt deploy thường: BAN_SAO=backups/pre_deploy_<giờ của lượt ấy>.sql
 # Dọn lược đồ rồi khôi phục trong MỘT giao dịch: lỗi hay đứt trước COMMIT thì CSDL vẫn nguyên như trước, chạy lại được. Đừng thay bằng
 # `pg_restore --clean` hay `psql < bản sao`: bản mới đã thêm bảng có khoá ngoại trỏ vào một bảng cũ thì chúng không gỡ được bảng cũ
@@ -1063,10 +1070,13 @@ DAU_CU=$(eval "$PSQL -c \"SELECT $CHU_THICH FROM pg_database WHERE datname = cur
 # Hai câu riêng, hỏi phiên TRƯỚC rồi mới hỏi dấu: không còn phiên nào thì dấu đọc sau đó là lời cuối.
 HOI="($PSQL -c \"SELECT 'dang-chay' FROM pg_stat_activity WHERE application_name LIKE 'khoi-phuc-%' LIMIT 1\" \
 -c \"SELECT CASE $CHU_THICH WHEN md5('$DAU') THEN 'xong' WHEN '$DAU_CU' THEN 'nguyen' ELSE 'luot-khac' END FROM pg_database WHERE datname = current_database()\" < /dev/null)"
+# Để hỏi từ cửa sổ khác, khi khoá đã nhả: một lượt deploy hay đổi bản chen vào thì đổi được lược đồ mà không đụng tới dấu. Lượt nào cũng để
+# lại một trong hai tệp này trước khi đổi gì, nên có tệp mới hơn lúc này là không dựa vào dấu được nữa.
+HOI_LAI="if [ -n \"\$(find $PWD/backups /opt/qlts-ops/rollback -maxdepth 1 \( -name '*.trang-thai' -o -name last-switch \) -newermt $(date +@%s.%N) || echo loi)\" ]; then echo luot-khac; else $HOI; fi"
 # Khối này đỏ là đóng luôn cửa sổ, tức là nhả khoá: một lượt khác có thể chen vào, ứng dụng có thể được mở lại và có ghi mới. Nên không
 # chạy thẳng lại nó, mà đo và đối soát lại từ đầu.
-TU_DAU="làm lại TỪ ĐẦU: từ Step 0, hoặc từ đầu phần PHỤC HỒI CÓ ĐỐI SOÁT mà deploy.sh in ra nếu tới đây từ đó"
-LUOT_KHAC="một lượt khôi phục KHÁC đã chạy sau lượt này. KHÔNG chạy lại bước này, KHÔNG mở ứng dụng dựa trên lượt này: hỏi người đã chạy lượt kia"
+TU_DAU="làm lại TỪ ĐẦU: từ Step 0, hoặc từ bước 0 mà deploy.sh in ra nếu tới đây từ đó"
+LUOT_KHAC="một lượt KHÁC (khôi phục, deploy hay đổi bản) đã chạy sau lượt này. KHÔNG chạy lại bước này, KHÔNG mở ứng dụng dựa trên lượt này: hỏi người đã chạy lượt kia"
 # Cửa sổ của lượt trước đã đóng mà phiên của nó có thể còn chạy. Nó COMMIT trong lúc lượt này chờ thì câu "còn nguyên" ở dưới là sai.
 [ "$(eval "$HOI")" = nguyen ] || { echo "CHƯA BẮT ĐẦU: postgres không trả lời, hoặc một lượt khôi phục trước còn chạy hay vừa mới xong. Đợi rồi $TU_DAU"; exit 1; }
 ( set -o pipefail
@@ -1090,11 +1100,12 @@ LUOT_KHAC="một lượt khôi phục KHÁC đã chạy sau lượt này. KHÔNG
   nguyen     lượt này chưa khôi phục gì: $TU_DAU
   luot-khac  $LUOT_KHAC
   dang-chay  mà không kèm xong, hoặc không trả lời gì: đợi rồi hỏi lại"
-            echo "$HOI"; exit 1; }
+            echo "$HOI_LAI"; exit 1; }
         sleep 5
     done
 }
-echo "KHÔI PHỤC XONG"
+echo "KHÔI PHỤC XONG. Cửa sổ này đóng trước khi lùi xong thì mở cửa sổ khác, chạy dòng lấy khoá ở đầu bước này rồi chạy lệnh dưới đây. Nó trả lời xong mới làm tiếp từ bước dở, trả lời khác thì báo owner:"
+echo "$HOI_LAI"
 
 # Step 4: Deploy old images — MỘT quy trình duy nhất
 #

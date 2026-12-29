@@ -7202,15 +7202,64 @@ def test_doi_ban_deploy_chi_dan_vao_8_1_o_buoc_tu_lay_khoa():
     in_ra = [d.strip() for d in _doc(_DEPLOY).splitlines() if re.match(r"\s*(?:warn|error|log|cutover) ", d)]
     assert sum("§8.5" in d for d in in_ra) >= 3, "phép lọc câu in ra đã mù"
     dan = [buoc for d in in_ra for sau in d.split("§8.1")[1:] for buoc in re.findall(r"Step (\w+)", sau)[:1] or ["không nói bước nào"]]
-    assert sorted(dan) == ["0", "3"], dan
+    assert set(dan) == {"0", "3"}, dan
     assert not [d for d in in_ra if "rollback-up.sh" in d], "rollback-up.sh không tự giữ khoá: đừng đưa thẳng lệnh ấy cho người trực"
 
 
-def test_doi_ban_buoc_khoi_phuc_csdl_cua_8_1_lay_khoa_bang_dung_dong_cua_step_0():
-    """`deploy.sh` đỏ ở migration thì dẫn thẳng tới Step 3, không qua Step 0. Không giữ khoá thì một lượt deploy hay lùi bản khác thay
-    container ngay giữa lúc đang khôi phục rồi mở lại bản cũ."""
-    step_0 = "#" + _doc(_RUNBOOK).split("\n# Step 0: ", 1)[1].split("\n# Step 1", 1)[0]
-    assert _lenh_dau(_step_3_cua_8_1()) == _lenh_dau(step_0) and _lenh_dau(step_0).startswith("exec 9>>/run/lock/qlts-deploy.lock && flock -n 9 || ")
+def _step_0_cua_8_1() -> str:
+    return "#" + _doc(_RUNBOOK).split("\n# Step 0: ", 1)[1].split("\n# Step 1", 1)[0]
+
+
+def test_doi_ban_dong_lay_khoa_o_step_0_step_3_va_loi_cua_deploy_la_mot():
+    """`deploy.sh` đỏ ở migration thì người trực lấy khoá bằng dòng nó in ra, rồi vào thẳng Step 3. Ba nơi khác nhau là ở đâu đó giữa đường
+    khoá bị nhả, hay không được giữ."""
+    dong = _lenh_dau(_step_0_cua_8_1())
+    assert dong.startswith("{ [ /proc/self/fd/9 -ef /run/lock/qlts-deploy.lock ] || exec 9>>/run/lock/qlts-deploy.lock; } && flock -n 9 || "), dong
+    in_ra = [d.strip() for d in _doc(_DEPLOY).splitlines() if re.match(r"\s*warn .*flock -n 9 \|\|", d)]
+    assert len(in_ra) == 1, in_ra
+    cua_deploy = in_ra[0].removeprefix('warn "').removesuffix('"').strip().replace('\\"', '"').replace("$_KHOA_DEPLOY", "/run/lock/qlts-deploy.lock")
+    assert [_lenh_dau(_step_3_cua_8_1()), cua_deploy] == [dong, dong]
+
+
+def _chay_khoi_step_0(goc: Path, dau: str = "", docker: str = "exit 0", khoa_ban: bool = False):
+    """Chạy nguyên các lệnh của Step 0. `dau`: cửa sổ ấy đã làm gì với FD 9 trước đó."""
+    _ghi_tep(goc / "khoa", "tệp khoá\n")
+    _ghi_tep(goc / "tep-khac", "tệp khác\n")
+    for ten, lenh in (("docker", docker), ("flock", f"exit {int(khoa_ban)}")):
+        _ghi_tep(goc / "bin" / ten, f'#!/bin/bash\necho "{ten} $*" >> goi\n{lenh}\n')
+        (goc / "bin" / ten).chmod(0o755)
+    khoi = _step_0_cua_8_1().replace("/run/lock/qlts-deploy.lock", "khoa")
+    return subprocess.run([_BASH, "-c", f'PATH="$PWD/bin:$PATH"\n{dau}\n{khoi}\n[ /proc/self/fd/9 -ef khoa ] && echo dung-tep-khoa\n'
+                                        'read -r dong 2>/dev/null <&9; echo "doc: $dong"'],
+                          cwd=str(goc), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("dau, doc_duoc", [
+    pytest.param("exec 9< khoa", "tệp khoá", id="dang-giu-khoa"),
+    pytest.param("", "", id="chua-giu"),
+    pytest.param("exec 9< tep-khac", "", id="fd-9-la-tep-khac"),
+    # Tệp khoá bị xoá rồi tạo lại: bản đang mở không còn là tệp mà lượt khác sẽ khoá.
+    pytest.param("exec 9< khoa; cp khoa khoa-moi; mv -f khoa-moi khoa", "", id="tep-khoa-da-bi-thay"),
+])
+def test_doi_ban_dong_lay_khoa_giu_nguyen_khoa_dang_co_con_lai_thi_mo_moi(tmp_path, dau, doc_duoc):
+    """Mở lại tệp khoá là đóng bản đang giữ khoá: khoá nhả trong chốc lát, đủ cho một lượt khác chen vào. FD 9 ở đây mở để ĐỌC, nên bị mở
+    lại bằng `>>` là thấy ngay: nó không đọc được nữa."""
+    kq = _chay_khoi_step_0(tmp_path, dau)
+    assert kq.returncode == 0 and "dung-tep-khoa" in kq.stdout and kq.stdout.splitlines()[-1] == f"doc: {doc_duoc}", _ra(kq)
+    assert _doc(tmp_path / "goi").splitlines()[0] == "flock -n 9", "phải lấy khoá trước mọi phép đo"
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("docker, khoa_ban, loi", [
+    pytest.param("echo dcg-mig-1: alembic upgrade head, 5 minutes ago", False, "dcg-mig-1: alembic upgrade head", id="migration-cua-luot-da-chet"),
+    pytest.param("exit 1", False, "Không hỏi được Docker", id="docker-loi"),
+    pytest.param("exit 0", True, "Khoá deploy đang bận", id="khoa-ban"),
+])
+def test_doi_ban_step_0_cua_8_1_dung_khi_chua_chac_khong_con_ai_dong_vao_csdl(tmp_path, docker, khoa_ban, loi):
+    """Lượt deploy bị giết thì khoá nhả, còn lệnh alembic của nó vẫn chạy tiếp trong container riêng và đổi lược đồ sau lưng mọi phép đo."""
+    kq = _chay_khoi_step_0(tmp_path, "", docker, khoa_ban)
+    assert kq.returncode == 1 and loi in kq.stdout and "dung-tep-khoa" not in kq.stdout, _ra(kq)
 
 
 _DUMP, _SQL = "prod_20260101_pre_cutover.dump", "backups/pre_deploy_20260101_220000.sql"
@@ -7271,10 +7320,14 @@ def _chay_step_3(goc: Path, ban_sao: str = _DUMP, than: str | None = "ban sao\n"
     """Chạy nguyên khối Step 3 của sổ, trong một cửa sổ lệnh đang đứng ở thư mục kho."""
     khoi = _step_3_cua_8_1()
     gan = "\nBAN_SAO=prod_${DATE}_pre_cutover.dump   # lượt deploy thường: BAN_SAO=backups/pre_deploy_<giờ của lượt ấy>.sql\n"
-    assert khoi.count(gan) == khoi.count("/run/lock/qlts-deploy.lock") == khoi.count("SECONDS + 300") == 1, khoi
+    assert khoi.count(gan) == khoi.count("SECONDS + 300") == khoi.count("/opt/qlts-ops/rollback") == 1, khoi
+    assert khoi.count("/run/lock/qlts-deploy.lock") == 2, khoi
     if ban_sao != _DUMP:
         khoi = khoi.replace(gan, f"\nBAN_SAO={ban_sao}\n")
-    khoi = khoi.replace("/run/lock/qlts-deploy.lock", "khoa").replace("SECONDS + 300", "SECONDS + 2")
+    khoi = khoi.replace("/run/lock/qlts-deploy.lock", "khoa").replace("SECONDS + 300", "SECONDS + 2").replace("/opt/qlts-ops/rollback", "$PWD/ops")
+    for dau_vet in ("backups/deploy_truoc.trang-thai", "ops/last-switch"):  # có sẵn: của lượt deploy đỏ dẫn tới đây, và của Step 2b
+        if not (goc / dau_vet).exists():
+            _ghi_tep(goc / dau_vet, "")
     if than is not None:
         _ghi_tep(goc / ban_sao, than)
     _ghi_tep(goc / "docker-compose.yml", "")
@@ -7363,6 +7416,25 @@ def test_doi_ban_luot_khac_da_khoi_phuc_sau_thi_luot_truoc_khong_duoc_bao_la_con
 
 
 @_can_bash_va_git
+@pytest.mark.parametrize("hong", ["", "tat"], ids=["da-bao-xong", "chua-biet"])
+@pytest.mark.parametrize("chen_vao, tra_loi", [
+    pytest.param("", "xong", id="khong-ai-chen-vao"),
+    pytest.param("backups/deploy_sau.trang-thai", "luot-khac", id="luot-deploy"),
+    pytest.param("ops/last-switch", "luot-khac", id="luot-doi-ban"),
+    pytest.param("xoa ops", "luot-khac", id="khong-do-duoc"),
+])
+def test_doi_ban_khoa_da_nha_ma_co_luot_khac_chen_vao_thi_dau_con_nguyen_cung_khong_duoc_tin(tmp_path, chen_vao, tra_loi, hong):
+    """Một lượt deploy hay đổi bản đổi được lược đồ mà không đụng tới chú thích của CSDL. Dấu còn nguyên thì chỉ nói chưa ai khôi phục đè lên."""
+    kq = _chay_step_3(tmp_path, hong=hong)
+    assert _ket_cua_step_3(tmp_path, kq) == ("chua-biet" if hong else "xong"), _ra(kq)
+    if chen_vao == "xoa ops":
+        shutil.rmtree(tmp_path / "ops")
+    elif chen_vao:
+        _ghi_tep(tmp_path / chen_vao, "")
+    assert _hoi_lai(tmp_path, kq) == [tra_loi]
+
+
+@_can_bash_va_git
 @pytest.mark.parametrize("chu_thich", ["", "khoi-phuc-1", "CSDL 'thật' của \"trường\", đừng xoá\n$(exit) dòng hai"],
                          ids=["trong", "dau-cua-lan-truoc", "chu-bat-ky"])
 def test_doi_ban_csdl_dang_mang_chu_thich_nao_thi_cau_ket_luan_cung_dung(tmp_path, chu_thich):
@@ -7405,6 +7477,24 @@ def test_doi_ban_dong_lay_khoa_go_lai_trong_cua_so_dang_giu_khoa_van_duoc(tmp_pa
                         capture_output=True, text=True, timeout=30)
     assert "giu-duoc" in kq.stdout and "Khoá deploy đang bận" in kq.stdout and "chen-duoc" not in kq.stdout, _ra(kq)
     assert "cua-so-dau-con-song" in kq.stdout, _ra(kq)
+
+
+@_can_khoa_that
+def test_doi_ban_dong_lay_khoa_go_lai_khong_co_luc_nao_nha_khoa(tmp_path):
+    """Một lượt khác đang đứng chờ đúng khoá ấy: khoá hở ra dù chỉ một chốc là nó chen vào."""
+    khoa, dong = str(tmp_path / "khoa"), _lenh_dau(_step_3_cua_8_1())
+    lenh = dong.replace("/run/lock/qlts-deploy.lock", khoa)
+    with subprocess.Popen([_BASH, "-c", f"{lenh}\necho giu\nread -r\n{lenh}\necho giu-lai\nread -r"], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as cua_so:
+        assert cua_so.stdout.readline() == "giu\n"
+        with subprocess.Popen(["flock", khoa, "touch", str(tmp_path / "chen-vao")]) as cho:
+            time.sleep(1)  # cho nó kịp đứng vào hàng chờ khoá
+            print(file=cua_so.stdin, flush=True)
+            assert cua_so.stdout.readline() == "giu-lai\n", "dòng ấy gõ lại trong cửa sổ đang giữ khoá mà không giữ được khoá"
+            time.sleep(1)
+            assert cho.poll() is None and not (tmp_path / "chen-vao").exists(), "khoá đã nhả ra giữa chừng"
+            print(file=cua_so.stdin, flush=True)
+            assert cho.wait(30) == 0  # cửa sổ đóng thì khoá mới nhả
 
 
 def test_dien_tap_khoi_phuc_o_5_5_dung_nguyen_lenh_cua_8_1():
