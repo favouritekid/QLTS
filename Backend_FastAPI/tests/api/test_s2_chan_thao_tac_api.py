@@ -12,7 +12,7 @@ from app.database import AsyncSessionLocal
 from app.services import admission_state_service as state_service
 from app.services import council_decision_status_service as tt_qd
 from app.services.admission_state_machine import ALLOWED_TRANSITIONS
-from app.services.quota_occupancy_service import sessions_holding
+from app.services.quota_occupancy_service import lock_quota_for_profiles, lock_years_of_profiles, sessions_holding
 from app.utils.exceptions import BaseAppException, ProfileHeldByReviewSession
 from tests._cho_khoa import cho_bi_chan, mo_phien
 from tests.api import test_council_decisions_api as qd
@@ -41,12 +41,15 @@ async def _dat(pid, trang_thai):
     await qd._sql("UPDATE admission_profile SET status = :s WHERE id = :p", s=trang_thai, p=pid)
 
 
-async def _doi_het(pid, canh):
-    """Đi từng cạnh bằng ``transition`` thật rồi lùi giao dịch: ``{cạnh: lỗi hoặc None}``. Bị chặn thì hồ sơ trong tay phải còn nguyên."""
+async def _doi_het(pid, canh, *, khoa_o=False):
+    """Đi từng cạnh bằng ``transition`` thật rồi lùi giao dịch: ``{cạnh: lỗi hoặc None}``. Bị chặn thì hồ sơ trong tay phải còn nguyên.
+    ``khoa_o``: khoá năm rồi ô chỉ tiêu trước, như mọi đường rút thật (``_finalize_withdrawn``); rút hẳn là trả chỗ nên chốt đòi khoá."""
     ra = {}
     for tu, den in canh:
         await _dat(pid, tu)
         async with AsyncSessionLocal() as db:
+            if khoa_o:
+                await lock_quota_for_profiles(db, locked_years=await lock_years_of_profiles(db, [pid]), profile_ids=[pid])
             p = await db.get(models.AdmissionProfile, pid)
             truoc = (p.status, p.version)
             try:
@@ -76,7 +79,7 @@ async def test_em_giu_cho_van_di_duoc_hai_dich_rut(hs):
     assert len(canh) == 7, "phép đo rỗng: %s" % canh
     pid = hs[SACH[0]][1]
     await giu_cho(pid)
-    chan = {c: str(e) for c, e in (await _doi_het(pid, canh)).items() if e}
+    chan = {c: str(e) for c, e in (await _doi_het(pid, canh, khoa_o=True)).items() if e}
     assert not chan, "đang giữ chỗ mà không rút được: %s" % chan
 
 
