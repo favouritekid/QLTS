@@ -1,0 +1,107 @@
+name: Diễn tập đổi bản giữ dữ liệu — chạy kịch bản
+
+# ============================================================================
+# Diễn tập `scripts/rollback-keep-data.sh` CỦA CHÍNH KHO này trên máy CI dùng một lần: về bản cũ, về lại bản mới, dừng dở
+# rồi chạy lại. Mỗi kịch bản một máy (xem đầu tệp `tests-e2e/lui-ban/dien-tap-lui.sh`).
+#
+#   * Kích: CHỈ `push` vào nhánh `ci/s1-lui-chay-*`. KHÔNG chạm máy chủ thật.
+#   * Ảnh: nạp từ artifact của lượt `dien-tap-lui-anh.yml` có số ghi trong `tests-e2e/lui-ban/luot-anh.txt`.
+#   * SHA_ANH_MOI là mã dựng ảnh ứng dụng bản mới; SHA_MOI là cây mã bản mới (thêm script, sổ và một thay đổi `nginx/` chỉ để
+#     diễn tập). Kịch bản tự kiểm hai mã ấy không khác nhau ở thứ nào đi vào ảnh ứng dụng.
+#   * Kho PUBLIC ⇒ log chỉ có số đếm, 0/1, tên dịch vụ, ID ảnh, trạng thái container; địa chỉ mạng bị che; dữ liệu bịa.
+# ============================================================================
+
+on:
+  push:
+    branches:
+      - 'ci/s1-lui-chay-*'
+
+permissions:
+  contents: read
+  # Đọc artifact của MỘT lượt chạy khác (lượt dựng ảnh).
+  actions: read
+
+concurrency:
+  group: dien-tap-lui-chay-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  SHA_CU: 4b3721e86485b01c5fb8b952c9c204b212f6dc62
+  SHA_MOI: 8cd0cfefabd267759515879fda56302e81c2206a
+  SHA_ANH_MOI: 8afd367daa9ca2deedec0a48263eb522a80dae79
+  TEN_MIEN_THU: dien-tap-lui.test
+  CHO_PHEP_DIEN_TAP_LUI: '1'
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  kich-ban:
+    name: kịch bản ${{ matrix.kich_ban }} · Compose ${{ matrix.compose }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { kich_ban: F, compose: 5.3.1 }
+          - { kich_ban: F, compose: 5.8.1 }
+    env:
+      KICH_BAN: ${{ matrix.kich_ban }}
+      COMPOSE_BAN_GHIM: ${{ matrix.compose }}
+    steps:
+      - name: Lấy mã (đủ lịch sử để có hai SHA ghim)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Đọc số lượt dựng ảnh
+        id: luot
+        run: |
+          set -euo pipefail
+          n=$(tr -d ' \r\n' < tests-e2e/lui-ban/luot-anh.txt)
+          case "$n" in '' | *[!0-9]*) echo "::error::luot-anh.txt phải là một số"; exit 1 ;; esac
+          echo "id=$n" >> "$GITHUB_OUTPUT"
+          echo "DO|luot-anh|$n"
+
+      - name: Đưa Docker về đúng bản của máy chủ
+        run: |
+          set -euo pipefail
+          sudo -E bash tests-e2e/lui-ban/chuan-bi-docker.sh
+
+      - name: Nạp gói ảnh
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ steps.luot.outputs.id }}
+          github-token: ${{ github.token }}
+          pattern: anh-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/anh
+
+      - name: Chạy kịch bản
+        run: |
+          set -euo pipefail
+          sudo -E env HOME=/root bash tests-e2e/lui-ban/dien-tap-lui.sh "$KICH_BAN"
+
+      - name: Gom biên bản (đã che địa chỉ)
+        if: always()
+        run: |
+          set -euo pipefail
+          sudo chmod -R a+rX "$RUNNER_TEMP/bien-ban" || true
+          {
+            echo "### Kịch bản $KICH_BAN"
+            echo '```'
+            cat "$RUNNER_TEMP/bien-ban/$KICH_BAN/ket-qua.txt" || echo "không có kết quả"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Cất biên bản
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bien-ban-${{ matrix.kich_ban }}-${{ matrix.compose }}
+          path: ${{ runner.temp }}/bien-ban/
+          if-no-files-found: warn
+          retention-days: 7
