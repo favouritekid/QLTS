@@ -112,8 +112,11 @@ class OtherOnPaperOut(BaseModel):
 
 
 class ProfileRefOut(BaseModel):
+    """``note``: điều phải biết riêng về em này. Nay chỉ điều vướng "chưa rõ ngành" có, để nói hồ sơ đang ghi những ngành nào."""
+
     profile_id: int
     profile_code: str
+    note: Optional[str]
 
 
 class OutcomeMajorOut(MajorRefOut):

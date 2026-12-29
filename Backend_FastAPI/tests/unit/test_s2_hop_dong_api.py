@@ -307,7 +307,7 @@ def test_ten_truong_phan_hoi_ket_qua_ca_lan_xet():
             "code", "question", "cause", "major", "group_id", "blocks_proposal", "blocks_lock", "owner_group", "owner_group_label", "text",
             "next_step", "profiles",
         },
-        s.ProfileRefOut: {"profile_id", "profile_code"},
+        s.ProfileRefOut: {"profile_id", "profile_code", "note"},
         s.CapTotalsOut: {"paper_total", "member_count", "removed_counted", "removed_as_mistake", "compared", "matches"},
         s.OtherOnPaperOut: {"paper_total", "in_list", "removed_counted", "differs"},
         s.CapsOut: {

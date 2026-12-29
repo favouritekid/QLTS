@@ -219,6 +219,33 @@ async def test_85_kieu_cu_ma_hoc_vu_khop_hoac_khong_doc_duoc_thi_khong_neu(c):
     _kiem(await _neu(c), {})
 
 
+# ═══════════════════════════════ câu báo: em đang ghi ngành nào ════════════════════════════
+async def test_neu_moi_nganh_ma_mot_khoa_cua_em_tro_toi(c):
+    """Mỗi em chỉ còn đúng một khoá nói ra một ngành, nên bỏ sót khoá nào là thấy ngay. Em có Quyết định thì chỉ nghe Quyết định."""
+    x, y = c.info["X"], c.info["Y"]
+    trong = {"admission_path_id": None, "academic_info_id": None, "offering_id": None}
+    mong = {
+        await _quyet_dinh(c, **{**trong, "academic_info_id": x["ai"]}): (x["ai"],),
+        await _quyet_dinh(c, **{**trong, "admission_path_id": x["path"]}): (x["ai"],),
+        await _quyet_dinh(c, **{**trong, "offering_id": x["off"]}): (x["ai"],),
+        await _hs_nv(c, "submitted", (1, "X"), (2, "Y"), trung=2): (y["ai"],),
+        await _hs_nv(c, "approved", (2, "Y"), (1, "X")): (x["ai"],),
+        await _hs(c, "approved", o="Y"): (y["ai"],),
+    }
+    await _x(c, "UPDATE lead SET offering_id = :o WHERE id = (SELECT lead_id FROM admission_profile WHERE id = :p)", o=y["off"], p=min(mong))
+    theo_duong, theo_ma, hai_nganh, khong_ghi, khong_hoi = [await _hs(c, "approved") for _ in range(5)]
+    await _luat_cu(c, theo_duong, admission_path_id=x["path"])
+    await _luat_cu(c, theo_ma, admission_path_id=DA_XOA, academic_info_id=y["ai"])
+    await _luat_cu(c, hai_nganh, admission_path_id=x["path"], academic_info_id=y["ai"])
+    await _luat_cu(c, khong_ghi, admission_path_id=DA_XOA, academic_info_id="không rõ")
+    await _luat_cu(c, khong_hoi, admission_path_id=x["path"])
+    mong.update({theo_duong: (x["ai"],), theo_ma: (y["ai"],), hai_nganh: tuple(sorted((x["ai"], y["ai"])))})
+    async with AsyncSession(bind=c) as db:
+        ra = await qos.major_claims(db, [*mong, khong_ghi, DA_XOA])
+        assert await qos.major_claims(db, []) == {}
+    assert ra == mong, "ngành đang ghi (ra, mong): %s" % ((ra, mong),)
+
+
 # ═══════════════════════════════ tính chất: được đếm hợp bị nêu = chiếm chỗ ═════════════════
 SO_NAM, CHIEM_CHO = 30, ("approved", "overridden", "admitted", "confirmed", "enrolled")
 #: Loại hình không mở năm nào.

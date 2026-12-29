@@ -8,7 +8,7 @@ không họ tên, không số CCCD.
 """
 from __future__ import annotations
 
-from typing import Callable, Dict, Iterable, List, Mapping, Optional
+from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from app.models.admission_review import DECISION_SOURCE_ADMIN, REVIEW_OUTCOME_EXCLUDED
 from app.models.admission_review_selection import (
@@ -29,7 +29,7 @@ from app.models.admission_review_selection import (
 from app.services import admission_review_outcome as outcome
 from app.services import quota_occupancy_service as occupancy
 from app.services.admission_review_answers import ReadSelection
-from app.services.admission_review_majors import MajorRef, major_text
+from app.services.admission_review_majors import MajorRef, major_order, major_text
 from app.services.admission_review_outcome import OutcomeRow, Refusal
 from app.services.admission_review_reason_catalog import reason_entry, reason_order
 from app.services.admission_review_rules import (
@@ -216,6 +216,14 @@ _UNCLEAR_CAUSE_TEXT: Mapping[str, str] = {
     occupancy.CAUSE_NOT_COUNTED: "không tìm ra ngành",
     occupancy.CAUSE_KEYS_CONFLICT: "ghi hai ngành hay hai năm khác nhau",
 }
+
+
+def claimed_majors_text(claims: Sequence[Tuple[MajorRef, int]]) -> Optional[str]:
+    """Em chưa rõ ngành: những ngành mà hồ sơ, hoặc Quyết định của em, đang ghi, mỗi ngành kèm năm. Không còn ghi ngành nào thì ``None``."""
+    if not claims:
+        return None
+    ordered = sorted(claims, key=lambda c: (major_order(c[0]), c[1]))
+    return "Đang ghi ngành %s." % "; ".join("%s, năm %d" % (major_text(ref), year) for ref, year in ordered)
 
 
 def _count(b: SessionBlocker) -> int:

@@ -26,7 +26,7 @@ from app.services import admission_review_selection_service as selection_service
 from app.services import admission_review_service as review_service
 from app.services import quota_occupancy_service as occupancy
 from app.services.admission_review_loader import read_group_of
-from app.services.admission_review_majors import major_order, major_out, major_text
+from app.services.admission_review_majors import major_order, major_out, major_refs, major_text
 from app.services.admission_review_member_view import profile_code
 from app.services.admission_review_outcome import (
     BLOCK_OCCUPANTS_MAJOR_UNCLEAR,
@@ -36,7 +36,7 @@ from app.services.admission_review_outcome import (
     OutcomeRow,
     ProfileOutcome,
 )
-from app.services.admission_review_outcome_text import STEP_NOT_AVAILABLE, blocker_text
+from app.services.admission_review_outcome_text import STEP_NOT_AVAILABLE, blocker_text, claimed_majors_text
 from app.services.admission_review_reason_catalog import OWNER_GROUP_LABELS
 from app.services.admission_review_session_outcome import (
     MajorTally,
@@ -163,8 +163,22 @@ def _paths_out(
     )
 
 
+async def _claimed_majors(db: AsyncSession, profile_ids: Sequence[int]) -> Dict[int, Optional[str]]:
+    """{hồ sơ: câu nói em đang ghi những ngành nào} của các em chưa rõ ngành; em không còn ghi ngành nào thì vắng."""
+    claims = await occupancy.major_claims(db, profile_ids)
+    if not claims:
+        return {}
+    rows = await review_repo.read_major_rows(db, {ai for ais in claims.values() for ai in ais})
+    refs, years = major_refs(rows), {int(r.id): int(r.academic_year) for r in rows}
+    return {pid: claimed_majors_text([(refs[ai], years[ai]) for ai in ais]) for pid, ais in claims.items()}
+
+
 def _blocker_out(
-    blocker: SessionBlocker, board: caps_service.PaperBoard, seats: _Seats, codes: Mapping[int, str]
+    blocker: SessionBlocker,
+    board: caps_service.PaperBoard,
+    seats: _Seats,
+    codes: Mapping[int, str],
+    notes: Mapping[int, Optional[str]],
 ) -> Dict[str, Any]:
     major = blocker.offering_academic_info_id
     return {
@@ -187,7 +201,9 @@ def _blocker_out(
             },
         ),
         "next_step": BLOCKER_BY_CODE[blocker.code].next_step,
-        "profiles": [{"profile_id": pid, "profile_code": codes[pid]} for pid in blocker.profile_ids],
+        "profiles": [
+            {"profile_id": pid, "profile_code": codes[pid], "note": notes.get(pid)} for pid in blocker.profile_ids
+        ],
     }
 
 
@@ -216,7 +232,7 @@ async def get_outcome(
     )
     board = await caps_service.read_paper(db, session, other_majors=in_rows)
     seats = await _read_seats(db, year, board, outcomes)
-    unclear = await occupancy.unclear_major_occupants(db, academic_year=year)
+    unclear = await occupancy.unclear_major_occupants(db, academic_year=year) if open_session else []
 
     result = session_outcome(
         SessionFacts(
@@ -240,6 +256,7 @@ async def get_outcome(
     # Em chưa rõ ngành có thể không nằm trong danh sách này: mã hồ sơ ghép từ năm của chính hồ sơ.
     people = await member_repo.read_profiles(db, [u.profile_id for u in unclear])
     outside = {pid: profile_code(p.academic_year, pid) for pid, p in people.items()}
+    claimed = await _claimed_majors(db, list(people))
     listed = {pid: profile_code(year, pid) for pid in board.lines}
     return {
         "session_id": sid,
@@ -256,7 +273,7 @@ async def get_outcome(
         "groups": _groups_out(seats, result, open_session=open_session),
         "paths": _paths_out(board, seats, result, open_session=open_session),
         "blockers": [
-            _blocker_out(b, board, seats, outside if b.code == BLOCK_OCCUPANTS_MAJOR_UNCLEAR else listed)
+            _blocker_out(b, board, seats, *((outside, claimed) if b.code == BLOCK_OCCUPANTS_MAJOR_UNCLEAR else (listed, {})))
             for b in (result.blockers if open_session else ())
         ],
         "proposal": None,

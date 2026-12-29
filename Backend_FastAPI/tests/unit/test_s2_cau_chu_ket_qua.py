@@ -222,6 +222,16 @@ def test_cau_cua_tung_dieu_vuong(ma, them, mong):
     assert T.blocker_text(vuong, majors=NGANH, group_names={9: "Sức khoẻ"}, path_names={8: "Học bạ"}) == mong
 
 
+def test_em_chua_ro_nganh_thi_noi_dang_ghi_nganh_nao():
+    """Kèm năm: hai khoá có thể trỏ cùng một ngành ở hai năm. Xếp theo mã ngành, không theo thứ tự đọc được."""
+    dieu_duong, khong_ten = NGANH[5], MajorRef(77)
+    assert T.claimed_majors_text([]) is None
+    assert T.claimed_majors_text([(khong_ten, 2026), (dieu_duong, 2027), (dieu_duong, 2026)]) == (
+        "Đang ghi ngành Điều dưỡng (Cao đẳng), mã 6720301, năm 2026; Điều dưỡng (Cao đẳng), mã 6720301, năm 2027; "
+        "ngành không còn tên (học vụ số 77), năm 2026."
+    )
+
+
 def test_moi_dieu_vuong_deu_co_cau_va_co_ca_kiem():
     assert set(T._BLOCKER_TEXT) == set(O.BLOCKER_BY_CODE) == {c[0] for c in CAU_VUONG}
 

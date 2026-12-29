@@ -814,6 +814,55 @@ async def _(b):
     return sid, b.viec(bo_dieu_chinh, sid, a)
 
 
+async def _duyet_kieu_cu(d, *khoa) -> int:
+    """Em NGOÀI lần xét, hồ sơ kiểu cũ đã được duyệt, khách trống ngành. ``khoa``: học vụ mà đường xét, rồi học vụ mà mã học vụ của hồ sơ
+    trỏ tới; ``None`` = trỏ hàng đã xoá."""
+    async with csdl.engine.begin() as conn:
+        pid = await SACH(conn, d, 71_900)
+    duong, hoc_vu = khoa
+    await sql(
+        "UPDATE admission_profile SET status = 'approved', uses_choice_engine = false, applied_rules = jsonb_build_object("
+        "'admission_path_id', COALESCE((SELECT min(id) FROM admission_path WHERE academic_info_id = CAST(:d AS int)), 987654321), "
+        "'academic_info_id', COALESCE(CAST(:h AS int), 987654321)) WHERE id = :p",
+        d=d["ai"][duong] if duong else None, h=d["ai"][hoc_vu] if hoc_vu else None, p=pid,
+    )
+    await sql("UPDATE lead SET offering_id = NULL WHERE id = (SELECT lead_id FROM admission_profile WHERE id = :p)", p=pid)
+    return pid
+
+
+async def _tra_ve_nhap(client, h, pid: int):
+    return await client.post(f"/api/v2/admissions/{pid}/admin-rollback", headers=h, json={"reason": "Lý do giả để trả về nháp"})
+
+
+@loi_ra("occupants_major_unclear:not_counted", "tra_ve_nhap")
+async def _(b):
+    sid, _a = await b.dung(SACH)
+    return sid, b.viec(_tra_ve_nhap, await _duyet_kieu_cu(b.d, None, None))
+
+
+@loi_ra("occupants_major_unclear:keys_conflict", "tra_ve_nhap")
+async def _(b):
+    sid, _a = await b.dung(SACH)
+    return sid, b.viec(_tra_ve_nhap, await _duyet_kieu_cu(b.d, "oto_cd", "duoc_cd"))
+
+
+async def test_em_chua_ro_nganh_o_ngoai_danh_sach_thi_noi_ma_ho_so_va_nganh_dang_ghi(client, admin_token_headers, d):
+    """Người xử lý chỉ thấy một mã hồ sơ không nằm trong danh sách, nên câu báo phải nói luôn hồ sơ ấy đang ghi ngành nào."""
+    h = admin_token_headers
+    sid = await dung(client, h, d, await gieo(d, SACH))
+    pid = await _duyet_kieu_cu(d, "oto_cd", "duoc_cd")
+    (muc,) = [b for b in (await ket_qua(client, h, sid))["blockers"] if b["code"] == "occupants_major_unclear"]
+    ten = await sql(
+        "SELECT mp.name, mp.degree_level, mp.code FROM offering_academic_info oai JOIN program_offering po ON po.id = oai.offering_id "
+        "JOIN major_program mp ON mp.id = po.program_id WHERE oai.id IN (:a, :b) ORDER BY mp.code",
+        a=d["ai"]["oto_cd"], b=d["ai"]["duoc_cd"],
+    )
+    ghi = "; ".join("%s (%s), mã %s, năm %d" % (*r, NAM) for r in ten)
+    assert (muc["cause"], muc["profiles"]) == ("keys_conflict", [
+        {"profile_id": pid, "profile_code": "HS-%d-%05d" % (NAM, pid), "note": "Đang ghi ngành %s." % ghi},
+    ])
+
+
 @pytest.mark.parametrize("ma, ham", [(v, h) for v, _c, h in LOI_RA], ids=["%s-%s" % (v, c) for v, c, _h in LOI_RA])
 async def test_dieu_vuong_go_duoc_bang_dung_cach_da_ghi(client, admin_token_headers, d, ma, ham):
     b = Ban(client, admin_token_headers, d)
@@ -825,12 +874,8 @@ async def test_dieu_vuong_go_duoc_bang_dung_cach_da_ghi(client, admin_token_head
     assert ma not in sau, sau
 
 
-#: Gỡ bằng việc của phần khác (trả hồ sơ về nháp, huỷ ghi nhận Quyết định), có ca riêng ở nơi giữ phép đếm chỗ.
-CO_CA_RIENG = {luat.BLOCK_OCCUPANTS_MAJOR_UNCLEAR}
-
-
 def test_moi_ma_chan_deu_co_loi_ra_chay_that():
-    assert {v.split(":")[0] for v, _c, _h in LOI_RA} == (luat.BLOCKS_LOCK | luat.BLOCKS_PROPOSAL) - CO_CA_RIENG
+    assert {v.split(":")[0] for v, _c, _h in LOI_RA} == luat.BLOCKS_LOCK | luat.BLOCKS_PROPOSAL
     assert {v for v, _c, _h in LOI_RA if v.startswith("answer_missing")} == {
         "answer_missing:seat", "answer_missing:ethnic", "answer_missing:inactive",
     }

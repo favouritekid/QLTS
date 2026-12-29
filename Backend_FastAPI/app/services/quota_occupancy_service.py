@@ -902,6 +902,50 @@ def _conflicting_key_queries(academic_year: int) -> List[Any]:
     return [decided, crossed.published, crossed.published_legacy, crossed.first_choice, legacy]
 
 
+async def major_claims(db: AsyncSession, profile_ids: Iterable[int]) -> Dict[int, Tuple[int, ...]]:
+    """{mã hồ sơ: các học vụ mà một khoá còn đọc được của em trỏ tới, xếp theo id}; em không còn khoá nào thì vắng. Đúng những khoá mà phép
+    đối soát so với nhau (:func:`_conflicting_key_queries`), thêm ngành ghi ở khách của em chưa có Quyết định.
+
+    CHỈ để câu báo nói em có thể ở ngành nào. Đừng đếm hay chặn theo nó: nó nêu mọi nơi có thể, không nói nơi nào đúng."""
+    ids = sorted({int(i) for i in profile_ids})
+    if not ids:
+        return {}
+    ap, lead, c = models.AdmissionProfile, models.Lead, models.AdmissionProfileChoice
+    oai, path, b, d = models.OfferingAcademicInfo, models.AdmissionPath, CouncilDocumentSetRow, _effective_row()
+
+    def decided(key):
+        return select(d.c.profile_id.label("profile_id"), key.label("ai_id")).select_from(d).join(b, b.id == d.c.set_row_id)
+
+    def undecided(key):
+        return select(ap.id, key).select_from(ap).where(no_effective_row(ap.id))
+
+    claims = union_all(
+        decided(b.academic_info_id),
+        decided(path.academic_info_id).join(path, path.id == b.admission_path_id),
+        decided(oai.id).join(oai, and_(oai.offering_id == b.offering_id, oai.academic_year == b.academic_year)),
+        undecided(path.academic_info_id)
+        .join(c, c.admission_profile_id == ap.id)
+        .join(path, path.id == c.admission_path_id)
+        .where(or_(c.decision == "admitted", and_(*_first_choice_none_admitted()))),
+        undecided(path.academic_info_id).join(path, path.id == _legacy_path_id(ap)).where(ap.uses_choice_engine.is_(False)),
+        undecided(_legacy_major_id(ap)).where(ap.uses_choice_engine.is_(False)),
+        undecided(oai.id)
+        .join(lead, lead.id == ap.lead_id)
+        .join(oai, and_(oai.offering_id == lead.offering_id, oai.academic_year == ap.academic_year)),
+    ).subquery("claims")
+    rows = await db.execute(
+        select(claims.c.profile_id, oai.id)
+        .join(oai, oai.id == claims.c.ai_id)
+        .where(claims.c.profile_id.in_(ids))
+        .distinct()
+        .order_by(claims.c.profile_id, oai.id)
+    )
+    found: Dict[int, List[int]] = {}
+    for profile_id, ai_id in rows:
+        found.setdefault(int(profile_id), []).append(int(ai_id))
+    return {profile_id: tuple(ai_ids) for profile_id, ai_ids in found.items()}
+
+
 # ═══════════════════════════════ "đã chiếm chỗ chưa" ═══════════════════════════════════════
 async def has_effective_row(db: AsyncSession, profile_id: int) -> bool:
     return bool(
