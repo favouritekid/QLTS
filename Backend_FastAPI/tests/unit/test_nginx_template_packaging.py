@@ -7287,7 +7287,7 @@ case "$*" in
         echo "${9#PGAPPNAME=}" > ten-phien; cat > nhan
         case "$HONG" in
             psql) exit 3 ;;
-            tat-truoc-commit) touch tat; exit 1 ;;
+            tat-truoc-commit | treo) touch "${HONG%%-*}"; exit 1 ;;
             phien-*) echo "${HONG#phien-}" > phien; exit 1 ;;
         esac
         commit
@@ -7296,6 +7296,9 @@ case "$*" in
             tat) touch tat; exit 1 ;;
         esac ;;
     "$C postgres psql -X -A -t -v ON_ERROR_STOP=1 -U qlts -d qlts_production -c "*)
+        [ -n "$CO_HAN" ] || echo "$*" >> hoi-khong-han
+        [ ! -e treo ] || exit 75
+        echo 20 >> troi
         [ ! -e tat ] || { echo 'service "postgres" is not running' >&2; exit 1; }
         ! rm tat-mot-lan 2> /dev/null || exit 1
         shift 18
@@ -7316,25 +7319,48 @@ esac
 """
 
 
+# Đồng hồ giả, để giữ nguyên mọi hạn giờ của khối mà ca vẫn chạy nhanh, và không tuỳ máy nhanh hay chậm. Bỏ `SECONDS` rồi gán lại thì nó
+# thành một biến thường. Lệnh giả tốn bao nhiêu giây thì ghi vào `troi`, cửa sổ lệnh cộng vào trước câu kế tiếp. `docker` giả đang treo (mã
+# 75) thì chỉ bị cắt ở hạn mà `timeout` nhận được; thiếu `-k` là một lệnh lì chạy mãi. `luc-hua` là lúc khối hứa hỏi trong 5 phút.
+_DONG_HO_GIA = """unset SECONDS; SECONDS=0
+dong_ho() {
+    local t
+    while read -r t; do SECONDS=$((SECONDS + t)); done < troi; : > troi
+    case "$BASH_COMMAND" in *"tối đa 5 phút"*) echo "$SECONDS" > luc-hua ;; esac
+}
+sleep() { SECONDS=$((SECONDS + $1)); }
+: > troi
+trap dong_ho DEBUG
+trap 'dong_ho; echo "$SECONDS" > het-gio' EXIT
+"""
+_TIMEOUT_GIA = """#!/usr/bin/env bash
+k=9999; [ "$1" != -k ] || { k=$2; shift 2; }
+han=$1; shift
+CO_HAN=1 "$@"; rc=$?
+[ "$rc" != 75 ] || { echo "$((han + k))" >> troi; exit 124; }
+exit "$rc"
+"""
+
+
 def _chay_step_3(goc: Path, ban_sao: str = _DUMP, than: str | None = "ban sao\n", hong: str = "", khoa_ban: bool = False):
-    """Chạy nguyên khối Step 3 của sổ, trong một cửa sổ lệnh đang đứng ở thư mục kho."""
+    """Chạy nguyên khối Step 3 của sổ, trong một cửa sổ lệnh đang đứng ở thư mục kho, theo đồng hồ giả."""
     khoi = _step_3_cua_8_1()
     gan = "\nBAN_SAO=prod_${DATE}_pre_cutover.dump   # lượt deploy thường: BAN_SAO=backups/pre_deploy_<giờ của lượt ấy>.sql\n"
-    assert khoi.count(gan) == khoi.count("SECONDS + 300") == khoi.count("/opt/qlts-ops/rollback") == 1, khoi
+    assert khoi.count(gan) == khoi.count("/opt/qlts-ops/rollback") == 1, khoi
     assert khoi.count("/run/lock/qlts-deploy.lock") == 2, khoi
     if ban_sao != _DUMP:
         khoi = khoi.replace(gan, f"\nBAN_SAO={ban_sao}\n")
-    khoi = khoi.replace("/run/lock/qlts-deploy.lock", "khoa").replace("SECONDS + 300", "SECONDS + 2").replace("/opt/qlts-ops/rollback", "$PWD/ops")
+    khoi = khoi.replace("/run/lock/qlts-deploy.lock", "khoa").replace("/opt/qlts-ops/rollback", "$PWD/ops")
     for dau_vet in ("backups/deploy_truoc.trang-thai", "ops/last-switch"):  # có sẵn: của lượt deploy đỏ dẫn tới đây, và của Step 2b
         if not (goc / dau_vet).exists():
             _ghi_tep(goc / dau_vet, "")
     if than is not None:
         _ghi_tep(goc / ban_sao, than)
     _ghi_tep(goc / "docker-compose.yml", "")
-    for ten, lenh in (("docker", _DOCKER_GIA_KHOI_PHUC), ("flock", f"#!/bin/sh\nexit {int(khoa_ban)}\n"), ("sleep", "#!/bin/sh\n")):
+    for ten, lenh in (("docker", _DOCKER_GIA_KHOI_PHUC), ("flock", f"#!/bin/sh\nexit {int(khoa_ban)}\n"), ("timeout", _TIMEOUT_GIA)):
         _ghi_tep(goc / "bin" / ten, lenh)
         (goc / "bin" / ten).chmod(0o755)
-    return subprocess.run([_BASH, "-c", f'PATH="$PWD/bin:$PATH"\n{khoi}\ntouch di-tiep'], cwd=str(goc), capture_output=True, text=True,
+    return subprocess.run([_BASH, "-c", f'PATH="$PWD/bin:$PATH"\n{_DONG_HO_GIA}{khoi}\ntouch di-tiep'], cwd=str(goc), capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=60, env={**os.environ, "DATE": "20260101", "HONG": hong})
 
 
@@ -7401,6 +7427,27 @@ def test_doi_ban_lenh_khoi_phuc_do_thi_hoi_csdl_roi_moi_ket_luan(tmp_path, hong,
     if hoi_lai:
         assert "còn nguyên" not in kq.stdout + kq.stderr, _ra(kq)
         assert _hoi_lai(tmp_path, kq) == hoi_lai
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("hong", ["treo", "phien-9999-commit"], ids=["docker-treo", "phien-chay-mai"])
+def test_doi_ban_hoi_lai_csdl_khong_qua_5_phut_nhu_da_hua(tmp_path, hong):
+    """Docker treo mà câu hỏi không có hạn, hay có hạn quá dài, thì người trực ngồi trước một màn hình đứng im trong lúc ứng dụng đang dừng."""
+    kq = _chay_step_3(tmp_path, hong=hong)
+    assert _ket_cua_step_3(tmp_path, kq) == "chua-biet" and "tối đa 5 phút" in kq.stdout, _ra(kq)
+    assert not (tmp_path / "hoi-khong-han").exists(), f"câu hỏi không có hạn: {_doc(tmp_path / 'hoi-khong-han')}"
+    giay = int(_doc(tmp_path / "het-gio")) - int(_doc(tmp_path / "luc-hua"))
+    assert 230 <= giay <= 300, f"hỏi mất {giay} giây"
+
+
+@_can_bash_va_git
+def test_doi_ban_docker_treo_tu_dau_thi_step_3_dung_som_va_chua_dung_toi_csdl(tmp_path):
+    """Hai câu hỏi trước lúc khôi phục cũng phải có hạn."""
+    _ghi_tep(tmp_path / "treo", "")
+    kq = _chay_step_3(tmp_path)
+    assert kq.returncode == 1 and "CHƯA BẮT ĐẦU" in kq.stdout and not (tmp_path / "nhan").exists(), _ra(kq)
+    assert not (tmp_path / "hoi-khong-han").exists(), f"câu hỏi không có hạn: {_doc(tmp_path / 'hoi-khong-han')}"
+    assert int(_doc(tmp_path / "het-gio")) <= 150, f"đợi {_doc(tmp_path / 'het-gio').strip()} giây mới nói"
 
 
 @_can_bash_va_git

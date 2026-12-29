@@ -1063,7 +1063,7 @@ BAN_SAO=prod_${DATE}_pre_cutover.dump   # lượt deploy thường: BAN_SAO=back
 # còn nguyên. Không phải dấu nào trong hai dấu ấy là đã có một lượt khôi phục khác chạy sau lượt này. So bằng md5 vì chú thích đang có
 # có thể là chữ bất kỳ, hay để trống. Phiên khôi phục còn chạy thì chưa kết luận được, phải đợi nó hết.
 DAU=khoi-phuc-$(date +%s%N)
-PSQL="cd $PWD && timeout 60 docker compose -f docker-compose.yml --env-file .env.production exec -T postgres psql -X -A -t -v ON_ERROR_STOP=1 \
+PSQL="cd $PWD && timeout -k 5 60 docker compose -f docker-compose.yml --env-file .env.production exec -T postgres psql -X -A -t -v ON_ERROR_STOP=1 \
 -U ${POSTGRES_USER:-qlts} -d ${POSTGRES_DB:-qlts_production}"
 CHU_THICH="md5(coalesce(shobj_description(oid, 'pg_database'), ''))"
 DAU_CU=$(eval "$PSQL -c \"SELECT $CHU_THICH FROM pg_database WHERE datname = current_database()\" < /dev/null")
@@ -1090,7 +1090,7 @@ LUOT_KHAC="một lượt KHÁC (khôi phục, deploy hay đổi bản) đã ch�
         -U ${POSTGRES_USER:-qlts} -d ${POSTGRES_DB:-qlts_production} > /dev/null
 ) || {
     echo "Lệnh khôi phục đỏ. Đang hỏi lại CSDL, tối đa 5 phút, đừng ngắt"
-    HAN=$((SECONDS + 300))
+    HAN=$((SECONDS + 230))  # câu hỏi cuối bắt đầu muộn nhất 5 giây sau đó và dài nhất 65 giây, nên cả vòng không quá 5 phút
     until TRA_LOI=$(eval "$HOI" 2> /dev/null); [[ "$TRA_LOI" == *xong ]]; do
         [ "$TRA_LOI" != nguyen ] || { echo "KHÔI PHỤC ĐỎ, CSDL còn nguyên như trước. Sửa lỗi ở trên rồi $TU_DAU. Không thấy lỗi nào thì bản sao .sql bị cụt"; exit 1; }
         [ "$TRA_LOI" != luot-khac ] || { echo "CSDL KHÔNG phải của lượt này: $LUOT_KHAC"; exit 1; }
