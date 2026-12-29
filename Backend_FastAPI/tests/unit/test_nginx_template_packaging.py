@@ -7096,6 +7096,15 @@ def _lenh_dau(khoi: str) -> str:
     return next(dong for dong in khoi.splitlines() if dong and not dong.startswith("#"))
 
 
+def test_doi_ban_deploy_chi_dan_vao_8_1_o_buoc_tu_lay_khoa():
+    """Vào §8.1 từ một bước ở giữa là thay container mà không giữ khoá. Step 0 và Step 3 tự lấy khoá, các bước khác thì không."""
+    in_ra = [d.strip() for d in _doc(_DEPLOY).splitlines() if re.match(r"\s*(?:warn|error|log|cutover) ", d)]
+    assert sum("§8.5" in d for d in in_ra) >= 3, "phép lọc câu in ra đã mù"
+    dan = [buoc for d in in_ra for sau in d.split("§8.1")[1:] for buoc in re.findall(r"Step (\w+)", sau)[:1] or ["không nói bước nào"]]
+    assert sorted(dan) == ["0", "3"], dan
+    assert not [d for d in in_ra if "rollback-up.sh" in d], "rollback-up.sh không tự giữ khoá: đừng đưa thẳng lệnh ấy cho người trực"
+
+
 def test_doi_ban_buoc_khoi_phuc_csdl_cua_8_1_lay_khoa_bang_dung_dong_cua_step_0():
     """`deploy.sh` đỏ ở migration thì dẫn thẳng tới Step 3, không qua Step 0. Không giữ khoá thì một lượt deploy hay lùi bản khác thay
     container ngay giữa lúc đang khôi phục rồi mở lại bản cũ."""

@@ -3203,7 +3203,7 @@ fi
 # =============================================================================
 # Step 8b+: G3 — hợp đồng menu trên backend MỚI (lượt L1b, kế hoạch bản 3 §2.4)
 # =============================================================================
-# Container đã đổi ⇒ đỏ ở đây không tự lùi: `error` + in đường lùi (RUNBOOK §8.1). Hai phép:
+# Container đã đổi ⇒ đỏ ở đây không tự lùi: `error` + in đường lùi (RUNBOOK §8.5, §8.1). Hai phép:
 #  (1) công cụ trong ẢNH MỚI, one-off `run --rm --no-deps --entrypoint python` (KHÔNG `exec`
 #      sau migration — luật R1 của bộ test deploy; không chạy entrypoint ⇒ không migrate lại),
 #      `--toi-thieu N` kể cả N = 0 (từ L1b backend luôn có công cụ): rc 0 VÀ dòng KET_QUA=DAT;
@@ -3215,8 +3215,8 @@ fi
 log "G3: kiểm hợp đồng menu trên backend MỚI (giao diện đòi $_G2_N)..."
 _g3_do() {
     warn "G3 ĐỎ — $1"
-    warn "   Container ĐÃ đổi sang mã mới. Lùi theo RUNBOOK §8.1 (QLTS_ROLLBACK_TAG=${_RA_TAG:-<tag Step 3b>}):"
-    warn "   Step 2 preflight → Step 2b 'bash scripts/rollback-up.sh plan' → Step 4 'bash scripts/rollback-up.sh apply'"
+    warn "   Container ĐÃ đổi sang mã mới. Lùi bằng QLTS_ROLLBACK_TAG=${_RA_TAG:-<tag Step 3b>}: đủ ba điều kiện của RUNBOOK §8.5 thì theo mục ấy, CSDL giữ nguyên."
+    warn "   Thiếu một điều thì theo RUNBOOK §8.1, làm đủ từ Step 0: bước ấy giữ khoá deploy, bỏ qua nó thì một lượt khác thay container giữa chừng được."
     error "G3 ĐỎ — hợp đồng menu trên backend mới KHÔNG đạt. DỪNG (marker Step 8c KHÔNG ghi)."
 }
 _G3_RA=$(timeout -k 5 "$_G3_HAN_CONG_CU" docker compose -f docker-compose.yml --profile production --env-file .env.production \

@@ -1734,13 +1734,14 @@ _DONG_GIU_KHOA = re.compile(r"exec 9>>/run/lock/qlts-deploy\.lock && flock -n 9 
 
 def test_runbook_8_1_giu_khoa_deploy_tu_dau_toi_cuoi():
     """`rollback-up.sh`, `nginx-apply.sh`, `pg_restore` không tự giữ khoá nào. Thiếu khoá thì một lượt deploy, hay
-    `rollback-keep-data.sh`, đổi container ngay giữa lúc đang lùi."""
+    `rollback-keep-data.sh`, đổi container ngay giữa lúc đang lùi. Khối khôi phục CSDL ở Step 3 lấy lại khoá bằng đúng
+    dòng ấy, vì `deploy.sh` trỏ thẳng người trực vào khối đó."""
     lenh = [l for _, l in _lenh_noi_dong("\n".join(_vung_8_1()))]
     giu = [i for i, l in enumerate(lenh) if _DONG_GIU_KHOA.match(l)]
     nha = [i for i, l in enumerate(lenh) if l == "exec 9>&-"]
     doi_may = [i for i, l in enumerate(lenh)
                if re.search(r"\bdocker compose\b.* (?:up|build|exec) |rollback-up\.sh apply|nginx-apply\.sh", l)]
-    assert len(giu) == len(nha) == 1 and len(doi_may) > 5, (giu, nha, doi_may)
+    assert len(giu) == 2 and len(nha) == 1 and len(doi_may) > 5, (giu, nha, doi_may)
     assert giu[0] < min(doi_may) and max(doi_may) < nha[0], (giu, nha, doi_may)
 
 
