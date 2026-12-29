@@ -846,6 +846,14 @@ export const appliedRulesSchema = z.object({
 
 export type AppliedRules = z.infer<typeof appliedRulesSchema>
 
+/** Lần xét đã khoá đang giữ chỗ cho em (`HeldByReviewSession`, `app/schemas/admission.py`). */
+export const heldByReviewSessionSchema = z.object({
+  session_id: z.number().int(),
+  seq_no: z.number().int(),
+  academic_year: z.number().int(),
+})
+export type HeldByReviewSession = z.infer<typeof heldByReviewSessionSchema>
+
 /**
  * Admission Profile Response Schema
  * Used for API responses (GET, POST, PUT)
@@ -863,6 +871,8 @@ export const admissionProfileResponseSchema = z.object({
   // `unknown` và đọc bằng `councilProfileDecisionSchema.safeParse` ở thẻ hiển thị: đây là thẻ phụ — sai dạng chỉ làm
   // thẻ không hiện, KHÔNG được làm vỡ cả trang hồ sơ (schema chi tiết này nuôi rất nhiều màn).
   quyet_dinh_trung_tuyen: z.unknown().optional(),
+  // `null` = em không giữ chỗ ở lần xét nào. Máy chủ bản trước không trả khoá này ⇒ vắng.
+  held_by_review_session: heldByReviewSessionSchema.nullable().optional(),
   citizen_id: z.string().optional().nullable(),
   citizen_id_masked: z.string().optional().nullable(), // Masked CCCD for display (e.g., ********1234)
   // Personal Info Extensions

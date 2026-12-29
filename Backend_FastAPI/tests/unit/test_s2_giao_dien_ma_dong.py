@@ -3,7 +3,8 @@
 giao diện coi là "câu của máy chủ viết cho người dùng" (``frontend/src/lib/review-sessions/messages.ts``).
 
 Giao diện đọc loại lựa chọn và câu hỏi bằng danh sách đóng: máy chủ thêm một mã mà giao diện quên thì cả khung chi tiết của em báo lỗi. Mã lỗi
-mà giao diện không nhận ra thì người bấm chỉ thấy "Có lỗi (mã: …)", mất câu nói rõ phải làm gì. Đọc chữ trong tệp, không cần CSDL."""
+mà giao diện không nhận ra thì người bấm chỉ thấy "Có lỗi (mã: …)", mất câu nói rõ phải làm gì. Ngoài trang lần xét: mã "em đang giữ chỗ" ở
+trang hồ sơ, và lý do một dòng không ghi nhận được vào Quyết định. Đọc chữ trong tệp, không cần CSDL."""
 import ast
 import re
 from pathlib import Path
@@ -21,6 +22,8 @@ from app.schemas.admission_review import SeatTieOut
 from app.services import admission_review_errors as loi
 from app.services import admission_review_outcome as luat
 from app.services import admission_review_selection_service as dich_vu
+from app.services import council_set_gate_service as cong
+from app.utils.exceptions import ProfileHeldByReviewSession
 
 pytestmark = pytest.mark.unit
 
@@ -157,3 +160,23 @@ def test_giao_dien_co_cau_rieng_cho_moi_ma_404():
 
 def test_moi_ma_503_cua_lan_xet_mot_ma_may():
     assert loi.ERROR_CODE_REVIEW_CONFIG_UNAVAILABLE.startswith("REVIEW_") and len(_ma_theo_http()[0][503]) == 2
+
+
+# ═══════════════════════════════════════════ ngoài trang lần xét ══════════════════════════════
+def test_trang_ho_so_hien_cau_cua_may_chu_khi_em_dang_giu_cho():
+    ma = re.search(r'PROFILE_HELD_BY_REVIEW_SESSION_ERROR_CODE\s*=\s*"(\w+)"', _doc("lib/api/error-codes.ts"))
+    assert ma is not None and ma.group(1) == ProfileHeldByReviewSession.error_code
+    khoi = re.search(r"USER_FACING_CONFLICT_CODES\b[^=]*=\s*new Set<string>\(\[(.*?)\]\)", _doc("lib/error-handler.ts"), re.S)
+    assert khoi is not None and "PROFILE_HELD_BY_REVIEW_SESSION_ERROR_CODE" in khoi.group(1)
+
+
+def test_moi_ly_do_chan_dong_cua_quyet_dinh_co_chu():
+    khoi = re.search(
+        r"BLOCKED_ROW_REASON_LABELS\b[^=]*=\s*\{(.*?)\}",
+        _doc("app/(dashboard)/admin/council-documents/_components/display.ts"),
+        re.S,
+    )
+    assert khoi is not None
+    dat_thang = set(re.findall(r'"ly_do": "(\w+)"', (GOC / "app/services/council_decision_service.py").read_text(encoding="utf-8")))
+    assert dat_thang, "phép đo không thấy mã nào đặt thẳng trong service"
+    assert set(re.findall(r"^\s*(\w+):", khoi.group(1), re.M)) == set(cong.DECISION_STATE_CODES) | dat_thang

@@ -97,6 +97,16 @@ describe("QuotaTableView — hiển thị", () => {
     expect(screen.getByTestId("nhom-N1")).toHaveTextContent(/theo công bố 2/)
   })
 
+  it("nói trong 'đã dùng' có bao nhiêu chỗ đang giữ — lấy số của máy chủ; không giữ chỗ nào ⇒ không hiện", () => {
+    const { unmount } = ve(bang())
+    expect(screen.getByTestId("dang-giu-N1")).toHaveTextContent("(gồm 1 chỗ đang giữ ở lần xét đã khoá)")
+    unmount()
+    const g = bang().groups[0]
+    ve(bang({ groups: [{ ...g, usage: { ...g.usage, held: 0 } }] }))
+    expect(screen.queryByTestId("dang-giu-N1")).toBeNull()
+    expect(screen.getByTestId("nhom-N1")).not.toHaveTextContent(/đang giữ/)
+  })
+
   it("nói vì sao 'đã dùng' lớn hơn cả hai số bên cạnh — một lần cho cả bảng; bảng chưa có nhóm nào ⇒ không hiện", () => {
     const { unmount } = ve(bang())
     expect(screen.getAllByTestId("ghi-chu-da-dung")).toHaveLength(1)

@@ -8,7 +8,12 @@
  * Mã lý do DÙNG CHUNG với giấy tờ GĐ1b (`own_submission` / `unknown_submitter`) nhưng câu RIÊNG cho minh chứng: không có
  * "Đặt lại", không có lô / duyệt chéo.
  */
-import { PROFILE_VERSION_CONFLICT_ERROR_CODE } from "@/lib/api/error-codes"
+import {
+  PROFILE_HELD_BY_REVIEW_SESSION_ERROR_CODE,
+  PROFILE_VERSION_CONFLICT_ERROR_CODE,
+  profileHeldByReviewSessionDetail,
+  profileVersionConflictDetail,
+} from "@/lib/api/error-codes"
 import { readApiError } from "@/lib/error-handler"
 
 export type PriorityEvidenceAction = "verify" | "reject" | "paper"
@@ -39,6 +44,15 @@ const BAD_REQUEST_MESSAGES: Readonly<Record<PriorityEvidenceAction, string>> = {
     "Không ghi nhận được: mã diện đã có minh chứng (tệp hoặc bản giấy), hoặc hồ sơ không ở trạng thái cho sửa giấy — tải lại trang để xem trạng thái mới.",
 }
 
+/**
+ * Câu cho hai thao tác chưa có bảng câu riêng (bỏ chọn diện, tải tệp minh chứng). Hồ sơ lệch phiên bản hoặc đang giữ chỗ ở một
+ * lần xét đã khoá ⇒ nguyên câu của máy chủ; còn lại giữ `message` của lỗi như trước.
+ */
+export function priorityEvidenceFallbackText(error: Error): string {
+  const response = (error as Error & { response?: { status?: number; data?: unknown } }).response
+  return profileVersionConflictDetail(response) ?? profileHeldByReviewSessionDetail(response) ?? error.message
+}
+
 export function describePriorityEvidenceError(error: unknown, action: PriorityEvidenceAction): string {
   const e = readApiError(error)
   if (!e.hasResponse) {
@@ -50,6 +64,8 @@ export function describePriorityEvidenceError(error: unknown, action: PriorityEv
     if (reasonCode && PRIORITY_EVIDENCE_REASON_MESSAGES[reasonCode]) return PRIORITY_EVIDENCE_REASON_MESSAGES[reasonCode]
     // Owner 22-11 (câu 409): xung đột phiên bản hồ sơ ⇒ hiện NGUYÊN câu của máy chủ.
     if (e.errorCode === PROFILE_VERSION_CONFLICT_ERROR_CODE && e.detail) return e.detail
+    // Em đang giữ chỗ ở một lần xét đã khoá ⇒ câu của máy chủ nêu số lần xét và việc phải làm trước.
+    if (e.errorCode === PROFILE_HELD_BY_REVIEW_SESSION_ERROR_CODE && e.detail) return e.detail
     if (e.errorCode === "CONFLICT") return "Hồ sơ vừa được người khác cập nhật — tải lại trang rồi làm lại."
     return "Không thực hiện được với minh chứng này — tải lại trang để xem trạng thái mới."
   }

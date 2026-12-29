@@ -1552,7 +1552,7 @@
   "tests/unit/test_s1_luat_thuan.py": 96,
   "tests/unit/test_s2_cau_chu_ket_qua.py": 85,
   "tests/unit/test_s2_chuoi_lua_chon.py": 25,
-  "tests/unit/test_s2_giao_dien_ma_dong.py": 9,
+  "tests/unit/test_s2_giao_dien_ma_dong.py": 11,
   "tests/unit/test_s2_hop_dong_api.py": 80,
   "tests/unit/test_s2_ket_qua_lan_xet.py": 50,
   "tests/unit/test_s2_ket_qua_tung_em.py": 111,
