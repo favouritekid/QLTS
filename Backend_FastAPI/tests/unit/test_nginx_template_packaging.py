@@ -6023,7 +6023,7 @@ if [ ! -e "$GOC/hong/502-$trang" ] && [ -e "$MAY/nginx-biet-dia-chi" ]; then pri
     # có người đưa nó trở về.
     "docker": r"""cuoi="${!#}"
 D="compose -f docker-compose.yml --env-file .env.production --profile production"
-case "$*" in compose*) dung_cum ;; esac
+case "$*" in "compose -f docker-compose.yml build nginx") ;; compose*) dung_cum ;; esac # lệnh đầu dựng riêng ảnh nginx, có tệp Compose của nó
 case "$*" in
     # Hỏi nhiều dịch vụ một lúc thì Compose không hứa trả theo đúng thứ tự đã hỏi.
     "$D ps -q "*) for s in "${@:10}"; do ! grep -qE '^(running|restarting) ' "$MAY/$s" || echo "cid-$s"; done | tac ;;
@@ -7259,10 +7259,13 @@ def test_doi_ban_khoa_ban_thi_buoc_khoi_phuc_csdl_chua_dung_toi_csdl(tmp_path):
 
 @_can_khoa_that
 def test_doi_ban_dong_lay_khoa_go_lai_trong_cua_so_dang_giu_khoa_van_duoc(tmp_path):
-    """Step 3 chạy ngay trong cửa sổ đã chạy Step 0. Cửa sổ khác thì phải bị chặn."""
+    """Step 3 chạy ngay trong cửa sổ đã chạy Step 0. Cửa sổ khác thì phải bị chặn. Dòng cuối giữ cho cửa sổ đầu còn sống: không có nó
+    thì bash thay luôn mình bằng lệnh đứng cuối, tức là cửa sổ đang giữ khoá đã đóng."""
     dong = _lenh_dau(_step_3_cua_8_1()).replace("/run/lock/qlts-deploy.lock", str(tmp_path / "khoa"))
-    kq = subprocess.run([_BASH, "-c", f'{dong}\n{dong}\necho giu-duoc\nbash -c "$1; echo chen-duoc"', "x", dong], capture_output=True, text=True, timeout=30)
+    kq = subprocess.run([_BASH, "-c", f'{dong}\n{dong}\necho giu-duoc\nbash -c "$1; echo chen-duoc"\necho cua-so-dau-con-song', "x", dong],
+                        capture_output=True, text=True, timeout=30)
     assert "giu-duoc" in kq.stdout and "Khoá deploy đang bận" in kq.stdout and "chen-duoc" not in kq.stdout, _ra(kq)
+    assert "cua-so-dau-con-song" in kq.stdout, _ra(kq)
 
 
 def test_dien_tap_khoi_phuc_o_5_5_dung_nguyen_lenh_cua_8_1():
@@ -7388,7 +7391,7 @@ def test_doi_ban_nginx_da_bi_dung_lai_tu_cay_nao_cung_ve_lai_duoc_ban_moi(tmp_pa
     else:
         may.go_anh("moi", "nginx")
         may.anh["moi"]["nginx"] = "script-dung-nginx"
-    _ghi_tep(tmp_path / "ops" / f"kept-{may.sha['moi']}" / "nginx" / "templates" / "la.template", "một lượt trước bị ngắt để lại")
+    _ghi_tep(tmp_path / "ops" / f"kept-{may.sha['moi']}" / "nginx-build" / "nginx" / "templates" / "la.template", "một lượt trước bị ngắt để lại")
     so_lan_dung = []
     for lenh in cac_lenh:
         kq = _phai_dat(may, lenh)

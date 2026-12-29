@@ -385,11 +385,13 @@ databases_ready() {
 # ấy có thể dựng từ cây của một bản khác, và `nginx-apply.sh` chỉ biết để từ chối nó lúc về lại, khi bốn dịch vụ ứng dụng đã đổi xong. Dựng
 # bằng Compose như lượt deploy: máy chủ chưa chắc có phần bổ trợ mà `docker build` cần.
 rebuild_nginx() {
-    local dir="$OPS/$NEW_TAG"
+    local dir="$OPS/$NEW_TAG/nginx-build" repo="$PWD" rc=0
     echo "Ảnh nginx mà marker ghi không còn trên máy: đang dựng lại nó từ nginx/ của bản $NEW_SHA"
-    rm -rf -- "$dir/nginx" && git archive "$NEW_SHA" nginx/ | tar -x -C "$dir" \
-        && printf 'services:\n  nginx:\n    image: qlts-nginx:%s\n    build: ./nginx\n' "$NEW_TAG" > "$dir/nginx-build.yml" \
-        && step docker compose -f "$dir/nginx-build.yml" build nginx
+    rm -rf -- "$dir" && mkdir -- "$dir" && git archive "$NEW_SHA" nginx/ | tar -x -C "$dir" \
+        && printf 'services:\n  nginx:\n    image: qlts-nginx:%s\n    build: ./nginx\n' "$NEW_TAG" > "$dir/docker-compose.yml" \
+        && cd -- "$dir" || return 1
+    step docker compose -f docker-compose.yml build nginx || rc=1
+    cd -- "$repo" && return "$rc"
 }
 
 # Giữ bản MỚI trước khi rời nó, như deploy.sh Step 3b giữ bản cũ: gắn tag riêng cho cả năm ảnh rồi ghi bản kê cùng khuôn. Tới lúc
