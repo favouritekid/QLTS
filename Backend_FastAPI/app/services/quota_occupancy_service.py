@@ -65,6 +65,7 @@ chốt rút sau hoàn tiền) khoá CÙNG thứ tự — khoá năm chia sẻ (:
 → dòng hồ sơ → MỘT lần khoá mọi ô em có thể chiếm (:func:`lock_quota_for_profiles`); chốt fail-closed ở
 ``admission_state_service.transition`` (:func:`check_quota_locked_for_transition`). Chỉ khoá — luật chặn / cảnh báo giữ nguyên.
 """
+from dataclasses import dataclass
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
 import structlog
@@ -77,6 +78,7 @@ from app import models
 from app.core.review_year_lock import lock_review_years_shared, try_lock_review_years_shared
 from app.models.council_document import (
     EFFECTIVE_ROW_CONDITION,
+    HELD_SEAT_CONDITION,
     CouncilDecision,
     CouncilDecisionRow,
     CouncilDocumentSetRow,
@@ -133,6 +135,50 @@ def no_effective_row(profile_id_column):
         )
         .exists()
     )
+
+
+@dataclass(frozen=True)
+class HeldSeat:
+    """Một lần xét đang giữ chỗ cho em."""
+
+    session_id: int
+    seq_no: int
+    academic_year: int
+
+
+def _held_rows(*columns):
+    """Dòng đang giữ chỗ nối lần xét của nó (:data:`HELD_SEAT_CONDITION`, một nguồn)."""
+    r, s = models.AdmissionReviewRow, models.AdmissionReviewSession
+    return select(*columns).select_from(r).join(s, s.lock_run_id == r.run_id).where(text(HELD_SEAT_CONDITION))
+
+
+def seat_held(profile_id_column):
+    """Điều kiện "em (cột id ở câu ngoài) đang giữ chỗ ở một lần xét đã khoá"."""
+    r = models.AdmissionReviewRow
+    return _held_rows(r.id).where(r.profile_id == profile_id_column).exists()
+
+
+def no_seat_hold(profile_id_column):
+    """Điều kiện Phần A thứ hai, cùng :func:`no_effective_row`: em đang giữ chỗ thì đếm ở phần C, không đếm ở A."""
+    return ~seat_held(profile_id_column)
+
+
+async def sessions_holding(db: AsyncSession, profile_ids: Iterable[int]) -> Dict[int, Tuple[HeldSeat, ...]]:
+    """Những lần xét đang giữ chỗ cho từng em, xếp theo năm rồi số lần xét; em không giữ chỗ thì vắng khoá. KHÔNG khoá gì: nơi gọi để CHẶN
+    phải giữ dòng hồ sơ trước rồi mới hỏi, không thì bước khoá lần xét chen vào giữa lúc hỏi và lúc ghi."""
+    ids = sorted({int(i) for i in profile_ids})
+    if not ids:
+        return {}
+    r, s = models.AdmissionReviewRow, models.AdmissionReviewSession
+    rows = await db.execute(
+        _held_rows(r.profile_id, s.id, s.seq_no, s.academic_year)
+        .where(r.profile_id.in_(ids))
+        .order_by(r.profile_id, s.academic_year, s.seq_no, s.id)
+    )
+    found: Dict[int, List[HeldSeat]] = {}
+    for profile_id, session_id, seq_no, academic_year in rows:
+        found.setdefault(profile_id, []).append(HeldSeat(session_id, seq_no, academic_year))
+    return {profile_id: tuple(seats) for profile_id, seats in found.items()}
 
 
 def _effective_row():

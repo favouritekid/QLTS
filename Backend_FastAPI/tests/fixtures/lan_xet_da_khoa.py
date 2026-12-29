@@ -1,0 +1,193 @@
+# -*- coding: utf-8 -*-
+"""Dựng một lần xét theo danh sách ĐÃ KHOÁ trên CSDL thật, đi đúng bốn bước mà trigger cho phép (S2, ``admission_review_lock_ddl.py``):
+
+lượt kiểm có dòng của từng em → đề xuất dựa vào lượt kiểm → lượt khoá (người khác người đề xuất) có kết quả cuối của từng em → câu chuyển
+lần xét sang ``locked``. Không tắt trigger, không chèn thẳng trạng thái ``locked``: chèn thẳng thì ca kiểm dựng được thứ mà phần mềm không
+bao giờ tạo ra.
+
+Chạy trên ``AsyncConnection`` hoặc ``AsyncSession``, trong MỘT giao dịch READ COMMITTED (dấu ``qlts.review_scope_aware`` chỉ sống trong giao
+dịch). Không commit. Bảng chỉ tiêu của năm chưa khoá thì hàm này khoá luôn ⇒ dựng xong học vụ, chỉ tiêu, nhóm rồi mới gọi (khoá rồi thì
+``QLC01`` cấm sửa).
+"""
+import hashlib
+import json
+from dataclasses import dataclass, field
+from decimal import Decimal
+from typing import Any, Dict, Optional, Sequence, Tuple
+from uuid import uuid4
+
+from sqlalchemy import text
+
+ROW_HASH = "a" * 64
+
+
+@dataclass(frozen=True)
+class EmLanXet:
+    """Một em trong danh sách. Ba khoá ô = nguyện vọng cuối đã chụp ở dòng khoá; ``outcome`` = ``admitted`` hoặc ``excluded``."""
+
+    profile_id: int
+    academic_info_id: int
+    offering_id: int
+    path_id: int
+    choice_id: int = 7001
+    outcome: str = "admitted"
+    review_total: str = "21.50"
+
+
+@dataclass(frozen=True)
+class LanXetDaKhoa:
+    session_id: int
+    seq_no: int
+    academic_year: int
+    evaluate_run_id: int
+    proposal_run_id: int
+    lock_run_id: int
+    proposed_by: int
+    locked_by: int
+    em: Tuple[EmLanXet, ...] = field(default=())
+
+
+async def _mot(c, sql: str, **ts) -> Any:
+    return (await c.execute(text(sql), ts)).scalar_one()
+
+
+async def _nguoi_gia(c, vai: str) -> int:
+    ten = "lx_%s_%s" % (vai, uuid4().hex[:12])
+    return await _mot(
+        c,
+        'INSERT INTO "user" (username, email, password_hash, role, total_lead_score) VALUES (:t, :e, \'x\', \'officer\', 0) RETURNING id',
+        t=ten, e=ten + "@example.invalid",
+    )
+
+
+async def biet_pham_vi(c) -> None:
+    """Dấu giao dịch mà trigger của lần xét theo danh sách đòi."""
+    await c.execute(text("SELECT set_config('qlts.review_scope_aware', '1', true)"))
+
+
+async def khoa_bang_chi_tieu(c, nam: int, nguoi: int) -> int:
+    """Bảng chỉ tiêu của năm ở trạng thái đã khoá; trả số phiên bản."""
+    await c.execute(text("INSERT INTO admission_quota_table (academic_year) VALUES (:y) ON CONFLICT (academic_year) DO NOTHING"), {"y": nam})
+    await c.execute(
+        text(
+            "UPDATE admission_quota_table SET status = 'locked', locked_by_user_id = :u, locked_at = clock_timestamp(), version = version + 1 "
+            "WHERE academic_year = :y AND status <> 'locked'"
+        ),
+        {"y": nam, "u": nguoi},
+    )
+    return await _mot(c, "SELECT version FROM admission_quota_table WHERE academic_year = :y AND status = 'locked'", y=nam)
+
+
+def _per_choice(e: EmLanXet) -> list:
+    return [
+        {
+            "choice_id": e.choice_id, "display_order": 1, "offering_academic_info_id": e.academic_info_id, "offering_id": e.offering_id,
+            "admission_path_id": e.path_id, "status": "passed_floor", "review_total": e.review_total, "reason_codes": [],
+            "tuition_major_matches": True, "offering_inactive": False, "major_inactive": False,
+        }
+    ]
+
+
+async def _dong(c, rid: int, e: EmLanXet, cuoi: Optional[str]) -> None:
+    """Dòng của một em. ``cuoi`` trống ⇒ dòng của lượt kiểm (không có kết quả cuối)."""
+    cot: Dict[str, Any] = {
+        "run_id": rid, "profile_id": e.profile_id, "profile_status": "submitted", "tab": "auto", "considered_choice_id": e.choice_id,
+        "considered_display_order": 1, "considered_offering_academic_info_id": e.academic_info_id, "considered_offering_id": e.offering_id,
+        "considered_admission_path_id": e.path_id, "review_total": Decimal(e.review_total), "row_hash": ROW_HASH,
+    }
+    if cuoi is not None:
+        cot.update(outcome=cuoi, decision_source="machine")
+        if cuoi == "admitted":
+            cot.update(
+                final_choice_id=e.choice_id, final_offering_academic_info_id=e.academic_info_id, final_offering_id=e.offering_id,
+                final_admission_path_id=e.path_id, final_review_total=Decimal(e.review_total),
+            )
+    ten = ["per_choice", *cot] + (["selection_ids"] if cuoi is not None else [])
+    gia = ["CAST(:per_choice AS jsonb)", *(":" + k for k in cot)] + (["CAST('{}' AS integer[])"] if cuoi is not None else [])
+    await c.execute(
+        text("INSERT INTO admission_review_row (%s) VALUES (%s)" % (", ".join(ten), ", ".join(gia))),
+        {"per_choice": json.dumps(_per_choice(e)), **cot},
+    )
+
+
+async def _luot(c, sid: int, kind: str, nguoi: int, dau_vao: Dict[str, Any], *, dua_vao: Optional[int] = None, moc: Optional[int] = None) -> int:
+    return await _mot(
+        c,
+        "INSERT INTO admission_review_run (session_id, kind, status, rule_version, requested_by_user_id, started_at, inputs, based_on_run_id, "
+        "selection_cutoff_id) VALUES (:s, :k, 'running', 'gia', :u, clock_timestamp(), CAST(:i AS jsonb), :b, :m) RETURNING id",
+        s=sid, k=kind, u=nguoi, i=json.dumps(dau_vao), b=dua_vao, m=moc,
+    )
+
+
+async def _xong(c, rid: int) -> None:
+    await c.execute(
+        text(
+            "UPDATE admission_review_run SET status = 'done', finished_at = clock_timestamp(), duration_ms = 1, summary = CAST('{}' AS jsonb), "
+            "quota_view = CAST('{}' AS jsonb) WHERE id = :r"
+        ),
+        {"r": rid},
+    )
+
+
+async def dung_lan_xet_da_khoa(
+    c, em: Sequence[EmLanXet], *, nam: int, dot: int, nguoi_de_xuat: Optional[int] = None, nguoi_khoa: Optional[int] = None
+) -> LanXetDaKhoa:
+    """Một lần xét mới của năm ``nam`` (đợt ``dot``) đã khoá, danh sách = ``em``. Trigger đòi ít nhất một em ``admitted``."""
+    nguoi_de_xuat = nguoi_de_xuat or await _nguoi_gia(c, "de_xuat")
+    nguoi_khoa = nguoi_khoa or await _nguoi_gia(c, "khoa")
+    await biet_pham_vi(c)
+    ban_bang = await khoa_bang_chi_tieu(c, nam, nguoi_khoa)
+    so = await _mot(c, "SELECT coalesce(max(seq_no), 0) + 1 FROM admission_review_session WHERE academic_year = :y", y=nam)
+    sid = await _mot(
+        c,
+        "INSERT INTO admission_review_session (academic_year, admission_round_id, seq_no, created_by_user_id, scope_kind) "
+        "VALUES (:y, :r, :s, :u, 'list') RETURNING id",
+        y=nam, r=dot, s=so, u=nguoi_khoa,
+    )
+    for e in em:
+        await c.execute(
+            text(
+                "INSERT INTO admission_review_session_member (session_id, academic_year, profile_id, added_by_user_id) VALUES (:s, :y, :p, :u)"
+            ),
+            {"s": sid, "y": nam, "p": e.profile_id, "u": nguoi_khoa},
+        )
+    phien_ban = await _mot(c, "SELECT version FROM admission_review_session WHERE id = :s", s=sid)
+    dau_vao = {
+        "academic_year": nam, "scope_kind": "list", "session_version": phien_ban, "member_count": len(em),
+        "member_set_sha256": hashlib.sha256(",".join(str(i) for i in sorted(e.profile_id for e in em)).encode("ascii")).hexdigest(),
+        "floors": [], "quota_table": {"status": "locked", "version": ban_bang, "quota_fingerprint": "gia"},
+        "session_caps": [], "session_caps_unmatched": [], "old_decision": None,
+    }
+    kiem = await _luot(c, sid, "evaluate", nguoi_khoa, dau_vao)
+    for e in em:
+        await _dong(c, kiem, e, None)
+    await _xong(c, kiem)
+    moc = await _mot(c, "SELECT coalesce(max(id), 0) FROM admission_review_selection WHERE session_id = :s", s=sid)
+    de_xuat = await _luot(c, sid, "proposal", nguoi_de_xuat, dau_vao, dua_vao=kiem, moc=moc)
+    await _xong(c, de_xuat)
+    khoa = await _luot(c, sid, "lock", nguoi_khoa, dau_vao, dua_vao=de_xuat)
+    for e in em:
+        await _dong(c, khoa, e, e.outcome)
+    await _xong(c, khoa)
+    await c.execute(
+        text(
+            "UPDATE admission_review_session SET status = 'locked', lock_run_id = :r, locked_by_user_id = :u, locked_at = clock_timestamp() "
+            "WHERE id = :s"
+        ),
+        {"r": khoa, "u": nguoi_khoa, "s": sid},
+    )
+    assert await _mot(c, "SELECT status FROM admission_review_session WHERE id = :s", s=sid) == "locked"
+    return LanXetDaKhoa(sid, so, nam, kiem, de_xuat, khoa, nguoi_de_xuat, nguoi_khoa, tuple(em))
+
+
+async def mo_khoa(c, lx: LanXetDaKhoa, *, nguoi: Optional[int] = None) -> None:
+    """Mở khoá lần xét ⇒ mọi chỗ đang giữ được trả."""
+    await biet_pham_vi(c)
+    await c.execute(
+        text(
+            "UPDATE admission_review_session SET status = 'draft', lock_run_id = NULL, locked_by_user_id = NULL, locked_at = NULL, "
+            "unlocked_by_user_id = :u, unlocked_at = clock_timestamp(), unlock_reason = 'thử', version = version + 1 WHERE id = :s"
+        ),
+        {"u": nguoi or lx.locked_by, "s": lx.session_id},
+    )
+    assert await _mot(c, "SELECT status FROM admission_review_session WHERE id = :s", s=lx.session_id) == "draft"

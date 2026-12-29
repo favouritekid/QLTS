@@ -99,6 +99,23 @@ EFFECTIVE_ROW_CONDITION = "trang_thai_cha = 'hieu_luc' AND bi_bo_boi_id IS NULL"
 #: Hồ sơ "có tên" trong văn bản chưa huỷ ghi nhận — ĐÚNG điều kiện CSDL giữ liên kết (K5a): xoá
 #: cứng hồ sơ bị chặn. Service báo trước bằng CHÍNH chuỗi này.
 ROW_HOLDS_PROFILE_CONDITION = "trang_thai_cha <> 'huy_ghi_nhan'"
+#: S2 — em "ĐANG GIỮ CHỖ": có dòng ``admitted`` ở lượt khoá của một lần xét đang ``locked``, chưa có dòng Quyết định còn hiệu lực, hồ sơ chưa
+#: rút hẳn (``withdrawal_pending`` VẪN giữ). MỘT nghĩa cho bộ đếm chỗ, máy xét, chốt đổi trạng thái và chốt họ tên ⇒ có Quyết định hiệu
+#: lực hay rút hẳn thì mọi nơi nhả cùng lúc. Đặt ở đây vì nó gồm :data:`EFFECTIVE_ROW_CONDITION` và vào :data:`SQL_DECISION_STATE_COLUMNS`.
+#: Dùng trong câu con ``FROM HELD_SEAT_FROM``, tên bảng trần. ``'admitted'`` là hằng trong chữ để chỉ mục một phần
+#: ``ix_admission_review_row_admitted_profile`` dùng được.
+HELD_SEAT_FROM = (
+    "admission_review_row JOIN admission_review_session "
+    "ON admission_review_session.lock_run_id = admission_review_row.run_id"
+)
+HELD_SEAT_CONDITION = (
+    "admission_review_row.outcome = 'admitted' AND admission_review_session.status = 'locked' "
+    "AND NOT EXISTS (SELECT 1 FROM council_decision_row "
+    "WHERE council_decision_row.profile_id = admission_review_row.profile_id AND (%s)) "
+    "AND EXISTS (SELECT 1 FROM admission_profile held_profile "
+    "WHERE held_profile.id = admission_review_row.profile_id AND held_profile.status <> 'withdrawn')"
+    % EFFECTIVE_ROW_CONDITION
+)
 #: Tiền tố dấu "Đã trúng tuyển theo QĐ số …" của 182 hồ sơ nhập từ AppSheet (công cụ
 #: ``cong-cu-nhap-appsheet/nhap_ho_so.py``: dòng 1 của ``ghi_chu_tu_van_dau`` — ghi chú lần tư vấn
 #: ``method = 'system'`` và tiền tố của ``revision_reason``). Owner 07-11 E1: em mang dấu áp CÙNG
