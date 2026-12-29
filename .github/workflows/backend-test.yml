@@ -1816,6 +1816,18 @@ jobs:
               tests/api/test_s1_hai_phien_api.py
               tests/api/test_s1_lua_chon_api.py
               tests/api/test_s1_quyen_api.py
+          # S2 — Ban thư ký quyết, Admin điều chỉnh, em đang giữ chỗ: luật xếp chỗ hai giới hạn, chuỗi lựa chọn theo từng câu hỏi, kết quả từng
+          # em và cả lần xét (hàm thuần), ba tệp trên CSDL thật. Lát RIÊNG: 5p đã có migration S1 và S2, thêm nữa thì gần trần thời gian. Ngoài
+          # mọi tier thì required check vẫn xanh mà không chạy (CLAUDE.md §11). Ghim WHOLE-FILE. Tệp cũ bị chạm nằm sẵn ở tier của chúng.
+          - tier: Tier 5s — S2 giữ chỗ và kết quả xét
+            tests: >-
+              tests/unit/test_s2_xep_cho.py
+              tests/unit/test_s2_chuoi_lua_chon.py
+              tests/unit/test_s2_ket_qua_tung_em.py
+              tests/unit/test_s2_ket_qua_lan_xet.py
+              tests/integration/test_s2_giu_cho_db.py
+              tests/integration/test_s2_may_xet_db.py
+              tests/integration/test_s2_lua_chon_db.py
           # GĐ2 L3 — danh mục THCS (owner 22-11): mã nội bộ NB + 6 số, bộ nạp danh mục Bộ bỏ qua NB, mã xã bắt buộc,
           # KV gợi ý từ xã (từ năm 2000) + câu kiểm lệch; công cụ ghép tên trường THCS gõ tay (bảng ghép + áp ghép có chạy
           # thử, chạy thật khoá bằng cờ). Lát RIÊNG (ca API + migration trên CSDL thật). Ngoài mọi tier thì
