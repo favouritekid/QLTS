@@ -9,7 +9,7 @@ import { http, HttpResponse } from "msw"
 import { toast } from "sonner"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { MEMBER_STALE } from "@/lib/review-sessions/member-messages"
+import { MEMBER_STALE, MEMBER_STALE_FACT, RELOAD_FAILED } from "@/lib/review-sessions/member-messages"
 import { PAPER_FROM_REMOVED } from "@/lib/review-sessions/outcome-messages"
 import { mocCoMenu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
@@ -311,5 +311,88 @@ describe("hộp đang soạn khi trang tải lại; câu ở hộp Quyết đị
     expect(await screen.findByTestId("hop-quyet-dinh-cu")).toHaveTextContent(
       "Nếu Ban thư ký đã đề xuất khoá thì sửa xong phải đề xuất lại.",
     )
+  })
+})
+
+describe("mốc và câu lỗi ở thẻ số em", () => {
+  const STALE = () =>
+    HttpResponse.json({ detail: "<x>", error_code: "REVIEW_SESSION_STALE", reason_code: "review_session_stale" }, { status: 409 })
+
+  async function taiLai(dem: { caps: number }) {
+    const truoc = dem.caps
+    fireEvent.click(screen.getByTestId("lan-xet-tai-lai"))
+    await waitFor(() => expect(dem.caps).toBeGreaterThan(truoc))
+    await waitFor(() => expect(screen.queryByTestId("lan-xet-dang-tai-lai")).toBeNull())
+    await new Promise((r) => setTimeout(r, 30))
+  }
+
+  it("sửa dấu: lần xét đổi giữa chừng ⇒ khoá tới khi xem lại, rồi gửi version mới", async () => {
+    const dem = mayChu(sessionDanhSachGia(), capsGia(), capsGia({ session_version: 3 }))
+    const than: unknown[] = []
+    server.use(
+      http.post(`${RS}/3/members/502/removal-mark`, async ({ request }) => {
+        than.push(await request.json())
+        return HttpResponse.json(capsGia({ session_version: 4 }))
+      }),
+    )
+    await moTrang()
+    fireEvent.click(await screen.findByTestId("sua-dau-502"))
+    fireEvent.click(screen.getByTestId("dau-nham"))
+    go("dau-ly-do", "<lý do>")
+    await taiLai(dem)
+    expect(screen.getByTestId("doi-dau")).toBeInTheDocument()
+    expect(screen.getByTestId("dau-xac-nhan")).toBeDisabled()
+    expect(screen.getByTestId("dau-ly-do")).toHaveValue("<lý do>")
+    fireEvent.click(screen.getByTestId("doi-dau-da-xem"))
+    fireEvent.click(screen.getByTestId("dau-xac-nhan"))
+    await waitFor(() => expect(than).toHaveLength(1))
+    expect(than[0]).toEqual({ version: 3, as_mistake: true, reason: "<lý do>" })
+  })
+
+  it("lưu số em bị 409 rồi thẻ tải lại hỏng ⇒ câu 409 còn, không nói đã tải; tải được mới nói", async () => {
+    mayChu()
+    batPut(() => {
+      server.use(http.get(`${RS}/3/caps`, () => HttpResponse.json({ detail: "x" }, { status: 429 })))
+      return STALE()
+    })
+    await moTrang()
+    fireEvent.click(await screen.findByTestId("so-em-sua"))
+    go("so-em-o-41", "5")
+    fireEvent.click(screen.getByTestId("so-em-luu"))
+    await screen.findByTestId("so-em-tai-loi")
+    const loi = screen.getByTestId("so-em-loi")
+    expect(loi).toHaveTextContent(`${MEMBER_STALE_FACT} ${RELOAD_FAILED}`)
+    expect(loi).not.toHaveTextContent("Đã tải")
+    server.use(http.get(`${RS}/3/caps`, () => HttpResponse.json(capsGia({ session_version: 3 }))))
+    fireEvent.click(screen.getByTestId("so-em-tai-lai"))
+    await waitFor(() => expect(screen.getByTestId("so-em-loi")).toHaveTextContent(MEMBER_STALE))
+    expect(screen.getByTestId("so-em-o-41")).toHaveValue("5")
+  })
+
+  it.each([
+    [
+      "đã lưu số",
+      [{ major_label: "<tên do máy chủ ghi>", max_admissions: 3, from_removed_major: true, offering_academic_info_id: 41 }],
+      "<tên do máy chủ ghi>",
+    ],
+    ["chưa từng lưu", [], "<mã> — <tên ngành> (Cao đẳng)"],
+  ])("ngành bị xoá khỏi danh mục khi đang soạn (%s) ⇒ số vừa gõ còn trên màn và đi vào thân gửi", async (_ten, paper_only, ten) => {
+    const dem = mayChu(sessionDanhSachGia(), capsGia(), capsGia({ rows: [], other_majors: [], paper_only }))
+    const than = batPut()
+    await moTrang()
+    fireEvent.click(await screen.findByTestId("so-em-sua"))
+    go("so-em-o-41", "7")
+    await taiLai(dem)
+    expect(screen.queryByTestId("so-em-o-41")).toBeNull()
+    expect(screen.getByTestId("so-em-ten-0")).toHaveValue(ten)
+    expect(screen.getByTestId("so-em-so-0")).toHaveValue("7")
+    expect(screen.getByTestId("so-em-ten-dong-0")).toHaveTextContent(PAPER_FROM_REMOVED)
+    fireEvent.click(screen.getByTestId("so-em-luu"))
+    await waitFor(() => expect(than).toHaveLength(1))
+    expect(than[0]).toEqual({
+      version: 2,
+      caps: [],
+      paper_only: [{ major_label: ten, max_admissions: 7 }],
+    })
   })
 })

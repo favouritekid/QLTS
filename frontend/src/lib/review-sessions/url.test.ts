@@ -70,8 +70,12 @@ describe("bộ lọc danh sách lần xét (M1)", () => {
     })
   })
 
-  it.each(["draft", "locked", "cancelled"])("trạng thái %s máy chủ nhận ⇒ giữ", (status) => {
+  it.each(["draft", "cancelled"])("trạng thái %s máy chủ nhận ⇒ giữ", (status) => {
     expect(readReviewSessionListFilters({ "trang-thai": status }).status).toBe(status)
+  })
+
+  it("trang-thai=locked trên địa chỉ ⇒ coi như không lọc (chưa có thao tác nào khoá được lần xét)", () => {
+    expect(readReviewSessionListFilters({ "trang-thai": "locked" }).status).toBeUndefined()
   })
 
   it("giá trị sai dạng / lạ ⇒ bỏ năm, bỏ trạng thái, về trang 1 (không gửi giá trị máy chủ sẽ 422)", () => {

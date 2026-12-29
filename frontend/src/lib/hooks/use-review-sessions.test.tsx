@@ -271,6 +271,7 @@ interface CaGhi {
 }
 
 const BAM = "c".repeat(64)
+const MOC = { runId: 11, rowHash: BAM, lastSelectionId: null }
 const DIEU_CHINH = { note: "lý do", based_on_run_id: 11, based_on_row_hash: BAM, supersedes_id: null }
 
 /** Bốn thao tác ghi về MỘT em còn trong danh sách ⇒ ngoài lần xét còn tải lại chi tiết em ấy. */
@@ -287,7 +288,7 @@ const CA_GHI_MOT_EM: CaGhi[] = [
       return {
         goi: () =>
           m.mutate({
-            profileId: 1001,
+            profileId: 1001, sent: MOC,
             body: { kind: "consider_next_choice", based_on_row_hash: BAM, supersedes_id: null, note: null },
           }),
         xong: m.isSuccess || m.isError,
@@ -302,7 +303,7 @@ const CA_GHI_MOT_EM: CaGhi[] = [
     thanhCong: () => HttpResponse.json(luaChonGia({ id: 2, kind: "clear_seat", supersedes_id: 1 })),
     dung: () => {
       const m = useClearReviewSelection(3)
-      return { goi: () => m.mutate({ profileId: 1001, body: { question: "seat", supersedes_id: 1 } }), xong: m.isSuccess || m.isError }
+      return { goi: () => m.mutate({ profileId: 1001, sent: MOC, body: { question: "seat", supersedes_id: 1 } }), xong: m.isSuccess || m.isError }
     },
   },
   {
@@ -314,7 +315,7 @@ const CA_GHI_MOT_EM: CaGhi[] = [
     dung: () => {
       const m = usePutReviewAdjustment(3)
       return {
-        goi: () => m.mutate({ profileId: 1001, body: { kind: "admin_add", choice_id: 5001, ...DIEU_CHINH } }),
+        goi: () => m.mutate({ profileId: 1001, sent: MOC, body: { kind: "admin_add", choice_id: 5001, ...DIEU_CHINH } }),
         xong: m.isSuccess || m.isError,
       }
     },
@@ -327,7 +328,7 @@ const CA_GHI_MOT_EM: CaGhi[] = [
     thanhCong: () => HttpResponse.json(luaChonGia({ id: 2, question: "admin", kind: "clear_admin", supersedes_id: 1 })),
     dung: () => {
       const m = useClearReviewAdjustment(3)
-      return { goi: () => m.mutate({ profileId: 1001, body: { supersedes_id: 1 } }), xong: m.isSuccess || m.isError }
+      return { goi: () => m.mutate({ profileId: 1001, sent: MOC, body: { supersedes_id: 1 } }), xong: m.isSuccess || m.isError }
     },
   },
 ]

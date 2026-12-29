@@ -33,14 +33,22 @@ const LUA_CHON = {
   stale_reasons: [],
 }
 
-function Khung({ over, busy = false, initial = null }: { over?: Record<string, unknown>; busy?: boolean; initial?: AnswerDraft | null }) {
-  const [draft, setDraft] = useState<AnswerDraft | null>(initial)
+const MOC = { runId: 9, rowHash: "2".repeat(64), lastSelectionId: 55 }
+type BanDau = Omit<AnswerDraft, "anchor">
+
+function Khung({ over, busy = false, initial = null }: { over?: Record<string, unknown>; busy?: boolean; initial?: BanDau | null }) {
+  const [draft, setDraft] = useState<AnswerDraft | null>(initial === null ? null : { ...initial, anchor: MOC })
   return (
     <ReviewSelectionPicker
       sessionId={7}
       profileId={4102}
       question={memberQuestionSchema.parse(questionGia(over))}
-      basedOn={{ runId: 9, rowHash: "2".repeat(64), lastSelectionId: 55 }}
+      basedOn={MOC}
+      error={null}
+      onErrorChange={() => undefined}
+      onSaved={() => undefined}
+      read={{ isFetching: false, isError: false, dataUpdatedAt: 0 }}
+      onReload={() => undefined}
       canAnswer
       busy={busy}
       draft={draft}

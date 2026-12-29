@@ -82,7 +82,7 @@ describe("M1 — bộ lọc trên URL ⇒ đúng tham số E2", () => {
     await moTrang({ nam: "2026", trang: "3" })
     await screen.findByTestId("ds-lan-xet")
     const chon = screen.getByTestId("loc-trang-thai") as HTMLSelectElement
-    expect(Array.from(chon.options, (o) => o.text)).toEqual(["Tất cả", "Nháp", "Đã khoá", "Đã huỷ"])
+    expect(Array.from(chon.options, (o) => o.text)).toEqual(["Tất cả", "Nháp", "Đã huỷ"])
     fireEvent.change(screen.getByTestId("loc-trang-thai"), { target: { value: "cancelled" } })
     expect(replace).toHaveBeenLastCalledWith("/review-sessions?nam=2026&trang-thai=cancelled")
     fireEvent.change(screen.getByTestId("loc-nam"), { target: { value: "" } })

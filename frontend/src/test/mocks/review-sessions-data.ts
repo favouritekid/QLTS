@@ -78,6 +78,7 @@ export function sessionGia(over: Obj = {}): Obj {
     unlocked_by_full_name: null,
     unlocked_at: null,
     unlock_reason: null,
+    has_selections: false,
     ...over,
   }
 }
@@ -670,6 +671,7 @@ export function decisionGia(over: Obj = {}): Obj {
     final_choice_id: null,
     questions: [questionGia(), questionLoaiGia()],
     adjustment: adjustmentGia(),
+    rule_outdated: false,
     can_answer: true,
     can_adjust: true,
     ...over,

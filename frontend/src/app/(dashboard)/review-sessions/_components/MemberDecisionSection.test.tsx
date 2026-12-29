@@ -5,10 +5,18 @@ import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/re
 import { delay, http, HttpResponse } from "msw"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { RUN_RULE_OUTDATED_FACT, RUN_RULE_OUTDATED_MESSAGE } from "@/lib/review-selections/messages"
 import {
+  CLEAR_SELECTION_QUESTION,
+  DRAFT_CHANGED_NOTICE,
+  RUN_RULE_OUTDATED_FACT, RUN_RULE_OUTDATED_MESSAGE, SELECTION_KIND_LABEL,
+} from "@/lib/review-selections/messages"
+import {
+  MEMBER_STALE,
+  RELOAD_FAILED,
+  RELOAD_LOADING,
   RESELECT_ALL_NOTE,
   REMOVE_AS_MISTAKE_HINT,
+  SELECTION_CHANGED_FACT,
   SELECTION_CHANGED_RELOADED,
 } from "@/lib/review-sessions/member-messages"
 import { mocCoMenu } from "@/test/navigation-test-helpers"
@@ -82,10 +90,29 @@ const chiTiet = (decision: Record<string, unknown> | null, over: Record<string, 
   memberDetailGia({ row: E9_BANG_DIEM_CHO_CUOI, decision: decision === null ? null : decisionGia(decision), ...over })
 
 async function moEm() {
-  await moTrang()
+  const kq = await moTrang()
   fireEvent.click(await screen.findByTestId("em-501-chi-tiet"))
   await screen.findByTestId("khung-muc")
+  return kq
 }
+
+/** Đổi dữ liệu máy chủ rồi tải lại ngầm; chờ tới khi trang đọc xong. */
+async function taiLai(detail: Record<string, unknown>, session: Record<string, unknown> = sessionDanhSachGia()) {
+  let lan = 0
+  server.use(
+    http.get(`${RS}/3`, () => HttpResponse.json(session)),
+    http.get(`${RS}/3/members/501`, () => {
+      lan += 1
+      return HttpResponse.json(detail)
+    }),
+  )
+  fireEvent.click(screen.getByTestId("lan-xet-tai-lai"))
+  await waitFor(() => expect(lan).toBeGreaterThan(0))
+  await waitFor(() => expect(screen.queryByTestId("lan-xet-dang-tai-lai")).toBeNull())
+  await new Promise((r) => setTimeout(r, 30))
+}
+
+const MOI = { based_on_run_id: 12, row_hash: "d".repeat(64), last_selection_id: 91 }
 
 const oCau = (question: string) => within(screen.getByTestId(`cau-hoi-${question}`))
 
@@ -137,9 +164,26 @@ describe("S2 — khối Kết quả cuối", () => {
     ["còn ghi được ⇒ bảo kiểm lại", true, RUN_RULE_OUTDATED_MESSAGE],
     ["không ghi được ⇒ chỉ nêu sự thật", false, RUN_RULE_OUTDATED_FACT],
   ])("lượt kiểm theo luật cũ, %s", async (_ten, canAnswer, cau) => {
-    mayChu(chiTiet({ questions: [], can_answer: canAnswer }))
+    mayChu(chiTiet({ rule_outdated: true, questions: [], can_answer: canAnswer }))
     await moEm()
     expect(screen.getByTestId("cau-hoi-luat-cu").textContent).toBe(cau)
+  })
+
+  it("lượt theo luật cũ mà đã có câu trả lời ⇒ hiện câu ấy để xem, không nút chọn, ô lý do hay nút ghi", async () => {
+    const cu = questionGia({ required: false, options: [], can_clear: false, answer: TRA_LOI })
+    mayChu(chiTiet({ rule_outdated: true, can_answer: true, questions: [cu] }))
+    await moEm()
+    expect(screen.getByTestId("cau-hoi-luat-cu").textContent).toBe(RUN_RULE_OUTDATED_MESSAGE)
+    expect(screen.getByTestId("tra-loi-seat")).toHaveTextContent(`Đang chọn: ${SELECTION_KIND_LABEL.admit_over_major_quota}`)
+    expect(oCau("seat").queryByRole("radio")).toBeNull()
+    expect(oCau("seat").queryByRole("textbox")).toBeNull()
+    expect(oCau("seat").queryByRole("button")).toBeNull()
+  })
+
+  it("questions rỗng mà máy chủ không báo luật cũ ⇒ không câu báo", async () => {
+    mayChu(chiTiet({ questions: [] }))
+    await moEm()
+    expect(screen.queryByTestId("cau-hoi-luat-cu")).toBeNull()
   })
 
   it("nút tắt: không bấm được, có lý do của máy chủ, trình đọc màn hình đọc được", async () => {
@@ -213,6 +257,7 @@ describe("S2 — khối Kết quả cuối", () => {
     await moEm()
     expect(screen.queryByTestId("bo-chon-exclude")).toBeNull()
     fireEvent.click(screen.getByTestId("bo-chon-seat"))
+    fireEvent.click(screen.getByTestId("bo-chon-seat-dong-y"))
     await waitFor(() => expect(than).toHaveLength(1))
     expect(than[0]).toEqual({ question: "seat", supersedes_id: 90 })
   })
@@ -347,42 +392,252 @@ describe("S2 — bỏ em 'Đưa nhầm' và câu báo trước", () => {
     expect(await boEm(true)).toEqual([{ reason: "<lý do>", version: 2, as_mistake: true }])
   })
 
-  function luaChon(tra: () => Response): () => number {
+  /** Đếm mọi lệnh gọi tới danh sách lựa chọn: màn không được gọi nữa. */
+  function demDanhSach(): () => number {
     let lan = 0
     server.use(
       http.get(`${RS}/3/selections`, () => {
         lan += 1
-        return tra()
+        return HttpResponse.json({ session_id: 3, latest_run_id: 11, items: [] })
       }),
     )
     return () => lan
   }
 
   it.each([
-    ["đã có lựa chọn", () => HttpResponse.json({ session_id: 3, latest_run_id: 11, items: [TRA_LOI] })],
-    ["tải lỗi", () => HttpResponse.json({ detail: "x" }, { status: 404 })],
-  ])("%s ⇒ phần bỏ em và hộp dán đều nhắc; chưa mở thì không hỏi máy chủ", async (_ten, tra) => {
-    mayChu(chiTiet(null))
-    const dem = luaChon(tra)
+    ["đã có lựa chọn", true, true],
+    ["chưa có", false, false],
+    ["máy chủ chưa trả khoá", undefined, true],
+  ])("%s ⇒ phần bỏ em và hộp dán theo cờ của lần xét, không gọi danh sách lựa chọn", async (_ten, co, nhac) => {
+    const dung = () => {
+      mayChu(chiTiet(null))
+      const than: Record<string, unknown> = sessionDanhSachGia({ has_selections: co })
+      if (co === undefined) delete than.has_selections
+      server.use(http.get(`${RS}/3`, () => HttpResponse.json(than)))
+    }
+    const kiem = async () => {
+      await new Promise((r) => setTimeout(r, 50))
+      if (nhac) expect(screen.getByTestId("bao-chon-lai")).toHaveTextContent(RESELECT_ALL_NOTE)
+      else expect(screen.queryByTestId("bao-chon-lai")).toBeNull()
+    }
+    const dem = demDanhSach()
+    dung()
     await moEm()
-    expect(dem()).toBe(0)
     fireEvent.click(screen.getByTestId("bo-mo"))
-    expect(await screen.findByTestId("bao-chon-lai")).toHaveTextContent(RESELECT_ALL_NOTE)
+    await kiem()
     cleanup()
-    mayChu(chiTiet(null))
-    luaChon(tra)
+    dung()
     await moTrang()
     fireEvent.click(await screen.findByTestId("nut-edit_members"))
-    expect(await screen.findByTestId("bao-chon-lai")).toHaveTextContent(RESELECT_ALL_NOTE)
+    await screen.findByTestId("dan-ma")
+    await kiem()
+    expect(dem()).toBe(0)
+  })
+})
+
+describe("bản soạn giữ mốc lúc bắt đầu soạn", () => {
+  it("câu của Ban thư ký: dữ liệu đổi ⇒ khoá, giữ chữ; 'Đã xem' rồi mới gửi, mang mốc mới", async () => {
+    mayChu(chiTiet({}))
+    const than = nhanGhi()
+    await moEm()
+    fireEvent.click(oCau("exclude").getByLabelText("Loại khỏi lần này"))
+    fireEvent.change(screen.getByTestId("ly-do-exclude"), { target: { value: "<lý do>" } })
+    expect(screen.queryByTestId("doi-exclude")).toBeNull()
+    await taiLai(chiTiet(MOI))
+    expect(screen.getByTestId("doi-exclude")).toHaveTextContent(DRAFT_CHANGED_NOTICE)
+    expect(screen.getByTestId("ghi-exclude")).toBeDisabled()
+    fireEvent.click(screen.getByTestId("ghi-exclude"))
+    // gõ thêm không làm bản soạn nhận mốc mới
+    fireEvent.change(screen.getByTestId("ly-do-exclude"), { target: { value: "<lý do> thêm" } })
+    expect(screen.getByTestId("ghi-exclude")).toBeDisabled()
+    expect(than).toHaveLength(0)
+    fireEvent.click(screen.getByTestId("doi-exclude-da-xem"))
+    expect(screen.queryByTestId("doi-exclude")).toBeNull()
+    fireEvent.click(screen.getByTestId("ghi-exclude"))
+    await waitFor(() => expect(than).toHaveLength(1))
+    expect(than[0]).toEqual({
+      kind: "exclude_this_session",
+      based_on_row_hash: "d".repeat(64),
+      supersedes_id: 91,
+      note: "<lý do> thêm",
+      based_on_run_id: 12,
+    })
   })
 
-  it("chưa có lựa chọn nào ⇒ không nhắc", async () => {
+  /** Ghi câu "chỗ" xong, máy chủ trả dòng 55; lượt đọc sau đó thấy dòng cuối là `dongCuoi`. */
+  async function ghiMotCauTrongHai(dongCuoi: number) {
+    mayChu(chiTiet({}))
+    const than: Record<string, unknown>[] = []
+    server.use(
+      http.put(EM, async ({ request }) => {
+        than.push((await request.json()) as Record<string, unknown>)
+        server.use(http.get(`${RS}/3/members/501`, () => HttpResponse.json(chiTiet({ last_selection_id: dongCuoi }))))
+        return HttpResponse.json(TRA_LOI)
+      }),
+    )
+    await moEm()
+    fireEvent.click(oCau("exclude").getByLabelText("Loại khỏi lần này"))
+    fireEvent.change(screen.getByTestId("ly-do-exclude"), { target: { value: "<lý do>" } })
+    fireEvent.click(oCau("seat").getByLabelText("Cho trúng"))
+    fireEvent.click(screen.getByTestId("ghi-seat"))
+    await waitFor(() => expect(than).toHaveLength(1))
+    await waitFor(() => expect(screen.getByTestId("lan-xet-tai-lai")).toBeEnabled())
+    await new Promise((r) => setTimeout(r, 50))
+    return than
+  }
+
+  it("chính mình vừa ghi một câu ⇒ bản soạn câu kia gửi được ngay với supersedes_id mới", async () => {
+    const than = await ghiMotCauTrongHai(TRA_LOI.id)
+    expect(screen.queryByTestId("doi-exclude")).toBeNull()
+    fireEvent.click(screen.getByTestId("ghi-exclude"))
+    await waitFor(() => expect(than).toHaveLength(2))
+    expect(than[1]).toMatchObject({ kind: "exclude_this_session", supersedes_id: TRA_LOI.id })
+  })
+
+  it("người khác ghi xen ngay sau ⇒ bản soạn câu kia phải xem lại", async () => {
+    await ghiMotCauTrongHai(TRA_LOI.id + 1)
+    expect(screen.getByTestId("doi-exclude")).toBeInTheDocument()
+    expect(screen.getByTestId("ghi-exclude")).toBeDisabled()
+  })
+
+  it("'Bỏ lựa chọn' hai bước: hỏi lại tại chỗ, 'Không bỏ' thì thôi, dữ liệu đổi thì câu hỏi tự đóng", async () => {
+    const coCau = (over: Record<string, unknown>) =>
+      chiTiet({ last_selection_id: 90, questions: [questionGia({ answer: TRA_LOI, can_clear: true })], ...over })
+    mayChu(coCau({}))
+    const than = nhanGhi()
+    await moEm()
+    fireEvent.click(screen.getByTestId("bo-chon-seat"))
+    expect(screen.getByTestId("bo-chon-seat-hoi")).toHaveTextContent(CLEAR_SELECTION_QUESTION)
+    expect(screen.queryByTestId("bo-chon-seat")).toBeNull()
+    fireEvent.click(screen.getByTestId("bo-chon-seat-khong"))
+    expect(screen.queryByTestId("bo-chon-seat-hoi")).toBeNull()
+    fireEvent.click(screen.getByTestId("bo-chon-seat"))
+    await taiLai(coCau({ last_selection_id: 92 }))
+    expect(screen.queryByTestId("bo-chon-seat-hoi")).toBeNull()
+    expect(than).toHaveLength(0)
+    fireEvent.click(screen.getByTestId("bo-chon-seat"))
+    fireEvent.click(screen.getByTestId("bo-chon-seat-dong-y"))
+    await waitFor(() => expect(than).toHaveLength(1))
+    expect(than[0]).toEqual({ question: "seat", supersedes_id: 92 })
+  })
+
+  it("bỏ em: lần xét đổi giữa chừng ⇒ khoá tới khi xem lại, rồi gửi version mới", async () => {
     mayChu(chiTiet(null))
-    const dem = luaChon(() => HttpResponse.json({ session_id: 3, latest_run_id: 11, items: [] }))
+    const than: unknown[] = []
+    server.use(
+      http.post(`${RS}/3/members/501/remove`, async ({ request }) => {
+        than.push(await request.json())
+        return HttpResponse.json(sessionDanhSachGia({ version: 4 }))
+      }),
+    )
     await moEm()
     fireEvent.click(screen.getByTestId("bo-mo"))
-    await waitFor(() => expect(dem()).toBe(1))
+    fireEvent.change(screen.getByTestId("bo-ly-do"), { target: { value: "<lý do>" } })
+    await taiLai(chiTiet(null), sessionDanhSachGia({ version: 3 }))
+    expect(screen.getByTestId("doi-bo")).toBeInTheDocument()
+    expect(screen.getByTestId("bo-xac-nhan")).toBeDisabled()
+    expect(screen.getByTestId("bo-ly-do")).toHaveValue("<lý do>")
+    expect(than).toHaveLength(0)
+    fireEvent.click(screen.getByTestId("doi-bo-da-xem"))
+    fireEvent.click(screen.getByTestId("bo-xac-nhan"))
+    await waitFor(() => expect(than).toHaveLength(1))
+    expect(than[0]).toEqual({ reason: "<lý do>", version: 3 })
+  })
+})
+
+describe("câu lỗi ghi sống cùng bản soạn, chỉ nói 'đã tải' khi đã tải", () => {
+  const TU_CHOI = () =>
+    HttpResponse.json({ detail: "<x>", error_code: "SELECTION_CHANGED", reason_code: "selection_changed" }, { status: 409 })
+
+  async function ghiBiTuChoi(docLai: () => Response | Promise<Response>) {
+    mayChu(chiTiet({}))
+    server.use(
+      http.put(EM, () => {
+        server.use(http.get(`${RS}/3/members/501`, docLai))
+        return TU_CHOI()
+      }),
+    )
+    await moEm()
+    fireEvent.click(oCau("seat").getByLabelText("Cho trúng"))
+    fireEvent.click(screen.getByTestId("ghi-seat"))
+  }
+
+  it("lượt tải lại đang chạy ⇒ 'Đang tải bản mới…', chưa nói đã tải", async () => {
+    await ghiBiTuChoi(async () => {
+      await delay("infinite")
+      return HttpResponse.json({})
+    })
+    const loi = await screen.findByTestId("loi-seat")
+    await waitFor(() => expect(loi).toHaveTextContent(`${SELECTION_CHANGED_FACT} ${RELOAD_LOADING}`))
+    expect(loi).not.toHaveTextContent("Đã tải")
+  })
+
+  it("lượt tải lại hỏng ⇒ câu 409 vẫn còn ngoài phần lỗi của khung; tải lại được thì mới nói đã tải", async () => {
+    await ghiBiTuChoi(() => HttpResponse.json({ detail: "x" }, { status: 429 }))
+    await screen.findByTestId("khung-loi")
+    const loi = await screen.findByTestId("loi-seat")
+    await waitFor(() => expect(loi).toHaveTextContent(`${SELECTION_CHANGED_FACT} ${RELOAD_FAILED}`))
+    expect(loi).not.toHaveTextContent("Đã tải")
+    server.use(http.get(`${RS}/3/members/501`, () => HttpResponse.json(chiTiet({}))))
+    fireEvent.click(screen.getByTestId("loi-seat-tai-lai"))
+    await waitFor(() => expect(screen.getByTestId("loi-seat")).toHaveTextContent(SELECTION_CHANGED_RELOADED))
+    expect(screen.queryByTestId("khung-loi")).toBeNull()
+    expect(screen.queryByTestId("loi-seat-tai-lai")).toBeNull()
+  })
+
+  it("gửi lại ⇒ câu lỗi cũ xoá đi", async () => {
+    await ghiBiTuChoi(() => HttpResponse.json(chiTiet({})))
+    await waitFor(() => expect(screen.getByTestId("loi-seat")).toHaveTextContent(SELECTION_CHANGED_RELOADED))
+    nhanGhi()
+    await waitFor(() => expect(screen.getByTestId("ghi-seat")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("ghi-seat"))
+    await waitFor(() => expect(screen.queryByTestId("loi-seat")).toBeNull())
+  })
+
+  it("bỏ em bị 409 rồi trang tải lại lỗi ⇒ trang được lại thì câu lỗi và lý do còn", async () => {
+    mayChu(chiTiet(null))
+    server.use(
+      http.post(`${RS}/3/members/501/remove`, () => {
+        server.use(http.get(`${RS}/3`, () => HttpResponse.json({ detail: "x" }, { status: 429 })))
+        return HttpResponse.json(
+          { detail: "<x>", error_code: "REVIEW_SESSION_STALE", reason_code: "review_session_stale" },
+          { status: 409 },
+        )
+      }),
+    )
+    await moEm()
+    fireEvent.click(screen.getByTestId("bo-mo"))
+    fireEvent.change(screen.getByTestId("bo-ly-do"), { target: { value: "<lý do>" } })
+    fireEvent.click(screen.getByTestId("bo-xac-nhan"))
+    await screen.findByTestId("lan-xet-loi")
+    server.use(http.get(`${RS}/3`, () => HttpResponse.json(sessionDanhSachGia())))
+    fireEvent.click(screen.getByTestId("lan-xet-tai-lai"))
+    expect(await screen.findByTestId("bo-loi")).toHaveTextContent(MEMBER_STALE)
+    expect(await screen.findByTestId("bo-ly-do")).toHaveValue("<lý do>")
+  })
+})
+
+describe("khoá theo thao tác của CHÍNH lần xét", () => {
+  it("một thao tác ghi của màn khác đang treo ⇒ khung vẫn ghi và đóng được", async () => {
+    mayChu(chiTiet({}))
+    const than = nhanGhi()
+    const { queryClient } = await moEm()
+    void queryClient
+      .getMutationCache()
+      .build(queryClient, { mutationKey: ["man-khac"], mutationFn: () => new Promise(() => undefined) })
+      .execute(undefined)
+    void queryClient
+      .getMutationCache()
+      .build(queryClient, { mutationKey: ["review-session-write", 4], mutationFn: () => new Promise(() => undefined) })
+      .execute(undefined)
     await new Promise((r) => setTimeout(r, 50))
-    expect(screen.queryByTestId("bao-chon-lai")).toBeNull()
+    fireEvent.click(oCau("seat").getByLabelText("Cho trúng"))
+    expect(screen.getByTestId("ghi-seat")).toBeEnabled()
+    fireEvent.click(screen.getByTestId("ghi-seat"))
+    await waitFor(() => expect(than).toHaveLength(1))
+    await waitFor(() => expect(screen.getByTestId("lan-xet-tai-lai")).toBeEnabled())
+    await new Promise((r) => setTimeout(r, 50))
+    fireEvent.keyDown(document, { key: "Escape" })
+    await waitFor(() => expect(screen.queryByTestId("khung-ho-so")).toBeNull())
   })
 })

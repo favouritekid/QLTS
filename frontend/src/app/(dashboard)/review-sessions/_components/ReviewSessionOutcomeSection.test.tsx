@@ -90,10 +90,12 @@ describe("thẻ chốt lần xét", () => {
   })
 
   it.each([
-    ["không dòng nào trên giấy ⇒ không viết 0", false, "—"],
-    ["có Quyết định cũ mà giấy không ghi ⇒ 0, lệch", true, "0Lệch"],
-  ])("ngành khác trên giấy: %s", async (_ten, differs, chu) => {
-    await moTrang(outcomeGia({ other_on_paper: { paper_total: 0, in_list: 1, removed_counted: 0, differs } }))
+    ["chưa nhập dòng nào ⇒ 'Chưa nhập'", null, false, "Chưa nhập"],
+    ["đã nhập rõ số 0 ⇒ 0", 0, false, "0"],
+    ["đã nhập 0 mà lệch ⇒ 0, lệch", 0, true, "0Lệch"],
+    ["chưa nhập mà lệch", null, true, "Chưa nhậpLệch"],
+  ])("ngành khác trên giấy: %s", async (_ten, paper_total, differs, chu) => {
+    await moTrang(outcomeGia({ other_on_paper: { paper_total, in_list: 1, removed_counted: 0, differs } }))
     const dong = await screen.findByTestId("chot-nganh-khac")
     expect(within(dong).getAllByRole("cell")[4].textContent).toBe(chu)
   })

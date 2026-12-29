@@ -7,8 +7,10 @@
  */
 import { AxiosError, AxiosHeaders } from "axios"
 import { describe, expect, it } from "vitest"
+
 import { z } from "zod"
 
+import { reloadState, type ReadState } from "@/lib/review-sessions/member-messages"
 import { E4_BAD_MEMBER_BODY } from "@/test/mocks/review-sessions-data"
 
 import {
@@ -436,5 +438,19 @@ describe("configChangedNotice — mục 43", () => {
     )
     expect(CONFIG_CHANGED_FACT).toBe("Điểm sàn hoặc bảng chỉ tiêu đã đổi sau lượt kiểm gần nhất — kết quả đang xem có thể không còn đúng.")
     expect(RUN_CONFIG_CHANGED_FACT).toBe("Điểm sàn hoặc bảng chỉ tiêu đã đổi sau lượt kiểm này — kết quả đang xem có thể không còn đúng.")
+  })
+})
+
+describe("tình trạng bản mới sau một lần ghi bị từ chối", () => {
+  const doc = (over: Partial<ReadState> = {}): ReadState => ({ isFetching: false, isError: false, dataUpdatedAt: 2000, ...over })
+
+  it.each([
+    ["đang tải", doc({ isFetching: true }), "loading"],
+    ["tải hỏng", doc({ isError: true }), "failed"],
+    ["đọc xong sau lúc lỗi", doc(), "loaded"],
+    // vd mất mạng: lượt tải lại bị hoãn, không đang chạy, không lỗi, dữ liệu vẫn là bản trước lỗi
+    ["chỉ có bản đọc xong trước lúc lỗi", doc({ dataUpdatedAt: 999 }), "failed"],
+  ])("%s", (_ten, read, mong) => {
+    expect(reloadState(read, 1000)).toBe(mong)
   })
 })

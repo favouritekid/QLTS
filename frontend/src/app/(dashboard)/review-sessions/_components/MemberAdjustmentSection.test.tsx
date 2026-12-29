@@ -5,6 +5,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { delay, http, HttpResponse } from "msw"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { CLEAR_ADJUSTMENT_QUESTION } from "@/lib/review-selections/messages"
 import { mocCoMenu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
@@ -219,6 +220,7 @@ describe("S2 — Admin điều chỉnh", () => {
     const than = nhanGhi()
     await moEm({ last_selection_id: 90, adjustment: adjustmentGia({ current: DIEU_CHINH, can_clear: true }) })
     fireEvent.click(screen.getByTestId("bo-dieu-chinh"))
+    fireEvent.click(screen.getByTestId("bo-dieu-chinh-dong-y"))
     await waitFor(() => expect(than).toHaveLength(1))
     expect(than[0]).toEqual({ supersedes_id: 90 })
   })
@@ -238,6 +240,7 @@ describe("S2 — Admin điều chỉnh", () => {
     goLyDo("<lý do>")
     expect(screen.getByTestId("xac-nhan-nut")).toBeEnabled()
     fireEvent.click(screen.getByTestId("bo-dieu-chinh"))
+    fireEvent.click(screen.getByTestId("bo-dieu-chinh-dong-y"))
     await waitFor(() => expect(than).toHaveLength(1))
     await waitFor(() => expect(lan).toBe(1))
     await new Promise((r) => setTimeout(r, 50)) // lệnh ghi đã xong, chỉ còn lần tải lại đang treo
@@ -258,5 +261,85 @@ describe("S2 — Admin điều chỉnh", () => {
     fireEvent.click(screen.getByTestId("xac-nhan-nut"))
     expect(await screen.findByTestId("loi-dieu-chinh")).toHaveTextContent("<câu nguyên của máy chủ>")
     expect(screen.getByTestId("ly-do-dieu-chinh")).toHaveValue("<lý do>")
+  })
+})
+
+describe("bản soạn điều chỉnh giữ mốc lúc bắt đầu soạn", () => {
+  const chiTiet = (decision: Record<string, unknown>) =>
+    memberDetailGia({ row: null, decision: decisionGia({ questions: [], seat_ties: [], ...decision }) })
+  const nv = (choice_id: number) => ({ choice_id, major: majorRefGia(), review_total: "18.50", floor_score: "15.00" })
+
+  async function taiLai(decision: Record<string, unknown>) {
+    let lan = 0
+    server.use(
+      http.get(`${RS}/3/members/501`, () => {
+        lan += 1
+        return HttpResponse.json(chiTiet(decision))
+      }),
+    )
+    fireEvent.click(screen.getByTestId("lan-xet-tai-lai"))
+    await waitFor(() => expect(lan).toBeGreaterThan(0))
+    await waitFor(() => expect(screen.queryByTestId("lan-xet-dang-tai-lai")).toBeNull())
+    await new Promise((r) => setTimeout(r, 30))
+  }
+
+  it("lúc mở chỉ có nguyện vọng 1, tải lại chỉ còn nguyện vọng 2 ⇒ không gửi được, lý do còn, không tự chọn hộ", async () => {
+    const than = nhanGhi()
+    await moEm({ adjustment: adjustmentGia({ add_choices: [nv(5001)] }) })
+    fireEvent.click(screen.getByTestId("cho-vao-mo"))
+    goLyDo("<lý do>")
+    expect(screen.getByRole("radio")).toBeChecked()
+    const moi = {
+      based_on_run_id: 12,
+      row_hash: "d".repeat(64),
+      last_selection_id: 91,
+      adjustment: adjustmentGia({ add_choices: [nv(5002)] }),
+    }
+    await taiLai(moi)
+    expect(screen.getByTestId("ly-do-dieu-chinh")).toHaveValue("<lý do>")
+    expect(screen.getByRole("radio")).not.toBeChecked()
+    expect(screen.getByTestId("doi-dieu-chinh")).toBeInTheDocument()
+    expect(screen.getByTestId("xac-nhan-nut")).toBeDisabled()
+    fireEvent.click(screen.getByTestId("doi-dieu-chinh-da-xem"))
+    expect(screen.getByRole("radio")).not.toBeChecked()
+    expect(screen.getByTestId("xac-nhan-nut")).toBeDisabled()
+    expect(than).toHaveLength(0)
+    fireEvent.click(screen.getByRole("radio"))
+    fireEvent.click(screen.getByTestId("xac-nhan-nut"))
+    await waitFor(() => expect(than).toHaveLength(1))
+    expect(than[0]).toEqual({
+      kind: "admin_add",
+      choice_id: 5002,
+      note: "<lý do>",
+      based_on_run_id: 12,
+      based_on_row_hash: "d".repeat(64),
+      supersedes_id: 91,
+    })
+  })
+
+  it("nguyện vọng khác thay chỗ mà mốc không đổi ⇒ cũng coi như chưa chọn", async () => {
+    await moEm({ adjustment: adjustmentGia({ add_choices: [nv(5001)] }) })
+    fireEvent.click(screen.getByTestId("cho-vao-mo"))
+    goLyDo("<lý do>")
+    await taiLai({ adjustment: adjustmentGia({ add_choices: [nv(5002)] }) })
+    expect(screen.queryByTestId("doi-dieu-chinh")).toBeNull()
+    expect(screen.getByRole("radio")).not.toBeChecked()
+    expect(screen.getByTestId("xac-nhan-nut")).toBeDisabled()
+  })
+
+  it("'Bỏ điều chỉnh' hai bước; dữ liệu đổi ⇒ câu hỏi tự đóng, chưa gửi gì", async () => {
+    const co = { last_selection_id: 90, adjustment: adjustmentGia({ current: DIEU_CHINH, can_clear: true }) }
+    const than = nhanGhi()
+    await moEm(co)
+    fireEvent.click(screen.getByTestId("bo-dieu-chinh"))
+    expect(screen.getByTestId("bo-dieu-chinh-hoi")).toHaveTextContent(CLEAR_ADJUSTMENT_QUESTION)
+    expect(than).toHaveLength(0)
+    await taiLai({ ...co, last_selection_id: 92 })
+    expect(screen.queryByTestId("bo-dieu-chinh-hoi")).toBeNull()
+    expect(screen.getByTestId("bo-dieu-chinh")).toBeEnabled()
+    fireEvent.click(screen.getByTestId("bo-dieu-chinh"))
+    fireEvent.click(screen.getByTestId("bo-dieu-chinh-khong"))
+    expect(screen.queryByTestId("bo-dieu-chinh-hoi")).toBeNull()
+    expect(than).toHaveLength(0)
   })
 })
