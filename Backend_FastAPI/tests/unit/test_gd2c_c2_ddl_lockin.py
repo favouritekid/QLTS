@@ -6,10 +6,11 @@
   CHECK, cột của UNIQUE / khoá ngoại / chỉ mục; lược đồ THẬT so ở ``tests/integration/test_gd2c_c2_migration.py``.
 - Sáu loại lựa chọn (ĐT3 §3 năm loại + thiết kế GĐ2-C §2.2 / owner C5 loại thứ sáu) MỘT nguồn cho CHECK, schema API, dịch vụ. CHECK từ S2
   rộng hơn (loại của Admin, loại bỏ câu trả lời): phần thêm khoá ở ``test_s2_khoa_ddl_lockin.py``.
-- Owner C6: lý do bắt buộc đúng hai loại trong sáu loại ấy; owner C5: cờ "đang ngừng" chỉ hai loại xử lý được.
+- Owner C6: lý do bắt buộc đúng hai loại trong sáu loại ấy.
 - Chuỗi Alembic một đầu; SQLSTATE mới chỉ ở đúng tệp; cờ hạ cấp mang nghĩa CHO PHÉP; Casbin template == migration; Casbin trỏ
   đúng route thật và route ấy đi qua ``deps.require_review_secretary``; sổ K4; kiểm kê đóng băng.
-- Luật thuần: bảng chân trị "loại áp được cho dòng", "dòng cờ đang ngừng đã xử lý chưa"; thứ tự khoá của đường ghi (đọc mã).
+- Luật thuần: bảng chân trị "loại áp được cho dòng"; thứ tự khoá của đường ghi (đọc mã). Câu hỏi "ngành đang ngừng" nay là một câu như các
+  câu khác: ``test_s2_ket_qua_tung_em.py``.
 - Câu đọc của repository lựa chọn BIÊN DỊCH được trên phương ngữ PostgreSQL (phiên giả, không CSDL) — CI 45192218468 23-11: hai
   câu GET nổ ``Can't determine which FROM clause to join from`` lúc biên dịch; hình dạng JOIN + tương quan "hiệu lực" giữ nghĩa.
 
@@ -224,7 +225,7 @@ def test_ho_so_khong_co_khoa_ngoai_va_nguoi_dung_restrict():
     assert cot_user == [("decided_by_user_id", "RESTRICT")]
 
 
-# ── sáu loại + lý do + cờ đang ngừng: MỘT nguồn ───────────────────────────────────────────────────────────────────────
+# ── sáu loại + lý do: MỘT nguồn ───────────────────────────────────────────────────────────────────────
 def test_sau_loai_lua_chon_mot_nguon_cho_check_va_schema():
     from typing import get_args
 
@@ -238,10 +239,6 @@ def test_sau_loai_lua_chon_mot_nguon_cho_check_va_schema():
 def test_owner_c6_bat_buoc_ly_do_dung_hai_loai():
     """Trong sáu loại của Ban thư ký. Loại Admin điều chỉnh (S2) cũng bắt buộc, và cả bốn khớp CHECK: ``test_s2_khoa_ddl_lockin.py``."""
     assert set(m.SELECTION_KINDS_REASON_REQUIRED) & set(SAU_LOAI) == {"exclude_this_session", "defer_supplement"}
-
-
-def test_owner_c5_co_dang_ngung_chi_hai_loai_xu_ly():
-    assert set(m.SELECTION_KINDS_RESOLVING_INACTIVE) == {"keep_despite_inactive", "exclude_this_session"}
 
 
 # ── chuỗi Alembic + hạ cấp ────────────────────────────────────────────────────────────────────────────────────────────

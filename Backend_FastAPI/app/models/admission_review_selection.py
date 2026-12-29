@@ -125,8 +125,6 @@ SELECTION_KINDS_REASON_REQUIRED = (
     SELECTION_EXCLUDE_THIS_SESSION,
     *SELECTION_KINDS_ADMIN,
 )
-#: Owner C5 22-11: cờ "ngành / loại hình đang ngừng" chỉ được xử lý bằng ĐÚNG hai loại này.
-SELECTION_KINDS_RESOLVING_INACTIVE = (SELECTION_KEEP_DESPITE_INACTIVE, SELECTION_EXCLUDE_THIS_SESSION)
 
 # ── Chữ CHECK — MỘT bản; migration chép nguyên (test lock-in so theo tên) ─────────────────────────────────────────────────
 #: Viết bằng ``OR`` / ``<>``, không ``IN``: PostgreSQL in ``IN`` bằng chữ khác sau khi khôi phục từ bản sao lưu, phép so định nghĩa của

@@ -346,19 +346,18 @@ def test_ma_ly_do_che_do_hoc_phi_mot_nguon_o_danh_muc_loi():
 
 
 def test_cot_cua_dong_ket_qua_bang_cot_bang_l1():
-    """Trừ các cột mà lượt kiểm KHÔNG ghi, gõ TAY: ``seat_ties`` (đang để mặc định của CSDL; luật xếp chỗ ghi nó thì bỏ khỏi đây) và tám cột
-    kết quả cuối (chỉ dòng của lượt khoá mới có, CSDL từ chối ở lượt kiểm)."""
+    """Trừ tám cột kết quả cuối mà lượt kiểm KHÔNG ghi, gõ TAY: chỉ dòng của lượt khoá mới có, CSDL từ chối ở lượt kiểm."""
     from app.models import admission_review as l1
 
     khong_ghi = {
-        "seat_ties", "outcome", "decision_source", "selection_ids", "final_choice_id", "final_offering_academic_info_id",
+        "outcome", "decision_source", "selection_ids", "final_choice_id", "final_offering_academic_info_id",
         "final_offering_id", "final_admission_path_id", "final_review_total",
     }
     cot = {c.name for c in l1.AdmissionReviewRow.__table__.columns} - {"id", "run_id"} - khong_ghi
     mau = R.ReviewRow(
         profile_id=1, profile_status="submitted", tab=R.TAB_INELIGIBLE, reason_codes=("x",), flags=(), decision_hints=(),
         document_gaps=None, considered=None, scores=None, floor_score=None, rank_in_major=None, within_seats=None,
-        ethnic_priority_state=None, per_choice=(), prior_year_findings=(), row_hash="0" * 64,
+        ethnic_priority_state=None, per_choice=(), prior_year_findings=(), row_hash="0" * 64, seat_ties={},
     )
     assert set(mau.column_values()) == cot
 
