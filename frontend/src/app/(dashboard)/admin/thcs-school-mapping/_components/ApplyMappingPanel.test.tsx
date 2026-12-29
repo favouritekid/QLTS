@@ -9,14 +9,18 @@ import { http, HttpResponse } from "msw"
 
 import { API, renderWithClient } from "@/components/document-review/test-helpers"
 import { server } from "@/test/mocks/server"
+import { chanRequestRo } from "@/test/review-sessions-msw"
 import { thcsMappingApplyResultSchema } from "@/lib/zod/thcs-school-mapping"
 
 import { ApplyMappingPanel } from "./ApplyMappingPanel"
+
+chanRequestRo()
 
 const KET_QUA = {
   dry_run: true,
   apply_enabled: false,
   applied: false,
+  eligible_statuses: ["draft"],
   academic_year: 2026,
   rows_to_change: 2,
   profiles_to_change: 2,
