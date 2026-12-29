@@ -85,7 +85,7 @@ function CapsView({ caps }: { caps: ReviewCaps }) {
           </ul>
           {other !== null ? (
             <div data-testid="so-em-cong-nganh-khac">
-              Cộng nhóm này: {other.paper_total}, {inListText(other.in_list, other.removed_counted)}
+              Cộng nhóm này: {other.paper_total === null ? NOT_ENTERED : other.paper_total}, {inListText(other.in_list, other.removed_counted)}
               {other.differs ? <Differs testId="so-em-lech-nganh-khac" /> : null}
             </div>
           ) : null}

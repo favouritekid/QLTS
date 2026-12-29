@@ -53,8 +53,8 @@ export const capTotalsSchema = z.object({
 })
 export type CapTotals = z.infer<typeof capTotalsSchema>
 
-/** Hàng gộp "ngành khác trên giấy". */
-export const otherOnPaperSchema = z.object({ paper_total: int, in_list: int, removed_counted: int, differs: z.boolean() })
+/** Hàng gộp "ngành khác trên giấy". `paper_total`: `null` = chưa nhập dòng nào cho nhóm này; `0` = đã nhập rõ số 0. */
+export const otherOnPaperSchema = z.object({ paper_total: int.nullable(), in_list: int, removed_counted: int, differs: z.boolean() })
 export type OtherOnPaper = z.infer<typeof otherOnPaperSchema>
 
 /** `used`, `seats_left`: trước khi tính em của lần này. `tie_seats_left`: 0 = không có gì phải nhắc. */
