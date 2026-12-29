@@ -38,6 +38,9 @@ stub (`lenh.log.goi`: stdin từng lời gọi docker + argv) qua các helper
 
 from __future__ import annotations
 
+import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -2954,3 +2957,70 @@ def test_kiem_nguoc_f65_go_tung_phan_ban_va(tmp_path: Path, ten_ca: str, cu: str
         goc = _san_khau_7d(tmp_path, deploy_sh=dot)
         _ca_f65_qua_han(goc)
         assert _tu_luc_treo(goc) > 1 + 5 + 4, f"{ten_ca}: vẫn xong nhanh ⇒ ca quá-hạn không canh {ten_ca}"
+
+
+# =============================================================================
+# Step 3: ảnh nginx phải dựng từ đúng `nginx/` của commit mà marker sẽ ghi
+# =============================================================================
+_GIT_THAT = shutil.which("git")
+_can_git_that = pytest.mark.skipif(_GIT_THAT is None, reason="cần git thật")
+
+
+def _git(goc: Path, *lenh: str) -> None:
+    subprocess.run(
+        [_GIT_THAT, "-c", "user.name=ca-kiem", "-c", "user.email=ca-kiem@example.invalid", "-c", "commit.gpgsign=false", *lenh],
+        cwd=str(goc), check=True, capture_output=True, timeout=60)
+
+
+def _san_khau_kho_that(tmp_path: Path, hong: str = "") -> Path:
+    """`nginx/` nằm trong một kho git thật, đã commit. deploy.sh hỏi `git diff`, `git ls-files` thì git thật trả lời, các lệnh git khác vẫn là
+    bản giả. `hong`: lệnh git nào báo lỗi."""
+    goc = _dung_san_khau(tmp_path)
+    (goc / "nginx" / "nginx.conf").write_text("goc\n", encoding="utf-8", newline="\n")
+    (goc / ".gitignore").write_text("nginx-test.env\n", encoding="utf-8", newline="\n")
+    _git(goc, "init", "-q")
+    _git(goc, "add", "nginx", ".gitignore")
+    _git(goc, "commit", "-q", "-m", "goc")
+    gia = goc / "bin" / "git"
+    dau, than = gia.read_text(encoding="utf-8").split("\n", 1)
+    gia.write_text(
+        f'{dau}\n[ "$1" != "{hong}" ] || {{ echo "fatal: git gia bao loi" >&2; exit 128; }}\n'
+        f'case "$1" in diff | ls-files) exec "{Path(_GIT_THAT).as_posix()}" "$@" ;; esac\n{than}', encoding="utf-8", newline="\n")
+    return goc
+
+
+def _phai_dung_truoc_moi_thay_doi(goc: Path, loi: str) -> None:
+    ket, nhat_ky = _chay_deploy(goc, **_NHANH)
+    assert ket.returncode != 0 and loi in _ra(ket) and "chưa chạm gì" in _ra(ket), _ra(ket)[-2500:]
+    doi = [d for d in _dong(nhat_ky) if re.search(r"^docker (tag|stop|start|restart|rm|pull)\b|\b(build|up|run|exec -T postgres)\b", d)]
+    assert not doi, f"đã đổi máy trước khi dừng: {doi}"
+
+
+@_bo_qua_neu_khong_posix
+@_can_git_that
+@pytest.mark.parametrize("tep, sua", [
+    pytest.param("nginx/nginx.conf", lambda goc, tep: tep.write_text("sua tay\n", encoding="utf-8"), id="sua-tay"),
+    pytest.param("nginx/nginx.conf", lambda goc, tep: [tep.write_text("sua tay\n", encoding="utf-8"), _git(goc, "add", "nginx")], id="sua-tay-da-git-add"),
+    pytest.param("nginx/nginx.conf", lambda goc, tep: tep.unlink(), id="xoa-mot-tep"),
+    pytest.param("nginx/templates/la.template", lambda goc, tep: tep.write_text("la\n", encoding="utf-8"), id="tep-ngoai-git"),
+    pytest.param("nginx/nginx-test.env", lambda goc, tep: tep.write_text("la\n", encoding="utf-8"), id="tep-gitignore-che"),
+])
+def test_nginx_khac_commit_sap_len_thi_dung_truoc_moi_thay_doi(tmp_path: Path, tep: str, sua) -> None:
+    """Ảnh nginx dựng từ tệp trên đĩa, marker thì ghi commit. Để lọt thì lần lùi bản sau mới lộ ra, giữa lúc đang đổi dịch vụ."""
+    goc = _san_khau_kho_that(tmp_path)
+    sua(goc, goc / tep)
+    _phai_dung_truoc_moi_thay_doi(goc, f"\n{tep}\n")
+
+
+@_bo_qua_neu_khong_posix
+@_can_git_that
+@pytest.mark.parametrize("lenh", ["diff", "ls-files"])
+def test_khong_hoi_duoc_git_ve_nginx_thi_dung_chu_khong_coi_la_sach(tmp_path: Path, lenh: str) -> None:
+    _phai_dung_truoc_moi_thay_doi(_san_khau_kho_that(tmp_path, hong=lenh), "không hỏi được git")
+
+
+@_bo_qua_neu_khong_posix
+@_can_git_that
+def test_nginx_dung_commit_sap_len_thi_deploy_di_het(tmp_path: Path) -> None:
+    ket, _ = _chay_deploy(_san_khau_kho_that(tmp_path), **_NHANH)
+    assert ket.returncode == 0, _ra(ket)[-2500:]

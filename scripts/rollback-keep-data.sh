@@ -392,17 +392,37 @@ databases_ready() {
     done
 }
 
-# Dựng lại ảnh nginx của bản mới, dưới tag giữ bản mới, từ `nginx/` của đúng bản ấy trong git. Không giữ ảnh đang chạy thay cho nó: ảnh
-# ấy có thể dựng từ cây của một bản khác, và `nginx-apply.sh` chỉ biết để từ chối nó lúc về lại, khi bốn dịch vụ ứng dụng đã đổi xong. Dựng
-# bằng Compose như lượt deploy: máy chủ chưa chắc có phần bổ trợ mà `docker build` cần.
+# rebuild_nginx <thư mục có nginx/ của bản mới>: dựng lại ảnh nginx của bản mới, dưới tag giữ bản mới, rồi đổi `image` sang nó. Hỏng thì
+# `image` còn nguyên. Dựng bằng Compose như lượt deploy: máy chủ chưa chắc có phần bổ trợ mà `docker build` cần.
 rebuild_nginx() {
-    local dir="$OPS/$NEW_TAG/nginx-build" repo="$PWD" rc=0
-    echo "Ảnh nginx mà marker ghi không còn trên máy: đang dựng lại nó từ nginx/ của bản $NEW_SHA"
-    rm -rf -- "$dir" && mkdir -- "$dir" && git archive "$NEW_SHA" nginx/ | tar -x -C "$dir" \
-        && printf 'services:\n  nginx:\n    image: qlts-nginx:%s\n    build: ./nginx\n' "$NEW_TAG" > "$dir/docker-compose.yml" \
-        && cd -- "$dir" || return 1
+    local tree="$PWD" rc=0 built
+    printf 'services:\n  nginx:\n    image: qlts-nginx:%s\n    build: ./nginx\n' "$NEW_TAG" > "$1/docker-compose.yml" && cd -- "$1" || return 1
     step docker compose -f docker-compose.yml build nginx || rc=1
-    cd -- "$repo" && return "$rc"
+    cd -- "$tree" && [ "$rc" = 0 ] && built=$(docker image inspect -f '{{.Id}}' "qlts-nginx:$NEW_TAG") && image="$built"
+}
+
+# Chọn ảnh nginx để giữ cho bản mới. `image` lúc vào là ảnh marker ghi. Nó đã mất, hay được dựng từ một `nginx/` có sửa tay trên máy này, thì
+# dựng lại từ `nginx/` của đúng bản ấy trong git: lúc về lại, `nginx-apply.sh` chỉ nhận ảnh khớp với phần đó. Không giữ ảnh đang chạy thay cho
+# ảnh đã mất, vì nó có thể dựng từ cây của một bản khác.
+#
+# Ảnh còn trên máy thì không lỗi nào ở đây được chặn `to-old`: đó là đường cấp cứu. Không so được cũng vẫn giữ ảnh ấy, chỉ báo trước.
+keep_nginx() {
+    local sources="$OPS/$NEW_TAG/nginx-build" rc=0
+    rm -rf -- "$sources" && mkdir -- "$sources" && git archive "$NEW_SHA" nginx/ | tar -x -C "$sources" || rc=1
+    if ! docker image inspect "$image" > /dev/null 2>&1; then
+        echo "Ảnh nginx mà marker ghi không còn trên máy: đang dựng lại nó từ nginx/ của bản $NEW_SHA"
+        [ "$rc" != 0 ] || rebuild_nginx "$sources" || true
+        return 0
+    fi
+    [ "$rc" != 0 ] || step bash scripts/nginx-apply.sh --so-anh "$image" "$sources/nginx" || rc=$?
+    case "$rc" in
+        0) ;;
+        10)
+            echo "Ảnh nginx của bản mới không khớp nginx/ của nó trong git, chỗ lệch ở trên: có phần sửa tay trên máy này. Giữ một ảnh dựng lại từ git, phần sửa tay ấy KHÔNG theo sang" >&2
+            rebuild_nginx "$sources" || echo "Không dựng lại được, nên giữ ảnh cũ: to-new sẽ từ chối nó" >&2
+            ;;
+        *) echo "Không so được ảnh nginx của bản mới với nginx/ của nó trong git, lý do ở trên. Vẫn giữ ảnh ấy, nhưng to-new có thể từ chối nó" >&2 ;;
+    esac
 }
 
 # Giữ bản MỚI trước khi rời nó, như deploy.sh Step 3b giữ bản cũ: gắn tag riêng cho cả năm ảnh rồi ghi bản kê cùng khuôn. Tới lúc
@@ -414,10 +434,7 @@ keep_new() {
         "$NEW_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$MARKER" > "$NEW_MANIFEST.part"
     for service in $APP_SERVICES nginx; do
         image=$(field "$service" 2 "$MARKER")
-        # Gạt cần đóng băng tuyển sinh là dựng lại nginx, marker thì vẫn ghi ảnh trước đó: hết tên, hết container là Docker gỡ nó.
-        if [ "$service" = nginx ] && ! docker image inspect "$image" > /dev/null 2>&1; then
-            rebuild_nginx && image=$(docker image inspect -f '{{.Id}}' "qlts-nginx:$NEW_TAG") || image=""
-        fi
+        [ "$service" != nginx ] || keep_nginx
         docker tag "$image" "qlts-$service:$NEW_TAG" \
             || stop "không giữ được ảnh $service của bản mới ('$image'), nên lùi rồi thì không về lại được. Vẫn muốn lùi thì đổi tên $MARKER rồi chạy lại"
         printf '%s\t%s\t%s\tqlts-%s:%s\tPENDING_DIGEST\n' "$service" "$(field "$service" 3 "$MARKER")" "$image" "$service" "$NEW_TAG" >> "$NEW_MANIFEST.part"
@@ -427,7 +444,7 @@ keep_new() {
 
 # switch_to <tag> <bản kê>: đưa máy về bản đích.
 switch_to() {
-    local plan="rollback_plan_$1.txt" nginx_image nginx_cid
+    local plan="rollback_plan_$1.txt" nginx_image nginx_cid rc=0
     export QLTS_ROLLBACK_TAG="$1" QLTS_ROLLBACK_MANIFEST="$2" QLTS_ROLLBACK_LOCAL_ONLY=1
 
     # Step 1: kiểm tài sản, lập kế hoạch, lấy sẵn thứ các bước sau cần. CHƯA đổi bản nào. Kế hoạch lập lại mỗi lượt: `plan` không ghi
@@ -438,6 +455,14 @@ switch_to() {
     [ -n "$nginx_image" ] || stop "bản kê $2 không có ảnh nginx"
     # Đợi tới Step 3 mới biết thiếu ảnh nền của bản đích thì bốn dịch vụ ứng dụng đã bị thay.
     step bash scripts/nginx-anh-nen.sh chuan-bi || exit 1
+    # Cũng vậy với ảnh nginx được dựng từ một `nginx/` có sửa tay: Step 3 từ chối nó, chạy lại bao nhiêu lần cũng thế. Đây là chính phép so ấy.
+    step bash scripts/nginx-apply.sh --so-anh "$nginx_image" nginx || rc=$?
+    case "$rc $ACTION" in
+        "0 "*) ;;
+        "10 to-old") stop "ảnh nginx của bản $TARGET không khớp nginx/ của nó trong git, chỗ lệch ở trên, nên script này không về bản ấy được. Ở lại bản mới, đang dở thì chạy to-new, rồi báo owner" ;;
+        "10 to-new") stop "ảnh nginx giữ cho bản $TARGET không khớp nginx/ của nó trong git, chỗ lệch ở trên. Về trọn bản cũ bằng to-old, rồi deploy lại bản ấy" ;;
+        *) stop "không so được ảnh nginx của bản $TARGET với nginx/ của nó trong git, lý do ở trên. Sửa xong thì chạy lại đúng lệnh này" ;;
+    esac
     databases_ready
     remove_created
 

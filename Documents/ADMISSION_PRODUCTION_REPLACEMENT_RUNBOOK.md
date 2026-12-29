@@ -1025,6 +1025,18 @@ bash scripts/rollback-preflight.sh || exit 1
 # ⇒ script ĐỎ. Dùng cờ ⇒ in ra stderr + ghi vào tệp kế hoạch.
 bash scripts/rollback-up.sh plan || exit 1
 
+# Ảnh nginx trong bản kê phải khớp `nginx/` của đúng commit ấy trong git. Không khớp (nó từng được dựng từ một `nginx/` có sửa tay) thì
+# `nginx-apply.sh` từ chối nó ở Step 5b, lúc CSDL và ứng dụng đã lùi xong. Đây là chính phép so ấy, hỏi trước khi chạm CSDL. Bản kê v1
+# không ghi ảnh nginx, Step 5 dựng lại nó từ nguồn. Đỏ mà vẫn phải lùi thì cũng đi cách ấy: ở Step 5 sửa dòng gán thành `NGINX_ANH_GHIM=`,
+# khi đó phần sửa tay không theo sang và marker không tự ghi được, y như bản kê v1.
+ANH_NGINX_CU=$(awk -F'\t' '$1=="nginx"{print $3}' rollback_manifest_${QLTS_ROLLBACK_TAG}.txt)
+NGUON_NGINX_CU=$(mktemp -d)
+[ -z "$ANH_NGINX_CU" ] || {
+    git archive "$(awk -F'\t' '$1=="# git-rev"{print $2}' rollback_manifest_${QLTS_ROLLBACK_TAG}.txt)" nginx/ | tar -x -C "$NGUON_NGINX_CU" \
+        && QLTS_NGINX_DOCKERFILE="$NGUON_NGINX_CU/nginx/Dockerfile" bash scripts/nginx-anh-nen.sh chuan-bi \
+        && bash scripts/nginx-apply.sh --so-anh "$ANH_NGINX_CU" "$NGUON_NGINX_CU/nginx"
+} || { echo "Ảnh nginx của bản cũ KHÔNG khớp nginx/ của nó trong git, hoặc không so được: lý do ở trên. CSDL còn nguyên — DỪNG, báo owner"; exit 1; }
+
 # Để dấu cho §8.5: từ đây lượt gần nhất đụng tới máy là lượt lùi này. Thiếu nó mà giữa chừng đổi sang §8.5 thì script ở đó có thể
 # bắt dùng tag của một lượt deploy khác, tức đưa bản của lượt ấy lên trên lược đồ vừa khôi phục.
 echo "$(date -u +%Y%m%dT%H%M%SZ) ${QLTS_ROLLBACK_TAG:?}" > /opt/qlts-ops/rollback/last-switch
@@ -1414,7 +1426,7 @@ bash scripts/rollback-keep-data.sh to-old
 | Về bản cũ: bản đang chạy trước lượt deploy ấy | `bash scripts/rollback-keep-data.sh to-old` |
 | Thôi không lùi, hoặc bản cũ không lên nổi: về lại bản mới mà lượt deploy ấy đưa lên | `bash scripts/rollback-keep-data.sh to-new` |
 
-Trước khi rời bản mới, `to-old` giữ năm ảnh của nó dưới tag `kept-<SHA bản mới>`, bản kê nằm trong thư mục cùng tên; `to-new` dùng đúng bộ ảnh ấy. Ảnh nginx của nó không còn trên máy (có người đã dựng lại nginx, ví dụ để gạt cần đóng băng) thì script dựng lại từ `nginx/` của đúng bản ấy trong git, xong rồi mới đổi bản. HEAD ở bản nào cũng được, kể cả khi một lượt deploy sau đó đã kéo nó đi rồi bị từ chối: tệp Compose và `nginx/` lấy từ git, theo hai bản của tag. Lùi xa hơn một bản thì lùi từng bản một, mỗi lần bằng tag của đúng lượt deploy ấy, và ba điều kiện trên phải đúng cho cả đoạn, kể cả phần migration mà một lượt deploy đỏ đã kịp chạy; sau một lượt đỏ như vậy thì `to-new` cũng phải xét lại ba điều ấy. Lượt deploy gõ tay với `QLTS_SKIP_ROLLBACK_ASSET=1` không để lại tag, script không biết có nó: đừng dùng mục này để lùi nó, báo owner. Dọn tag lùi cũ thì dọn cả `kept-…` và `qlts-nginx:truoc-ghim-…`.
+Trước khi rời bản mới, `to-old` giữ năm ảnh của nó dưới tag `kept-<SHA bản mới>`, bản kê nằm trong thư mục cùng tên; `to-new` dùng đúng bộ ảnh ấy. Ảnh nginx của nó không còn trên máy (có người đã dựng lại nginx, ví dụ để gạt cần đóng băng), hay còn mà được dựng từ một `nginx/` có sửa tay, thì script dựng lại từ `nginx/` của đúng bản ấy trong git, phần sửa tay không theo sang, xong rồi mới đổi bản. HEAD ở bản nào cũng được, kể cả khi một lượt deploy sau đó đã kéo nó đi rồi bị từ chối: tệp Compose và `nginx/` lấy từ git, theo hai bản của tag. Lùi xa hơn một bản thì lùi từng bản một, mỗi lần bằng tag của đúng lượt deploy ấy, và ba điều kiện trên phải đúng cho cả đoạn, kể cả phần migration mà một lượt deploy đỏ đã kịp chạy; sau một lượt đỏ như vậy thì `to-new` cũng phải xét lại ba điều ấy. Lượt deploy gõ tay với `QLTS_SKIP_ROLLBACK_ASSET=1` không để lại tag, script không biết có nó: đừng dùng mục này để lùi nó, báo owner. Dọn tag lùi cũ thì dọn cả `kept-…` và `qlts-nginx:truoc-ghim-…`.
 
 Đang ở trọn bản cũ mà có bản đã sửa ⇒ deploy thẳng theo đường thường. Bản đã sửa phải còn đủ tệp migration của bản mới, vì CSDL vẫn ở mốc ấy: bỏ một thay đổi thì chỉ bỏ phần mã, giữ nguyên `Backend_FastAPI/alembic/versions/`. Thiếu tệp thì lượt deploy đỏ ở Step 6, lúc ứng dụng đã dừng. Hai lệnh trên không đổi, không thêm tệp nào trong kho, nên không có gì phải trả lại trước: mỗi lượt chạy trong một cây riêng, `/opt/qlts-ops/rollback/<tag>/qlts`, kế hoạch và nhật ký của nó cũng ở đó.
 
@@ -1427,7 +1439,9 @@ Dừng dở ở đâu cũng vậy (bước đỏ, Docker treo, rớt mạng, t�
 - Báo Docker lỗi hoặc không trả lời ⇒ `systemctl status docker`; Docker trả lời lại rồi mới chạy lại.
 - Báo `không có container redis` ⇒ có người đã xoá nó. Chưa có gì bị đổi. Chép nguyên lệnh script in ngay dưới dòng ấy để tạo lại nó, rồi chạy lại đúng lệnh vừa gõ: dữ liệu của redis nằm ở volume nên container mới dùng tiếp được. Thiếu container postgres, hay có hơn một container của một trong hai dịch vụ ấy, thì báo owner, đừng tự tạo lại, đừng xoá cái nào.
 - Dòng `[NGINX-NEN]` báo đỏ ⇒ máy thiếu ảnh nền nginx của bản đích mà không kéo về được. Chưa có gì bị đổi: nối lại được mạng ngoài rồi chạy lại.
-- Bước nginx đỏ sau khi bốn dịch vụ ứng dụng đã đổi ⇒ trang web vẫn chạy, bằng nginx của bản vừa rời. Báo `candidate KHÔNG mang cấu hình của cây nguồn hiện tại` thì chạy lại vẫn đỏ: ảnh nginx của bản đích từng được dựng từ một `nginx/` có sửa tay. Đừng dựng lại ảnh theo lệnh mà dòng ấy gợi ý, nó dựng từ `nginx/` của HEAD. Chạy lệnh kia để về trọn bản vừa rời, rồi báo owner.
+- Báo `ảnh nginx … không khớp nginx/ của nó trong git` ⇒ ảnh ấy từng được dựng từ một `nginx/` có sửa tay trên máy này. Chưa có gì bị đổi, chạy lại vẫn thế. Là ảnh của bản cũ thì mục này không đưa về bản ấy được: ở lại bản mới, đang dở thì chạy `to-new`, rồi báo owner. Là ảnh giữ cho bản mới thì về trọn bản cũ bằng `to-old`, rồi deploy lại bản mới.
+- Báo `không so được ảnh nginx của bản …` ⇒ xem lý do ở ngay trên dòng ấy, thường là Docker lỗi. Chưa có gì bị đổi: chạy lại đúng lệnh ấy. Vẫn vậy thì làm như gạch trên.
+- Bước nginx đỏ sau khi bốn dịch vụ ứng dụng đã đổi ⇒ trang web vẫn chạy, bằng nginx của bản vừa rời. Sửa nguyên nhân rồi chạy lại đúng lệnh ấy; vẫn đỏ thì chạy lệnh kia để về trọn bản vừa rời, rồi báo owner. Đừng dựng lại ảnh theo lệnh mà các dòng ở đó gợi ý, nó dựng từ `nginx/` của HEAD.
 - Báo `máy đang ở bản … không phải bản nào của tag` ⇒ lấy nhầm tag: dùng tag bắt đầu bằng đúng những chữ mà dòng ấy in ra, trừ khi chính tag ấy vừa báo `CSDL đang ở mốc …`: lúc ấy làm theo gạch của câu đó.
 - Báo `chỉ nhận tag của lượt gần nhất` ⇒ sau tag đang gõ còn một lượt chưa trọn; dùng đúng tag mà dòng ấy in ra, trừ khi chính tag ấy vừa báo `CSDL đang ở mốc …`: lúc ấy làm theo gạch dưới. Là một lượt deploy đỏ giữa chừng thì chạy `to-old`: về trọn một bản là đã lùi xong nó. Là một lượt đổi bản bỏ dở thì `to-old` hay `to-new` đều được, trừ lượt §8.1 đã khôi phục CSDL: chỉ `to-old`. Chỉ dùng tag cũ hơn khi còn muốn lùi xa hơn nữa. Bản của lượt gần nhất không lên nổi, mà ba điều kiện đúng cho cả đoạn, thì chuyển hẳn sang tag cũ hơn bằng hai lệnh sau rồi chạy `to-old`: `export QLTS_ROLLBACK_TAG="<tag cũ hơn>"` và `echo "$(date -u +%Y%m%dT%H%M%SZ) $QLTS_ROLLBACK_TAG" > /opt/qlts-ops/rollback/last-switch`.
 - Báo `CSDL đang ở mốc …, còn thiếu migration của bản …` ⇒ CSDL cũ hơn bản đang muốn về, thường là vì đã được khôi phục từ một bản sao (§8.1). Chưa đổi bản nào. Chỉ còn về được bản cũ: `to-old` bằng tag bắt đầu bằng đúng những chữ mà dòng ấy in ra. Tag ấy lại bị từ chối thì chạy `mv /opt/qlts-ops/rollback/last-deploy.marker{,.stale-tay}` và hai lệnh ở gạch trên, rồi chạy lại `to-old`. Muốn bản mới thì deploy sau khi đã về trọn bản cũ.

@@ -456,6 +456,13 @@ fi
 if [ ! -f nginx/templates/default.conf.template ]; then
     error "Thiếu nginx/templates/default.conf.template — entrypoint nginx sẽ không có gì để render"
 fi
+# Ảnh nginx dựng từ `nginx/` TRÊN ĐĨA, còn marker ghi commit. Có phần sửa tay ở đó thì ảnh mang nó dưới tên một commit không hề có nó, và
+# lượt lùi bản về sau không nhận ảnh ấy. Phải hỏi cả hai phép: `git diff` không thấy tệp nằm ngoài git, `git ls-files --others` không thấy
+# tệp bị sửa. Tệp `.gitignore` che cũng tính, vì COPY vẫn lấy.
+_NGINX_KHAC=$(git diff --name-only HEAD -- nginx/ && git ls-files --others -- nginx/) \
+    || error "không hỏi được git xem nginx/ có khớp commit sắp lên không (lỗi ở trên). DỪNG trước build, chưa chạm gì."
+[ -z "$_NGINX_KHAC" ] || error "nginx/ trên máy KHÁC commit sắp lên ở các tệp dưới đây. Cần giữ phần sửa thì commit nó rồi deploy commit ấy. DỪNG trước build, chưa chạm gì.
+$_NGINX_KHAC"
 log "Nginx template sẽ được render TRONG container (domain=$DOMAIN, admission_frozen=$NGINX_ADMISSION_FROZEN)"
 
 # =============================================================================
