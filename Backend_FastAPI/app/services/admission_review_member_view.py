@@ -12,6 +12,9 @@ from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from app.models.admission_review import (
+    REVIEW_SESSION_CANCELLED,
+    REVIEW_SESSION_DRAFT,
+    REVIEW_SESSION_LOCKED,
     REVIEW_TAB_AUTO,
     REVIEW_TAB_INELIGIBLE,
     REVIEW_TAB_NEEDS_DECISION,
@@ -56,6 +59,11 @@ _CHOICE_STATUS_TEXT: Mapping[str, str] = {
     CHOICE_FAILED_GATE: "không qua điều kiện xét",
 }
 DETAIL_SEPARATOR = "; "
+#: Lần xét không còn nháp ⇒ mọi mục dùng chung MỘT bước tiếp theo, tuỳ trạng thái. Trạng thái mới phải có câu riêng ở đây (ca khoá).
+_NEXT_STEP_BY_CLOSED_STATUS: Mapping[str, str] = {
+    REVIEW_SESSION_LOCKED: catalog.SESSION_LOCKED_NEXT_STEP,
+    REVIEW_SESSION_CANCELLED: catalog.SESSION_CLOSED_NEXT_STEP,
+}
 
 
 class UnknownReviewTab(ValueError):
@@ -212,12 +220,12 @@ def member_view(
     document_names: Mapping[str, str],
     can_remove: bool,
     in_other_draft: bool,
-    session_open: bool,
+    session_status: str,
 ) -> MemberView:
     """``MemberItemOut`` của một em. ``member`` = hàng của ``admission_review_member_repository.list_members``; ``row`` = dòng của lượt
-    xong mới nhất, ``None`` khi em chưa được kiểm. ``in_other_draft`` — xem :func:`warning_entries`. ``session_open`` = lần xét còn nháp;
-    không còn thì mọi mục giữ lý do nhưng bước tiếp theo là câu chung ``catalog.SESSION_CLOSED_NEXT_STEP``: không bước nào của bảng tra
-    (bỏ em, nhập điểm sàn, kiểm lại…) còn làm được ở lần xét này."""
+    xong mới nhất, ``None`` khi em chưa được kiểm. ``in_other_draft`` — xem :func:`warning_entries`. ``session_status`` = trạng thái lần xét;
+    không còn nháp thì mọi mục giữ lý do nhưng bước tiếp theo là câu chung của trạng thái ấy (:data:`_NEXT_STEP_BY_CLOSED_STATUS`): không
+    bước nào của bảng tra (bỏ em, nhập điểm sàn, kiểm lại…) làm được ở lần xét này."""
     result = result_of(row, in_other_draft=in_other_draft)
     issues = _issues(row, result, document_names) if row is not None else []
     warnings = (
@@ -225,10 +233,9 @@ def member_view(
         if row is not None
         else []
     )
-    if not session_open:
-        issues, warnings = (
-            [{**entry, "next_step": catalog.SESSION_CLOSED_NEXT_STEP} for entry in group] for group in (issues, warnings)
-        )
+    if session_status != REVIEW_SESSION_DRAFT:
+        next_step = _NEXT_STEP_BY_CLOSED_STATUS[session_status]
+        issues, warnings = ([{**entry, "next_step": next_step} for entry in group] for group in (issues, warnings))
     return MemberView(
         item={
             "member_id": int(member.member_id),

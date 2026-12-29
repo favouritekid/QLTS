@@ -346,9 +346,26 @@ async def latest_done_run_ids(db: Executor, session_ids: Sequence[int]) -> Dict[
 # ---------------------------------------------------------------------------------------------------------------------
 # Dòng kết quả
 # ---------------------------------------------------------------------------------------------------------------------
-#: Cột chèn của ``admission_review_row`` (mọi cột trừ ``id`` / ``run_id``) — MỌI dòng đưa vào :func:`insert_rows` phải có ĐÚNG tập
-#: khoá này (= ``admission_review_rules.ReviewRow.column_values``; test khoá bằng nhau).
-ROW_INSERT_COLUMNS: Tuple[str, ...] = tuple(c.name for c in W.__table__.columns if c.name not in ("id", "run_id"))
+#: Cột của bảng dòng mà lượt kiểm KHÔNG ghi, CSDL tự điền: ``seat_ties`` (mặc định ``{}``) và tám cột kết quả cuối (NULL — trigger chỉ cho
+#: dòng của lượt ``lock`` có). Thiếu danh sách này thì mọi lượt kiểm dừng ở :class:`RowColumnsMismatch`, vì dòng của máy xét không có chúng.
+ROW_COLUMNS_NOT_EVALUATED = frozenset(
+    {
+        "seat_ties",
+        "outcome",
+        "decision_source",
+        "selection_ids",
+        "final_choice_id",
+        "final_offering_academic_info_id",
+        "final_offering_id",
+        "final_admission_path_id",
+        "final_review_total",
+    }
+)
+#: Cột chèn của ``admission_review_row`` (mọi cột trừ ``id`` / ``run_id`` và :data:`ROW_COLUMNS_NOT_EVALUATED`) — MỌI dòng đưa vào
+#: :func:`insert_rows` phải có ĐÚNG tập khoá này (= ``admission_review_rules.ReviewRow.column_values``; test khoá bằng nhau).
+ROW_INSERT_COLUMNS: Tuple[str, ...] = tuple(
+    c.name for c in W.__table__.columns if c.name not in ("id", "run_id") and c.name not in ROW_COLUMNS_NOT_EVALUATED
+)
 
 
 class RowColumnsMismatch(ValueError):

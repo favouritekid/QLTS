@@ -19,8 +19,19 @@ S1 "lần xét theo danh sách" thêm ba cột vào ``admission_review_session``
 chỉ các em trong ``admission_review_session_member``; chọn lúc tạo, không bao giờ đổi — trigger ở ``admission_review_member_ddl``)
 và cặp ``old_decision_number`` / ``old_decision_date`` (chỉ ghi nhớ; cùng có hoặc cùng trống; chỉ lần xét ``list``).
 
-Cột người dùng (người tạo / huỷ lần xét, người lưu sàn, người chạy): khoá ngoại ``user.id`` **RESTRICT** + nhóm ``BLOCK_ACTOR``
-ở ``app/services/user_deletion_policy.py``.
+S2 "Ban thư ký quyết, Admin điều chỉnh, rồi khoá" (migration ``s2lock20261229``; trigger ở ``admission_review_lock_ddl``) thêm:
+
+* lần xét: trạng thái ``locked`` (chỉ lần xét ``list``) kèm bộ ba ``lock_run_id`` / ``locked_by_user_id`` / ``locked_at``, có đủ khi và chỉ
+  khi đang khoá; bộ ba ``unlocked_by_user_id`` / ``unlocked_at`` / ``unlock_reason`` = lần mở khoá gần nhất. Khoá ngoại GHÉP (lượt khoá, lần
+  xét) ⇒ lượt khoá phải của CHÍNH lần xét. Lượt cũng trỏ lần xét, nên khoá ngoại ấy dựng SAU khi có cả hai bảng (``use_alter``).
+* lượt: loại ``proposal`` (đề xuất; ``based_on_run_id`` = lượt kiểm, ``selection_cutoff_id`` = số lựa chọn lớn nhất đã đọc) và ``lock``
+  (``based_on_run_id`` = đề xuất). ``selection_cutoff_id`` không có khoá ngoại: nó chỉ là mốc so lớn hơn / nhỏ hơn.
+* dòng: ``seat_ties`` (nhóm bằng điểm ở chỗ cuối của từng giới hạn) và kết quả cuối (``outcome``, ``decision_source``, ``selection_ids``,
+  năm cột ``final_*``) mà chỉ dòng của lượt ``lock`` mới có. ``final_*`` không có khoá ngoại: dòng là ảnh chụp, và khoá ngoại sẽ bắt câu
+  ghi chờ dòng nguyện vọng / học vụ mà người khác đang giữ.
+
+Cột người dùng (người tạo / huỷ / khoá / mở khoá lần xét, người lưu sàn, người chạy): khoá ngoại ``user.id`` **RESTRICT** + nhóm
+``BLOCK_ACTOR`` ở ``app/services/user_deletion_policy.py``.
 
 Bất biến "lần xét đã huỷ không sửa, không xoá; sàn chỉ ghi khi lần xét nháp; lượt chạy chỉ đi tới; lượt / dòng đã xong không sửa,
 không xoá" ở TRIGGER (``app/models/admission_review_ddl.py`` — tầng chủ sở hữu, bắt cả SQL tay). Ràng buộc dữ liệu ở CHECK / UNIQUE /
@@ -51,8 +62,10 @@ from .base import Base
 
 # ── Danh mục giá trị (hợp đồng API bản 4 §4) ───────────────────────────────────────────────────────────────────────────
 REVIEW_SESSION_DRAFT = "draft"
+#: Đang khoá: kết quả đứng yên, các em trúng đang giữ chỗ. Quay về ``draft`` bằng mở khoá; muốn huỷ thì mở khoá trước.
+REVIEW_SESSION_LOCKED = "locked"
 REVIEW_SESSION_CANCELLED = "cancelled"
-REVIEW_SESSION_STATUSES = (REVIEW_SESSION_DRAFT, REVIEW_SESSION_CANCELLED)  # C nới ``locked``, ``signed``
+REVIEW_SESSION_STATUSES = (REVIEW_SESSION_DRAFT, REVIEW_SESSION_LOCKED, REVIEW_SESSION_CANCELLED)
 
 #: Phạm vi của lần xét (S1): ``year`` = mọi hồ sơ của năm (như trước S1); ``list`` = đúng danh sách thành viên. MỘT nguồn cho CHECK
 #: dưới, luật thuần (``admission_review_rules``), schema API và cổng xem ở ``deps.py``.
@@ -63,7 +76,11 @@ REVIEW_SCOPE_KINDS = (REVIEW_SCOPE_YEAR, REVIEW_SCOPE_LIST)
 OLD_DECISION_NUMBER_MAX = 100
 
 REVIEW_RUN_KIND_EVALUATE = "evaluate"
-REVIEW_RUN_KINDS = (REVIEW_RUN_KIND_EVALUATE,)  # C nới ``proposal``, ``lock``
+#: Đề xuất của Ban thư ký: chụp số liệu vào và mốc lựa chọn; không có dòng nào (dựng lại được từ lượt kiểm + các lựa chọn).
+REVIEW_RUN_KIND_PROPOSAL = "proposal"
+#: Lượt khoá: mỗi em một dòng mang kết quả cuối.
+REVIEW_RUN_KIND_LOCK = "lock"
+REVIEW_RUN_KINDS = (REVIEW_RUN_KIND_EVALUATE, REVIEW_RUN_KIND_PROPOSAL, REVIEW_RUN_KIND_LOCK)
 
 REVIEW_RUN_QUEUED = "queued"
 REVIEW_RUN_RUNNING = "running"
@@ -93,8 +110,20 @@ ETHNIC_PRIORITY_STATES = (
     ETHNIC_UNDETERMINED,
 )
 
+#: Kết quả cuối của một em ở lượt khoá.
+REVIEW_OUTCOME_ADMITTED = "admitted"
+REVIEW_OUTCOME_EXCLUDED = "excluded"
+REVIEW_OUTCOMES = (REVIEW_OUTCOME_ADMITTED, REVIEW_OUTCOME_EXCLUDED)
+
+#: Ai quyết kết quả cuối ấy: máy xét, Ban thư ký hay Admin.
+DECISION_SOURCE_MACHINE = "machine"
+DECISION_SOURCE_SECRETARY = "secretary"
+DECISION_SOURCE_ADMIN = "admin"
+DECISION_SOURCES = (DECISION_SOURCE_MACHINE, DECISION_SOURCE_SECRETARY, DECISION_SOURCE_ADMIN)
+
 # ── Chữ CHECK — MỘT bản; migration chép nguyên (test lock-in so theo tên) ──────────────────────────────────────────────
-CHECK_SESSION_STATUS = "status IN ('draft','cancelled')"
+#: Viết bằng ``OR``: lý do ở :data:`CHECK_SESSION_SCOPE_KIND`. Chữ cũ (``IN``, hai trạng thái) ở migration ``gd2b20261121``.
+CHECK_SESSION_STATUS = "status = 'draft' OR status = 'locked' OR status = 'cancelled'"
 CHECK_SESSION_SEQ_NO = "seq_no > 0"
 CHECK_SESSION_VERSION = "version >= 1"
 #: ``cancelled`` ⇔ ba cột huỷ có giá trị và lý do không trắng (đặc tả §4.2).
@@ -117,10 +146,32 @@ CHECK_SESSION_OLD_DECISION_PAIR = (
 )
 #: Chỉ lần xét theo danh sách mới gắn được Quyết định cũ.
 CHECK_SESSION_OLD_DECISION_SCOPE = "scope_kind = 'list' OR old_decision_number IS NULL"
+#: ``locked`` ⇔ có đủ lượt khoá, người khoá, giờ khoá.
+CHECK_SESSION_LOCKED = (
+    "(status = 'locked' AND lock_run_id IS NOT NULL AND locked_by_user_id IS NOT NULL AND locked_at IS NOT NULL) "
+    "OR (status <> 'locked' AND lock_run_id IS NULL AND locked_by_user_id IS NULL AND locked_at IS NULL)"
+)
+#: Chỉ lần xét theo danh sách mới khoá được.
+CHECK_SESSION_LOCKED_SCOPE = "status <> 'locked' OR scope_kind = 'list'"
+#: Ba cột của lần mở khoá gần nhất cùng có hoặc cùng trống; lý do không trắng.
+CHECK_SESSION_UNLOCKED = (
+    "(unlocked_by_user_id IS NULL AND unlocked_at IS NULL AND unlock_reason IS NULL) "
+    "OR (unlocked_by_user_id IS NOT NULL AND unlocked_at IS NOT NULL AND unlock_reason IS NOT NULL "
+    "AND btrim(unlock_reason) <> '')"
+)
 
 CHECK_FLOOR_SCORE = "floor_score >= 0"
 
-CHECK_RUN_KIND = "kind IN ('evaluate')"
+#: Chữ cũ (``IN``, một loại) ở migration ``gd2b20261121``.
+CHECK_RUN_KIND = "kind = 'evaluate' OR kind = 'proposal' OR kind = 'lock'"
+#: Mỗi loại lượt đòi đúng bộ cột của nó: lượt kiểm trống cả hai; đề xuất đủ cả hai (mốc 0 = chưa có lựa chọn nào); lượt khoá chỉ có
+#: lượt dựa vào. Loại của lượt dựa vào và "cùng lần xét" do trigger và khoá ngoại ghép giữ.
+CHECK_RUN_BASED_ON = (
+    "(kind = 'evaluate' AND based_on_run_id IS NULL AND selection_cutoff_id IS NULL) "
+    "OR (kind = 'proposal' AND based_on_run_id IS NOT NULL AND selection_cutoff_id IS NOT NULL "
+    "AND selection_cutoff_id >= 0) "
+    "OR (kind = 'lock' AND based_on_run_id IS NOT NULL AND selection_cutoff_id IS NULL)"
+)
 CHECK_RUN_STATUS = "status IN ('queued','running','done','failed')"
 #: [ĐX — L1] "CHECK theo trạng thái" (đặc tả §4.2) viết thành bảng kéo theo — trạng thái lạ do ``CHECK_RUN_STATUS`` bắt, không
 #: do ràng buộc này. ``failed`` chỉ tới từ ``running`` (trigger) ⇒ có ``started_at``; ``summary`` / ``quota_view`` chỉ có khi ``done``
@@ -167,14 +218,36 @@ CHECK_ROW_PRIOR_YEAR_FINDINGS_ARRAY = "jsonb_typeof(prior_year_findings) = 'arra
 CHECK_ROW_PROFILE_CONDITION = (
     "tab <> 'ineligible' OR per_choice <> '[]' OR (ethnic_priority_state IS NULL AND review_total IS NULL)"
 )
+CHECK_ROW_SEAT_TIES = "jsonb_typeof(seat_ties) = 'object'"
+CHECK_ROW_DECISION_SOURCE = (
+    "decision_source IS NULL OR decision_source = 'machine' OR decision_source = 'secretary' "
+    "OR decision_source = 'admin'"
+)
+#: Kết quả cuối: trống cả tám cột (dòng của lượt kiểm); ``excluded`` có người quyết và lựa chọn đã dùng nhưng không nguyện vọng cuối;
+#: ``admitted`` đủ cả năm cột ``final_*``. Có ``outcome IS NOT NULL`` đứng trước vì so sánh với NULL ra NULL, mà CHECK coi NULL là ĐẠT.
+CHECK_ROW_OUTCOME = (
+    "(outcome IS NULL AND decision_source IS NULL AND selection_ids IS NULL AND final_choice_id IS NULL "
+    "AND final_offering_academic_info_id IS NULL AND final_offering_id IS NULL "
+    "AND final_admission_path_id IS NULL AND final_review_total IS NULL) "
+    "OR (outcome IS NOT NULL AND outcome = 'excluded' AND decision_source IS NOT NULL AND selection_ids IS NOT NULL "
+    "AND final_choice_id IS NULL AND final_offering_academic_info_id IS NULL AND final_offering_id IS NULL "
+    "AND final_admission_path_id IS NULL AND final_review_total IS NULL) "
+    "OR (outcome IS NOT NULL AND outcome = 'admitted' AND decision_source IS NOT NULL AND selection_ids IS NOT NULL "
+    "AND final_choice_id IS NOT NULL AND final_offering_academic_info_id IS NOT NULL "
+    "AND final_offering_id IS NOT NULL AND final_admission_path_id IS NOT NULL AND final_review_total IS NOT NULL)"
+)
 
 ACTIVE_RUN_WHERE = "status IN ('queued','running')"
+#: Vế ``WHERE`` của chỉ mục "em này trúng ở lượt khoá nào".
+ADMITTED_ROW_WHERE = "outcome = 'admitted'"
 
 
 class AdmissionReviewSession(Base):
     __tablename__ = "admission_review_session"
 
-    id = Column(Integer, primary_key=True)
+    # ``autoincrement=True`` phải ghi rõ: ``id`` là một vế của khoá ngoại ghép (lượt khoá, lần xét), mà SQLAlchemy mặc định coi khoá chính
+    # nằm trong khoá ngoại là không tự tăng ⇒ thiếu nó thì mất ``SERIAL`` và không tạo được lần xét nào.
+    id = Column(Integer, primary_key=True, autoincrement=True)
     academic_year = Column(Integer, nullable=False)  # năm tuyển sinh — KHÔNG BAO GIỜ đổi (trigger)
     admission_round_id = Column(Integer, nullable=False)
     seq_no = Column(Integer, nullable=False)  # số nội bộ trong năm; tăng cả với lần xét đã huỷ
@@ -190,6 +263,13 @@ class AdmissionReviewSession(Base):
     scope_kind = Column(String(10), nullable=False, default=REVIEW_SCOPE_YEAR, server_default=text("'year'"))
     old_decision_number = Column(String(OLD_DECISION_NUMBER_MAX), nullable=True)
     old_decision_date = Column(Date, nullable=True)
+    # S2 — cũng đứng CUỐI bảng. Ba cột đầu có đủ khi và chỉ khi đang khoá; ba cột sau là lần mở khoá gần nhất.
+    lock_run_id = Column(Integer, nullable=True)
+    locked_by_user_id = Column(Integer, nullable=True)
+    locked_at = Column(DateTime(timezone=True), nullable=True)
+    unlocked_by_user_id = Column(Integer, nullable=True)
+    unlocked_at = Column(DateTime(timezone=True), nullable=True)
+    unlock_reason = Column(Text, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("academic_year", "seq_no", name="uq_admission_review_session_year_seq"),
@@ -203,6 +283,9 @@ class AdmissionReviewSession(Base):
         CheckConstraint(CHECK_SESSION_SCOPE_KIND, name="ck_admission_review_session_scope_kind"),
         CheckConstraint(CHECK_SESSION_OLD_DECISION_PAIR, name="ck_admission_review_session_old_decision_pair"),
         CheckConstraint(CHECK_SESSION_OLD_DECISION_SCOPE, name="ck_admission_review_session_old_decision_scope"),
+        CheckConstraint(CHECK_SESSION_LOCKED, name="ck_admission_review_session_locked"),
+        CheckConstraint(CHECK_SESSION_LOCKED_SCOPE, name="ck_admission_review_session_locked_scope"),
+        CheckConstraint(CHECK_SESSION_UNLOCKED, name="ck_admission_review_session_unlocked"),
         ForeignKeyConstraint(
             ["academic_year"],
             ["admission_quota_table.academic_year"],
@@ -220,6 +303,21 @@ class AdmissionReviewSession(Base):
         ),
         ForeignKeyConstraint(
             ["cancelled_by_user_id"], ["user.id"], ondelete="RESTRICT", name="fk_admission_review_session_cancelled_by"
+        ),
+        # Lượt khoá phải của CHÍNH lần xét. Lượt đã trỏ lần xét ⇒ hai bảng trỏ lẫn nhau: ``use_alter`` dựng khoá ngoại này bằng
+        # ``ALTER TABLE`` sau khi có cả hai bảng (và gỡ nó trước khi xoá bảng), nên phép xếp bảng không gặp vòng.
+        ForeignKeyConstraint(
+            ["lock_run_id", "id"],
+            ["admission_review_run.id", "admission_review_run.session_id"],
+            ondelete="RESTRICT",
+            name="fk_admission_review_session_lock_run",
+            use_alter=True,
+        ),
+        ForeignKeyConstraint(
+            ["locked_by_user_id"], ["user.id"], ondelete="RESTRICT", name="fk_admission_review_session_locked_by"
+        ),
+        ForeignKeyConstraint(
+            ["unlocked_by_user_id"], ["user.id"], ondelete="RESTRICT", name="fk_admission_review_session_unlocked_by"
         ),
         Index("ix_admission_review_session_created_by_user_id", "created_by_user_id"),
         Index("ix_admission_review_session_cancelled_by_user_id", "cancelled_by_user_id"),
@@ -292,14 +390,26 @@ class AdmissionReviewRun(Base):
     summary = Column(JSONB(none_as_null=True), nullable=True)
     quota_view = Column(JSONB(none_as_null=True), nullable=True)
     error_code = Column(String(100), nullable=True)
+    # S2 — đứng CUỐI bảng (migration thêm bằng ALTER TABLE).
+    based_on_run_id = Column(Integer, nullable=True)  # đề xuất ⇒ lượt kiểm; lượt khoá ⇒ đề xuất; lượt kiểm ⇒ trống
+    selection_cutoff_id = Column(Integer, nullable=True)  # KHÔNG khoá ngoại — xem docstring module
 
     __table_args__ = (
+        # Đích của hai khoá ngoại ghép "cùng lần xét": lượt khoá của lần xét, lượt dựa vào.
+        UniqueConstraint("id", "session_id", name="uq_admission_review_run_id_session"),
         CheckConstraint(CHECK_RUN_KIND, name="ck_admission_review_run_kind"),
         CheckConstraint(CHECK_RUN_STATUS, name="ck_admission_review_run_status"),
         CheckConstraint(CHECK_RUN_STATE_COLUMNS, name="ck_admission_review_run_state_columns"),
         CheckConstraint(CHECK_RUN_DURATION, name="ck_admission_review_run_duration"),
+        CheckConstraint(CHECK_RUN_BASED_ON, name="ck_admission_review_run_based_on"),
         ForeignKeyConstraint(
             ["session_id"], ["admission_review_session.id"], ondelete="RESTRICT", name="fk_admission_review_run_session"
+        ),
+        ForeignKeyConstraint(
+            ["based_on_run_id", "session_id"],
+            ["admission_review_run.id", "admission_review_run.session_id"],
+            ondelete="RESTRICT",
+            name="fk_admission_review_run_based_on",
         ),
         ForeignKeyConstraint(
             ["requested_by_user_id"], ["user.id"], ondelete="RESTRICT", name="fk_admission_review_run_requested_by"
@@ -354,6 +464,19 @@ class AdmissionReviewRow(Base):
     # dần rồi căn cứ; KHÔNG mã hồ sơ cũ, họ tên, CCCD. Rỗng ⇔ không có cờ A13. Vào ``row_hash`` (L2).
     prior_year_findings = Column(JSONB, nullable=False, server_default=text("'[]'"))
     row_hash = Column(String(64), nullable=False)
+    # S2 — đứng CUỐI bảng (migration thêm bằng ALTER TABLE). ``seat_ties``: {giới hạn: {seats, tied}} khi em nằm trong nhóm bằng điểm ở
+    # chỗ cuối của giới hạn ấy; ``{}`` = không nhóm nào.
+    seat_ties = Column(JSONB, nullable=False, server_default=text("'{}'"))
+    # Kết quả cuối — chỉ dòng của lượt ``lock`` (trigger dòng). Năm cột ``final_*`` chép từ ĐÚNG một phần tử ``per_choice`` của dòng này;
+    # KHÔNG khoá ngoại — xem docstring module.
+    outcome = Column(String(20), nullable=True)
+    decision_source = Column(String(20), nullable=True)
+    selection_ids = Column(ARRAY(Integer), nullable=True)  # mọi lựa chọn đã dùng để ra kết quả; không dùng dòng nào ⇒ mảng rỗng
+    final_choice_id = Column(Integer, nullable=True)
+    final_offering_academic_info_id = Column(Integer, nullable=True)
+    final_offering_id = Column(Integer, nullable=True)
+    final_admission_path_id = Column(Integer, nullable=True)
+    final_review_total = Column(Numeric(5, 2), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("run_id", "profile_id", name="uq_admission_review_row_run_profile"),
@@ -368,8 +491,15 @@ class AdmissionReviewRow(Base):
             CHECK_ROW_PRIOR_YEAR_FINDINGS_ARRAY, name="ck_admission_review_row_prior_year_findings_array"
         ),
         CheckConstraint(CHECK_ROW_PROFILE_CONDITION, name="ck_admission_review_row_profile_condition"),
+        CheckConstraint(CHECK_ROW_SEAT_TIES, name="ck_admission_review_row_seat_ties"),
+        CheckConstraint(CHECK_ROW_DECISION_SOURCE, name="ck_admission_review_row_decision_source"),
+        CheckConstraint(CHECK_ROW_OUTCOME, name="ck_admission_review_row_outcome"),
         ForeignKeyConstraint(
             ["run_id"], ["admission_review_run.id"], ondelete="RESTRICT", name="fk_admission_review_row_run"
+        ),
+        # "Em này đang giữ chỗ ở lần xét nào" — hỏi theo hồ sơ, chỉ các dòng trúng.
+        Index(
+            "ix_admission_review_row_admitted_profile", "profile_id", postgresql_where=text(ADMITTED_ROW_WHERE)
         ),
     )
 

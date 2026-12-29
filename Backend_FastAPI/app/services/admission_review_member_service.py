@@ -29,7 +29,12 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from app import models
-from app.models.admission_review import REVIEW_SCOPE_KINDS, REVIEW_SCOPE_LIST, REVIEW_SESSION_DRAFT
+from app.models.admission_review import (
+    REVIEW_SCOPE_KINDS,
+    REVIEW_SCOPE_LIST,
+    REVIEW_SESSION_CANCELLED,
+    REVIEW_SESSION_DRAFT,
+)
 from app.models.admission_review_member import REVIEW_MEMBER_LIMIT
 from app.repositories import admission_review_member_repository as repo
 from app.repositories import admission_review_repository as review_repo
@@ -187,7 +192,7 @@ async def _member_views(
             document_names=names,
             can_remove=can_remove,
             in_other_draft=int(m.profile_id) in elsewhere,
-            session_open=session.status == REVIEW_SESSION_DRAFT,
+            session_status=str(session.status),
         )
         for m in members
     ]
@@ -229,20 +234,23 @@ def _stale_text(board: MemberBoard, input_texts: Tuple[str, str], rule_texts: Tu
 
 
 def board_notice(board: MemberBoard) -> Optional[str]:
-    """Câu băng cảnh báo. Lần xét đã huỷ ⇒ không băng."""
+    """Câu băng cảnh báo. Lần xét đã khoá (kết quả đứng yên) hoặc đã huỷ ⇒ không băng."""
     if board.session.status != REVIEW_SESSION_DRAFT:
         return None
     return _stale_text(board, NOTICE_INPUT_OUTDATED, NOTICE_RULE_OUTDATED)
 
 
 def export_blocked_text(board: MemberBoard) -> Optional[str]:
-    """Vì sao chưa tải được; ``None`` = tải được. MỘT nguồn cho ``can_export`` của M1 và cổng 409 của M3."""
-    if board.session.status != REVIEW_SESSION_DRAFT:
+    """Vì sao chưa tải được; ``None`` = tải được. MỘT nguồn cho ``can_export`` của M1 và cổng 409 của M3. Lần xét ĐANG KHOÁ vẫn tải được và
+    không bị báo cũ: kết quả đã đứng yên, đòi kiểm lại là đòi việc không làm được."""
+    if board.session.status == REVIEW_SESSION_CANCELLED:
         return EXPORT_BLOCKED_CANCELLED
     if not board.items:
         return EXPORT_BLOCKED_EMPTY
     if board.run is None:
         return EXPORT_BLOCKED_NOT_CHECKED
+    if board.session.status != REVIEW_SESSION_DRAFT:
+        return None
     return _stale_text(board, EXPORT_BLOCKED_INPUT_OUTDATED, EXPORT_BLOCKED_RULE_OUTDATED)
 
 
