@@ -1071,8 +1071,8 @@ DAU_CU=$(eval "$PSQL -c \"SELECT $CHU_THICH FROM pg_database WHERE datname = cur
 HOI="($PSQL -c \"SELECT 'dang-chay' FROM pg_stat_activity WHERE application_name LIKE 'khoi-phuc-%' LIMIT 1\" \
 -c \"SELECT CASE $CHU_THICH WHEN md5('$DAU') THEN 'xong' WHEN '$DAU_CU' THEN 'nguyen' ELSE 'luot-khac' END FROM pg_database WHERE datname = current_database()\" < /dev/null)"
 # Để hỏi từ cửa sổ khác, khi khoá đã nhả: một lượt deploy hay đổi bản chen vào thì đổi được lược đồ mà không đụng tới dấu. Lượt nào cũng để
-# lại một trong hai tệp này trước khi đổi gì, nên có tệp mới hơn lúc này là không dựa vào dấu được nữa.
-HOI_LAI="if [ -n \"\$(find $PWD/backups /opt/qlts-ops/rollback -maxdepth 1 \( -name '*.trang-thai' -o -name last-switch \) -newermt $(date +@%s.%N) || echo loi)\" ]; then echo luot-khac; else $HOI; fi"
+# lại một trong hai tệp này trước khi đổi gì, nên có tệp mới hơn lúc này, hay không tìm được, là không dựa vào dấu được nữa.
+HOI_LAI="if MOI_HON=\$(find $PWD/backups /opt/qlts-ops/rollback -maxdepth 1 \( -name '*.trang-thai' -o -name last-switch \) -newermt $(date +@%s.%N)) && [ -z \"\$MOI_HON\" ]; then $HOI; else echo luot-khac; fi"
 # Khối này đỏ là đóng luôn cửa sổ, tức là nhả khoá: một lượt khác có thể chen vào, ứng dụng có thể được mở lại và có ghi mới. Nên không
 # chạy thẳng lại nó, mà đo và đối soát lại từ đầu.
 TU_DAU="làm lại TỪ ĐẦU: từ Step 0, hoặc từ bước 0 mà deploy.sh in ra nếu tới đây từ đó"
