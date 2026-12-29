@@ -49,8 +49,6 @@ export type SelectionKindRead = z.infer<typeof selectionKindReadSchema>
 
 /** Owner C6: hai loại bắt buộc lý do. */
 export const SELECTION_KINDS_REASON_REQUIRED: readonly SelectionKind[] = ["exclude_this_session", "defer_supplement"]
-/** Cờ "ngành / loại hình đang ngừng" của dòng kết quả GĐ2-B (QĐB:18). */
-export const INACTIVE_FLAGS = ["offering_inactive", "major_inactive"] as const
 
 export const NOTE_MAX_LENGTH = 500
 
@@ -138,15 +136,3 @@ export const selectionHistorySchema = z.object({
   items: z.array(selectionSchema),
 })
 export type SelectionHistory = z.infer<typeof selectionHistorySchema>
-
-/**
- * Phần của MỘT dòng kết quả lần xét mà ô chọn cần (dòng do route kết quả của GĐ2-B trả — lát L4, chưa có). `applicable_kinds`
- * là danh sách loại MÁY CHỦ cho phép với dòng (`admission_review_selection_service.applicable_selection_kinds`) — giao diện không
- * tự suy.
- */
-export interface SelectionRowInput {
-  profile_id: number
-  row_hash: string
-  flags: readonly string[]
-  applicable_kinds: readonly SelectionKind[]
-}
