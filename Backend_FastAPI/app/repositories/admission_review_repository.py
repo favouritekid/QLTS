@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 from decimal import Decimal
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
 from sqlalchemy import case, delete, func, insert, select, text, update
 from sqlalchemy.dialects.postgresql import aggregate_order_by
@@ -33,6 +33,7 @@ Executor = Union[AsyncSession, AsyncConnection]
 S = models.AdmissionReviewSession
 M = models.AdmissionReviewSessionMember
 F = models.AdmissionReviewFloor
+C = models.AdmissionReviewSessionCap
 R = models.AdmissionReviewRun
 W = models.AdmissionReviewRow
 
@@ -254,6 +255,42 @@ async def sessions_with_floor_for_academic_info(db: Executor, academic_info_id: 
             )
         ).all()
     )
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Số tối đa: số em của từng ngành trên Quyết định cũ (S2)
+# ---------------------------------------------------------------------------------------------------------------------
+class SessionCaps(NamedTuple):
+    """Số trên Quyết định cũ của MỘT lần xét. ``by_academic_info``: {học vụ: số}, dùng để xếp hạng. ``by_label``: (tên, số) của ngành trên
+    giấy không còn học vụ, chỉ để cộng tổng."""
+
+    by_academic_info: Dict[int, int]
+    by_label: Tuple[Tuple[str, int], ...]
+
+
+NO_SESSION_CAPS = SessionCaps({}, ())
+
+
+async def caps_by_session(db: Executor, session_ids: Sequence[int]) -> Dict[int, SessionCaps]:
+    """Số tối đa đang lưu của từng lần xét, cả hai dạng; MỘT câu cho mọi lần xét. Lần xét không có số nào không có khoá. Dùng cho cả bộ nạp
+    (trong ảnh chụp) lẫn các đường đọc."""
+    ids = sorted({int(i) for i in session_ids})
+    if not ids:
+        return {}
+    out: Dict[int, Tuple[Dict[int, int], List[Tuple[str, int]]]] = {}
+    for sid, ai_id, label, n in (
+        await db.execute(
+            select(C.session_id, C.offering_academic_info_id, C.major_label, C.max_admissions)
+            .where(C.session_id.in_(ids))
+            .order_by(C.session_id, C.id)
+        )
+    ).all():
+        by_academic_info, by_label = out.setdefault(int(sid), ({}, []))
+        if ai_id is not None:
+            by_academic_info[int(ai_id)] = int(n)
+        else:
+            by_label.append((label, int(n)))
+    return {sid: SessionCaps(by_ai, tuple(by_label)) for sid, (by_ai, by_label) in out.items()}
 
 
 # ---------------------------------------------------------------------------------------------------------------------

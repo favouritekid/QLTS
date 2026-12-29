@@ -18,6 +18,8 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
+from app.repositories.admission_review_repository import ROW_INSERT_COLUMNS
+
 ROW_HASH = "a" * 64
 
 
@@ -169,6 +171,11 @@ async def dung_lan_xet_da_khoa(
     for e in em:
         await _dong(c, khoa, e, e.outcome)
     await _xong(c, khoa)
+    await _chuyen_khoa(c, sid, khoa, nguoi_khoa)
+    return LanXetDaKhoa(sid, so, nam, kiem, de_xuat, khoa, nguoi_de_xuat, nguoi_khoa, tuple(em))
+
+
+async def _chuyen_khoa(c, sid: int, khoa: int, nguoi_khoa: int) -> None:
     await c.execute(
         text(
             "UPDATE admission_review_session SET status = 'locked', lock_run_id = :r, locked_by_user_id = :u, locked_at = clock_timestamp() "
@@ -177,7 +184,46 @@ async def dung_lan_xet_da_khoa(
         {"r": khoa, "u": nguoi_khoa, "s": sid},
     )
     assert await _mot(c, "SELECT status FROM admission_review_session WHERE id = :s", s=sid) == "locked"
-    return LanXetDaKhoa(sid, so, nam, kiem, de_xuat, khoa, nguoi_de_xuat, nguoi_khoa, tuple(em))
+
+
+async def khoa_tu_luot_kiem(
+    c, kiem: int, *, nhan: Optional[Sequence[int]] = None, quyet_dinh_cu: Optional[Dict[str, str]] = None,
+    nguoi_de_xuat: Optional[int] = None, nguoi_khoa: Optional[int] = None,
+) -> LanXetDaKhoa:
+    """Khoá một lần xét CÓ SẴN từ lượt kiểm ``kiem`` mà máy xét thật đã chạy: số liệu vào của đề xuất là đúng thứ phần mềm đã chụp (cộng
+    ``quyet_dinh_cu``), dòng khoá chép từ dòng kiểm. ``nhan`` = hồ sơ được nhận; mặc định mọi em máy xét xếp thẳng (tab ``auto``). Bảng chỉ
+    tiêu phải khoá TRƯỚC lượt kiểm: khoá sau thì phiên bản bảng đã khác số đã chụp."""
+    sid, dau_vao = (await c.execute(text("SELECT session_id, inputs FROM admission_review_run WHERE id = :r"), {"r": kiem})).one()
+    dau_vao = json.loads(dau_vao) if isinstance(dau_vao, str) else dict(dau_vao)
+    nam, so = (await c.execute(text("SELECT academic_year, seq_no FROM admission_review_session WHERE id = :s"), {"s": sid})).one()
+    nguoi_de_xuat = nguoi_de_xuat or await _nguoi_gia(c, "de_xuat")
+    nguoi_khoa = nguoi_khoa or await _nguoi_gia(c, "khoa")
+    if nhan is None:
+        nhan = (await c.execute(text("SELECT profile_id FROM admission_review_row WHERE run_id = :r AND tab = 'auto'"), {"r": kiem})).scalars().all()
+    await biet_pham_vi(c)
+    dau_vao["old_decision"] = quyet_dinh_cu
+    moc = await _mot(c, "SELECT coalesce(max(id), 0) FROM admission_review_selection WHERE session_id = :s", s=sid)
+    de_xuat = await _luot(c, sid, "proposal", nguoi_de_xuat, dau_vao, dua_vao=kiem, moc=moc)
+    await _xong(c, de_xuat)
+    khoa = await _luot(c, sid, "lock", nguoi_khoa, dau_vao, dua_vao=de_xuat)
+    chep = ", ".join('"%s"' % x for x in ROW_INSERT_COLUMNS)
+    cuoi = {
+        "final_choice_id": "considered_choice_id", "final_offering_academic_info_id": "considered_offering_academic_info_id",
+        "final_offering_id": "considered_offering_id", "final_admission_path_id": "considered_admission_path_id",
+        "final_review_total": "review_total",
+    }
+    await c.execute(
+        text(
+            "INSERT INTO admission_review_row (run_id, %s, outcome, decision_source, selection_ids, %s) "
+            "SELECT :khoa, %s, CASE WHEN profile_id = ANY(:nhan) THEN 'admitted' ELSE 'excluded' END, 'machine', CAST('{}' AS integer[]), %s "
+            "FROM admission_review_row WHERE run_id = :kiem"
+            % (chep, ", ".join(cuoi), chep, ", ".join("CASE WHEN profile_id = ANY(:nhan) THEN %s END" % x for x in cuoi.values()))
+        ),
+        {"khoa": khoa, "kiem": kiem, "nhan": sorted(int(p) for p in nhan)},
+    )
+    await _xong(c, khoa)
+    await _chuyen_khoa(c, sid, khoa, nguoi_khoa)
+    return LanXetDaKhoa(sid, so, nam, kiem, de_xuat, khoa, nguoi_de_xuat, nguoi_khoa)
 
 
 async def mo_khoa(c, lx: LanXetDaKhoa, *, nguoi: Optional[int] = None) -> None:

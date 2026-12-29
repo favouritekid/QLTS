@@ -63,7 +63,13 @@ from app.repositories import admission_review_repository as review_repo
 from app.repositories.council_candidate_repository import read_only_transaction
 from app.services import admission_review_errors as errors
 from app.services.admission_quota_table_service import quota_fingerprint_of
-from app.services.admission_review_rules import SessionInputs, floors_snapshot, format_score, quota_table_changed
+from app.services.admission_review_rules import (
+    SessionInputs,
+    floors_snapshot,
+    format_score,
+    quota_table_changed,
+    session_caps_snapshot,
+)
 from app.services.admission_review_rules import input_outdated as rules_input_outdated
 from app.services.admission_review_rules import rule_outdated as rules_rule_outdated
 
@@ -213,16 +219,17 @@ async def quota_table_state(db: AsyncSession, academic_year: int) -> Dict[str, A
 async def read_session_inputs(
     db: Any, sessions: Sequence[Any], *, quota_tables: Mapping[int, Mapping[str, Any]]
 ) -> Dict[int, SessionInputs]:
-    """Đầu vào HIỆN TẠI (danh sách em + điểm sàn + bảng chỉ tiêu) của từng lần xét — MỘT nguồn cho cờ ``input_outdated`` của lượt, số
-    em, và cổng / lý do cũ của lựa chọn. ``quota_tables`` = ``{năm: quota_table_state}`` nơi gọi ĐÃ đọc; năm vắng mặt ⇒ ``None`` (phép
-    so coi là đã đổi). Lần xét toàn năm không đọc gì; có lần xét theo danh sách ⇒ ĐÚNG hai câu cho mọi lần xét (số câu không tăng theo
-    số dòng của trang). Lần xét đã huỷ ⇒ ``floors`` là ``None``: huỷ xoá mọi sàn, nên bảng sàn trống không nói lên sàn lúc huỷ là gì."""
+    """Đầu vào HIỆN TẠI (danh sách em + điểm sàn + số tối đa + bảng chỉ tiêu) của từng lần xét — MỘT nguồn cho cờ ``input_outdated`` của
+    lượt, số em, và cổng / lý do cũ của lựa chọn. ``quota_tables`` = ``{năm: quota_table_state}`` nơi gọi ĐÃ đọc; năm vắng mặt ⇒ ``None``
+    (phép so coi là đã đổi). Lần xét toàn năm không đọc gì; có lần xét theo danh sách ⇒ ĐÚNG ba câu cho mọi lần xét (số câu không tăng
+    theo số dòng của trang). Lần xét đã huỷ ⇒ ``floors`` là ``None``: huỷ xoá mọi sàn, nên bảng sàn trống không nói lên sàn lúc huỷ là gì."""
     out = {int(s.id): SessionInputs(s.scope_kind) for s in sessions}
     years = {int(s.id): int(s.academic_year) for s in sessions}
     ids = sorted(sid for sid, i in out.items() if i.scope_kind == REVIEW_SCOPE_LIST)
     if ids:
         members = await review_repo.active_member_ids(db, ids)
         floors = await review_repo.floors_by_session(db, ids)
+        caps = await review_repo.caps_by_session(db, ids)
         released = {int(s.id) for s in sessions if s.status == REVIEW_SESSION_CANCELLED}
         for sid in ids:
             out[sid] = SessionInputs(
@@ -230,6 +237,7 @@ async def read_session_inputs(
                 tuple(members.get(sid, ())),
                 None if sid in released else tuple(floors_snapshot(dict(floors.get(sid, ())))),
                 quota_tables.get(years[sid]),
+                tuple(session_caps_snapshot(caps.get(sid, review_repo.NO_SESSION_CAPS).by_academic_info)),
             )
     return out
 

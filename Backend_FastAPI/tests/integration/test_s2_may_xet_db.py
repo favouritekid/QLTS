@@ -1,11 +1,14 @@
 # tests/integration/test_s2_may_xet_db.py
-"""S2 — "Kiểm hồ sơ" của lần xét theo danh sách, chạy trọn lượt trên CSDL thật: em đang giữ chỗ ở lần xét khác đã khoá.
+"""S2 — "Kiểm hồ sơ" của lần xét theo danh sách, chạy trọn lượt trên CSDL thật: em đang giữ chỗ ở lần xét khác đã khoá; số tối đa ghi trên
+Quyết định cũ.
 
 Nền và bộ gieo dùng chung với BT35 (``test_gd2b_bt35_toan_luot_db.py``): ngành ô tô có điểm sàn, mỗi em một nguyện vọng ô tô 24 điểm. Lần
 xét đã khoá dựng qua đủ bốn bước mà trigger cho phép (``tests/fixtures/lan_xet_da_khoa.py``). Mã lý do và tab viết TAY.
 """
 from __future__ import annotations
 
+import json
+from datetime import date
 from decimal import Decimal
 
 import pytest
@@ -14,13 +17,15 @@ from sqlalchemy import text
 
 import app.database as csdl
 from app.database import AsyncSessionLocal
+from app.repositories import admission_review_repository as review_repo
 from app.repositories.council_candidate_repository import read_only_transaction
 from app.services import admission_review_loader as loader
 from app.services import admission_review_member_service as member_service
+from app.services import admission_review_rules as rules
 from app.services import admission_review_run_service as run_service
 from app.services import admission_review_service as review_service
 from app.services import council_candidate_service as candidate_service
-from tests.fixtures.lan_xet_da_khoa import EmLanXet, dung_lan_xet_da_khoa, mo_khoa
+from tests.fixtures.lan_xet_da_khoa import EmLanXet, dung_lan_xet_da_khoa, khoa_bang_chi_tieu, khoa_tu_luot_kiem, mo_khoa
 from tests.integration.test_gd2b_bt35_toan_luot_db import NAM, _ho_so_kieu, _nen
 
 pytestmark = pytest.mark.integration
@@ -70,9 +75,29 @@ async def _kiem(d, sid: int, *, version: int = 3) -> int:
 async def _dong(rid: int) -> dict:
     async with csdl.engine.connect() as conn:
         hang = await conn.execute(
-            text("SELECT profile_id, tab, reason_codes, row_hash FROM admission_review_row WHERE run_id = :r"), {"r": rid}
+            text("SELECT profile_id, tab, reason_codes, seat_ties, row_hash FROM admission_review_row WHERE run_id = :r"), {"r": rid}
         )
         return {r.profile_id: r for r in hang.all()}
+
+
+async def _dau_vao(rid: int) -> dict:
+    async with csdl.engine.connect() as conn:
+        vao = (await conn.execute(text("SELECT inputs FROM admission_review_run WHERE id = :r"), {"r": rid})).scalar_one()
+    return json.loads(vao) if isinstance(vao, str) else vao
+
+
+async def _nhap_so(d, sid: int, hoc_vu=None, theo_ten=None) -> None:
+    """Số trên Quyết định cũ: ``{học vụ: số}`` và ``{tên ngành: số}``."""
+    dong = [(ai, None, n) for ai, n in (hoc_vu or {}).items()] + [(None, ten, n) for ten, n in (theo_ten or {}).items()]
+    async with csdl.engine.begin() as conn:
+        for ai, ten, n in dong:
+            await conn.execute(
+                text(
+                    "INSERT INTO admission_review_session_cap (session_id, offering_academic_info_id, major_label, max_admissions, "
+                    "updated_by_user_id) VALUES (:s, :ai, :ten, :n, :u)"
+                ),
+                {"s": sid, "ai": ai, "ten": ten, "n": n, "u": d["nguoi"]},
+            )
 
 
 # ═══════════════════════════════════════════ chỗ đang giữ ở lần xét khác ═══════════════════════════════════════════
@@ -107,3 +132,73 @@ async def test_may_xet_va_cong_bo_van_ban_doc_cung_mot_cho_dang_giu(d):
     mong_doi = {giu: lx.session_id, **{p: None for p in con_lai}}
     assert {p.profile_id: p.check.held_session_id for p in nap.profiles} == mong_doi
     assert dict(zip(sorted(d["em"]), (k.held_session_id for k in ban_in.check_data), strict=True)) == mong_doi
+
+
+# ═══════════════════════════════════════════ số tối đa trên Quyết định cũ ═══════════════════════════════════════════
+async def test_so_toi_da_gioi_han_cho_cua_nganh_va_duoc_chup_vao_luot(d):
+    """Ba em bằng điểm, ngành còn 500 chỗ nhưng Quyết định cũ chỉ có hai em ⇒ cả ba chờ Ban thư ký quyết theo số tối đa."""
+    sid = await _lan_xet(d, d["em"])
+    await _nhap_so(d, sid, {d["ai"]["oto_cd"]: 2, d["ai"]["duoc_cd"]: 0}, {"Ngành giả Đ": 1, "Ngành giả A": 3})
+    rid = await _kiem(d, sid)
+    dong = (await _dong(rid)).values()
+    assert [(r.tab, r.reason_codes) for r in dong] == [("needs_decision", ["tie_at_session_cap"])] * 3
+    assert [json.loads(r.seat_ties) if isinstance(r.seat_ties, str) else r.seat_ties for r in dong] == [
+        {"session_cap": {"seats": 2, "tied": 3}}
+    ] * 3
+    vao = await _dau_vao(rid)
+    assert vao["session_caps"] == [
+        {"offering_academic_info_id": ai, "max_admissions": n}
+        for ai, n in sorted({d["ai"]["oto_cd"]: 2, d["ai"]["duoc_cd"]: 0}.items())
+    ]
+    assert vao["session_caps_unmatched"] == [
+        {"major_label": "Ngành giả A", "max_admissions": 3}, {"major_label": "Ngành giả Đ", "max_admissions": 1},
+    ]
+
+
+async def test_khoa_duoc_bang_dung_so_lieu_ma_luot_kiem_da_chup(d):
+    """Lúc khoá, trigger dựng lại bằng SQL dấu danh sách, điểm sàn, số tối đa cả hai dạng và Quyết định cũ rồi so từng thứ với bản mà
+    Python đã chụp. Lệch một chữ thì không lần xét nào khoá được ⇒ ca này khoá hai cách viết vào nhau."""
+    async with csdl.engine.begin() as conn:
+        await khoa_bang_chi_tieu(conn, NAM, d["nguoi"])
+    sid = await _lan_xet(d, d["em"])
+    async with AsyncSessionLocal() as db:
+        await review_service.replace_floors(
+            db, sid, version=3, floors=[(d["ai"]["oto_cd"], Decimal("10.5")), (d["ai"]["duoc_cd"], Decimal("7"))], actor_user_id=d["nguoi"]
+        )
+        await member_service.set_old_decision(
+            db, sid, number="0001/QĐ-GIA", signed_on=date(2026, 8, 5), expected_number=None, expected_signed_on=None,
+            actor_user_id=d["nguoi"],
+        )
+        cu = review_service.old_decision_audit(await review_repo.get_session(db, sid))
+        await db.commit()
+    await _nhap_so(d, sid, {d["ai"]["oto_cd"]: 3, d["ai"]["duoc_cd"]: 1}, {"Đông y": 2, "a": 1, "Z": 0, "Âm nhạc": 4})
+    kiem = await _kiem(d, sid, version=4)
+    async with csdl.engine.begin() as conn:
+        lx = await khoa_tu_luot_kiem(conn, kiem, quyet_dinh_cu=cu)  # trigger từ chối thì ném lỗi ngay ở đây
+        giu = await conn.execute(
+            text("SELECT profile_id FROM admission_review_row WHERE run_id = :r AND outcome = 'admitted' ORDER BY 1"), {"r": lx.lock_run_id}
+        )
+        assert giu.scalars().all() == sorted(d["em"])
+
+
+async def test_doi_so_toi_da_thi_luot_thanh_cu_doi_so_cua_nganh_khong_con_hoc_vu_thi_khong(d):
+    sid = await _lan_xet(d, d["em"])
+    await _nhap_so(d, sid, {d["ai"]["oto_cd"]: 3}, {"Ngành giả A": 3})
+    vao = await _dau_vao(await _kiem(d, sid))
+
+    async def cu() -> bool:
+        async with AsyncSessionLocal() as db:
+            return rules.input_outdated(vao, await review_service.session_inputs_of(db, await review_repo.get_session(db, sid)))
+
+    async def sua(cot: str, so: int) -> None:
+        async with csdl.engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE admission_review_session_cap SET max_admissions = :n WHERE session_id = :s AND %s IS NOT NULL" % cot),
+                {"n": so, "s": sid},
+            )
+
+    assert await cu() is False
+    await sua("major_label", 9)
+    assert await cu() is False
+    await sua("offering_academic_info_id", 2)
+    assert await cu() is True
