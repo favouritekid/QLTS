@@ -6013,11 +6013,12 @@ cat "$MAY/moc"
     *) printf 000; exit 6 ;;
 esac
 trang="${!#}"; trang="${trang##*/}"
-# Dịch vụ ghi trong tệp ấy khởi động lại lúc đang tải trang cuối của phép đo trang web, sau khi đã được thấy là chạy liền đủ lâu.
-if [ "$trang" = login ] && [ -s "$MAY/da-do" ] && read -r s 2>/dev/null < "$GOC/hong/khoi-dong-lai-luc-do-trang"; then touch "$MAY/$s"; fi
 [ ! -e "$GOC/hong/dut-$trang" ] || { printf 200; exit 18; }
 grep -q '^running ' "$MAY/nginx" || { printf 000; exit 7; }
 if [ ! -e "$GOC/hong/502-$trang" ] && [ -e "$MAY/nginx-biet-dia-chi" ]; then printf 200; else printf 502; fi
+# Dịch vụ ghi trong tệp ấy khởi động lại (`running`) hay chết hẳn (`exited`) ngay sau khi trang cuối của phép đo trang web trả lời xong,
+# lúc nó đã được thấy là chạy liền đủ lâu.
+if [ "$trang" = login ] && [ -s "$MAY/da-do" ] && read -r s ket 2>/dev/null < "$GOC/hong/doi-luc-do-trang"; then sed -i "s/^running/$ket/" "$MAY/$s"; fi
 """,
     # `compose rm -f` (bỏ MỌI container không chạy) không còn ai gọi; giữ lại để ca về container đã dừng đỏ vì đúng lý do khi
     # có người đưa nó trở về.
@@ -6117,7 +6118,7 @@ case "$*" in
     "image inspect -f {{.Id}} "*) awk -v t="$cuoi" '$1 == t {print $2; co = 1} END {exit !co}' "$MAY/tag" ;;
     "image inspect "*) hong hoi-anh; grep -qxF "$cuoi" "$MAY/anh" ;;
     "tag "*) hong gan-tag; grep -qxF "$2" "$MAY/anh" || exit 1; sed -i "\|^$3 |d" "$MAY/tag"; echo "$3 $2" >> "$MAY/tag"; go_anh_het_ten ;;
-    "restart -t 10 cid-nginx") ghi "docker restart cid-nginx"; : > "$MAY/nginx-biet-dia-chi" ;;
+    "restart -t 10 cid-nginx") ghi "docker restart cid-nginx"; touch "$MAY/nginx"; : > "$MAY/nginx-biet-dia-chi" ;;
     *) echo "docker giả không biết lệnh này: $*" >&2; exit 64 ;;
 esac
 """,
@@ -6332,10 +6333,10 @@ class _MayGia:
         }
 
     def chua_thay_chay_lien(self) -> list[str]:
-        """Dịch vụ ứng dụng mà lượt vừa chạy chưa hề thấy LẦN KHỞI ĐỘNG HIỆN TẠI của nó chạy liền đủ STEADY giây."""
+        """Dịch vụ mà lượt vừa chạy chưa hề thấy LẦN KHỞI ĐỘNG HIỆN TẠI của nó chạy liền đủ STEADY giây."""
         da_do = [dong.split() for dong in _doc(self.goc / "may" / "da-do").splitlines()]
         da_thay = {(s, int(luc_len)) for s, luc_len, luc_hoi in da_do if int(luc_hoi) - int(luc_len) >= self.steady}
-        return [s for s in _NAM_DICH_VU if s != "nginx" and (s, int((self.goc / "may" / s).stat().st_mtime)) not in da_thay]
+        return [s for s in (*_NAM_DICH_VU, *_HAI_CSDL) if (s, int((self.goc / "may" / s).stat().st_mtime)) not in da_thay]
 
     def tron_ban(self, ban: str) -> dict:
         """Trạng thái phải thấy khi máy ở TRỌN một bản. Backend bản mới mang cờ nào cũng được: lược đồ đã ở mốc của nó."""
@@ -6357,7 +6358,7 @@ def _ra(kq: subprocess.CompletedProcess) -> str:
 
 
 def _phai_dat(may: _MayGia, lenh: str, ban: str = "", **cua_so: str) -> subprocess.CompletedProcess:
-    """Chạy `to-old` / `to-new`: thoát 0, báo HOÀN TẤT, máy ở TRỌN bản ấy, và đã thấy cả bốn dịch vụ ứng dụng chạy liền đủ lâu.
+    """Chạy `to-old` / `to-new`: thoát 0, báo HOÀN TẤT, máy ở TRỌN bản ấy, và đã thấy năm dịch vụ cùng hai CSDL chạy liền đủ lâu.
     `ban`: bản phải tới khi dùng tag khác."""
     ban = ban or _BAN_CUA_LENH[lenh]
     kq = may.chay(lenh, **cua_so)
@@ -7495,7 +7496,7 @@ def test_doi_ban_ten_noi_giu_ban_moi_khong_phai_la_tag_lui(tmp_path, lenh):
     _phai_dung_khi_chua_doi_gi(may, "phải ghi hai commit của kho này", lenh, QLTS_ROLLBACK_TAG=f"kept-{may.sha['moi']}")
 
 
-# --- Bốn dịch vụ ứng dụng phải chạy liền được một lúc ---------------------------------------------------------------------------
+# --- Năm dịch vụ và hai CSDL phải chạy liền được một lúc ------------------------------------------------------------------------
 def _may_con_phai_doi_ban(goc: Path, lenh: str, **han: int) -> _MayGia:
     """Máy mà `lenh` còn phải thay đủ năm container mới xong. Ca nào đặt STEADY khác 0 cũng phải chạy cho cả hai lệnh."""
     may = _MayGia(goc)
@@ -7507,7 +7508,7 @@ def _may_con_phai_doi_ban(goc: Path, lenh: str, **han: int) -> _MayGia:
 
 @_can_bash_va_git
 @pytest.mark.parametrize("lenh", ["to-old", "to-new"])
-@pytest.mark.parametrize("dich_vu", ["celery-worker", "celery-beat"])
+@pytest.mark.parametrize("dich_vu", ["celery-worker", "celery-beat", "nginx"])
 def test_doi_ban_dich_vu_chet_lap_thi_khong_bao_xong(tmp_path, dich_vu, lenh):
     """Không có healthcheck thì `up --wait` trả về ngay khi container vừa chạy, và hỏi lúc nào cũng thấy nó đang chạy. Docker đợi 2 giây
     mới trả lời: 2 giây ấy không phải là thời gian dịch vụ đã chạy."""
@@ -7525,7 +7526,7 @@ def test_doi_ban_dich_vu_chet_lap_thi_khong_bao_xong(tmp_path, dich_vu, lenh):
 def test_doi_ban_dich_vu_vua_len_thi_doi_no_chay_lien_du_lau_moi_bao_xong(tmp_path, lenh):
     may = _may_con_phai_doi_ban(tmp_path, lenh, STEADY=5)
     _phai_dat(may, lenh)
-    vua_len = max((tmp_path / "may" / s).stat().st_mtime for s in _NAM_DICH_VU if s != "nginx")
+    vua_len = max((tmp_path / "may" / s).stat().st_mtime for s in _NAM_DICH_VU)
     assert time.time() - vua_len > 4, "script đếm theo giây nguyên, nên liền 5 giây là trên 4 giây thật"
 
 
@@ -7541,14 +7542,19 @@ def test_doi_ban_dich_vu_da_dat_khoi_dong_lai_trong_luc_doi_dich_vu_khac_thi_doi
 
 @_can_bash_va_git
 @pytest.mark.parametrize("lenh", ["to-old", "to-new"])
-def test_doi_ban_dich_vu_khoi_dong_lai_trong_luc_do_trang_web_thi_chua_bao_xong(tmp_path, lenh):
+@pytest.mark.parametrize("dich_vu, ket", [
+    ("celery-worker", "running"), ("nginx", "running"), ("nginx", "exited"), ("postgres", "exited"), ("redis", "running")])
+def test_doi_ban_dich_vu_chet_ngay_sau_phep_do_trang_web_thi_chua_bao_xong(tmp_path, dich_vu, ket, lenh):
+    """Trang cuối vừa trả lời xong thì nó chết: hai trang ấy không nói được gì về nó nữa, mà `/health` và `/login` lại không hỏi CSDL."""
     may = _may_con_phai_doi_ban(tmp_path, lenh, STEADY=5)
-    may.hong("khoi-dong-lai-luc-do-trang", "celery-worker\n")
+    may.hong("doi-luc-do-trang", f"{dich_vu} {ket}\n")
     kq = may.chay(lenh)
-    assert kq.returncode != 0 and "HOÀN TẤT" not in kq.stdout and "celery-worker không chạy liền được 5 giây" in kq.stderr, _ra(kq)
+    assert _doc(tmp_path / "may" / dich_vu).startswith(ket), "tiền đề sai: chưa có dịch vụ nào chết"
+    assert kq.returncode != 0 and "HOÀN TẤT" not in kq.stdout and f"{dich_vu} không chạy liền được 5 giây" in kq.stderr, _ra(kq)
     may.het_hong()
     _phai_dat(may, lenh)
-    assert may.goi == [], "không còn gì phải đổi, chỉ còn phải đo lại"
+    if (dich_vu, ket) != ("nginx", "exited"):
+        assert may.goi == [], "không còn gì phải đổi, chỉ còn phải đo lại"
 
 
 # Hỏi CSDL không được mà nói tới khôi phục thì phải nói rõ ai mới được khôi phục: làm theo khi nó đang lành là mất dữ liệu.

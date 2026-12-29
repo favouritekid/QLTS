@@ -283,19 +283,20 @@ at_target() {
     pages_ok
 }
 
-# Ngay lúc này cả bốn dịch vụ ứng dụng đều đang chạy, và đã chạy liền từ STEADY giây trở lên. Chưa thì WHY nói dịch vụ đầu tiên chưa
-# đạt. Hai dịch vụ celery không có healthcheck: cứ vài giây lại chết rồi được dựng lên thì hỏi lúc nào Docker cũng nói là đang chạy. Hỏi
-# cả bốn trong một lệnh, vì hỏi lần lượt thì cái đã đạt khởi động lại trong lúc đợi cái sau mà không ai thấy. Dịch vụ chết lặp với
-# chu kỳ dài hơn STEADY thì phép đo này cũng không thấy.
+# Ngay lúc này cả năm dịch vụ cùng postgres và redis đều đang chạy, và đã chạy liền từ STEADY giây trở lên. Chưa thì WHY nói cái đầu tiên
+# chưa đạt. Trang web không nói thay được cho cái nào: nginx chết ngay sau khi trả trang cuối thì không ai thấy, còn `/health` và `/login`
+# không hỏi tới postgres hay redis. Hai dịch vụ celery không có healthcheck: cứ vài giây lại chết rồi được dựng lên thì hỏi lúc nào Docker
+# cũng nói là đang chạy. Hỏi tất cả trong một lệnh, vì hỏi lần lượt thì cái đã đạt khởi động lại trong lúc đợi cái sau mà không ai thấy.
+# Dịch vụ chết lặp với chu kỳ dài hơn STEADY thì phép đo này cũng không thấy.
 steady_now() {
-    local service cids now since states=""
+    local service services="$APP_SERVICES nginx postgres redis" cids now since states=""
     # shellcheck disable=SC2086
-    cids=$("${COMPOSE[@]}" ps -q $APP_SERVICES) || cids=""
+    cids=$("${COMPOSE[@]}" ps -q $services) || cids=""
     now=$(date +%s) # lấy trước khi hỏi: Docker trả lời chậm thì phần chờ ấy không phải là thời gian chạy
     # shellcheck disable=SC2086
     [ -z "$cids" ] || states=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}} {{.State.Status}} {{.State.StartedAt}}' $cids) \
         || states=""
-    for service in $APP_SERVICES; do
+    for service in $services; do
         WHY="$service không chạy liền được $STEADY giây, xem \`docker logs\` của nó"
         since=$(sed -n "s/^$service running //p" <<< "$states") && [ -n "$since" ] && since=$(date -d "$since" +%s) \
             && [ $((now - since)) -ge "$STEADY" ] || return 1
