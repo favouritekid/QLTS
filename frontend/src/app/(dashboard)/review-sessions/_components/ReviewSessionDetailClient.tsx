@@ -93,6 +93,8 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
   const reload = useReloadReviewSession(sessionId)
   const [cancelOpen, setCancelOpen] = useState(false)
   const [cancelReason, setCancelReason] = useState("")
+  /** `version` lúc mở hộp huỷ; `null` = theo bản mới nhất */
+  const [cancelVersion, setCancelVersion] = useState<number | null>(null)
   const [floorEditing, setFloorEditing] = useState(false)
   const [floorDraft, setFloorDraft] = useState<FloorDraft>(EMPTY_FLOOR_DRAFT)
   const [capDraft, setCapDraft] = useState<CapDraft | null>(null)
@@ -177,7 +179,16 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
     switch (a) {
       case "cancel":
         return (
-          <Button key={a} variant="destructive" disabled={busy} onClick={() => setCancelOpen(true)} data-testid="nut-cancel">
+          <Button
+            key={a}
+            variant="destructive"
+            disabled={busy}
+            onClick={() => {
+              setCancelVersion(s.version)
+              setCancelOpen(true)
+            }}
+            data-testid="nut-cancel"
+          >
             {SESSION_ACTION_LABEL[a]}
           </Button>
         )
@@ -404,7 +415,8 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
         open={cancelOpen && actions.includes("cancel")}
         onOpenChange={setCancelOpen}
         sessionId={s.id}
-        version={s.version}
+        version={cancelVersion ?? s.version}
+        onStale={() => setCancelVersion(null)}
         seqNo={s.seq_no}
         academicYear={s.academic_year}
         busy={busy}

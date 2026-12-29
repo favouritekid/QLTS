@@ -7,7 +7,7 @@
  * nhận được; bỏ em có lý do (M6); sửa Quyết định cũ (M7); tải XLSX (M3). Ô tìm (Codex S7): chữ tìm chỉ đi trong thân POST — không URL,
  * không tệp tải; số giống CCCD / điện thoại không rời ô nhập.
  */
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react"
 import { delay, http, HttpResponse } from "msw"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -25,6 +25,7 @@ import {
   SEARCH_FROZEN,
   SEARCH_PERSONAL_NUMBER,
 } from "@/lib/review-sessions/member-messages"
+import { reviewSessionKeys } from "@/lib/hooks/use-review-sessions"
 import { RUN_RULE_OUTDATED_FACT } from "@/lib/review-selections/messages"
 import { mocCoMenu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
@@ -495,6 +496,58 @@ describe("S1 — máy chủ từ chối khi ghi", () => {
       ["1787", "1786", "2026-08-12"],
       ["1787", "1800", "2026-08-20"],
     ])
+  })
+
+  it("Quyết định cũ đổi ở nơi khác và E3 đã tải lại ngầm lúc đang gõ ⇒ vẫn gửi giá trị lúc mở hộp để máy chủ báo, không ghi đè im lặng", async () => {
+    mayChu(sessionDanhSachGia())
+    const than: Record<string, unknown>[] = []
+    server.use(
+      http.put(`${RS}/3/old-decision`, async ({ request }) => {
+        than.push((await request.json()) as Record<string, unknown>)
+        return than.length > 1
+          ? HttpResponse.json(sessionDanhSachGia())
+          : HttpResponse.json(
+              { reason_code: "review_old_decision_changed", detail: "<câu máy chủ>", error_code: "REVIEW_OLD_DECISION_CHANGED" },
+              { status: 409 },
+            )
+      }),
+    )
+    const { queryClient } = await moTrang()
+    fireEvent.click(await screen.findByTestId("nut-edit_old_decision"))
+    fireEvent.change(screen.getByTestId("sua-qd-so"), { target: { value: "1787" } })
+    mayChu(sessionDanhSachGia({ old_decision: { number: "1800", signed_on: "2026-08-20" } }))
+    await act(() => queryClient.invalidateQueries({ queryKey: reviewSessionKeys.detail(3) }))
+    expect(screen.getByTestId("qd-hien-co")).toHaveTextContent("Hiện có: Số 1800 ngày 20/08/2026")
+    fireEvent.click(screen.getByTestId("qd-luu"))
+    expect(await screen.findByTestId("qd-loi")).toHaveTextContent(OLD_DECISION_STALE)
+    await waitFor(() => expect(screen.getByTestId("qd-luu")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("qd-luu"))
+    await waitFor(() => expect(screen.queryByTestId("hop-quyet-dinh-cu")).toBeNull())
+    expect(than.map((t) => [t.number, t.expected_number, t.expected_signed_on])).toEqual([
+      ["1787", "1786", "2026-08-12"],
+      ["1787", "1800", "2026-08-20"],
+    ])
+  })
+
+  it("Quyết định cũ: lỗi khác (đóng băng) ⇒ vẫn giữ mốc lúc mở hộp", async () => {
+    mayChu(sessionDanhSachGia())
+    const than: Record<string, unknown>[] = []
+    server.use(
+      http.put(`${RS}/3/old-decision`, async ({ request }) => {
+        than.push((await request.json()) as Record<string, unknown>)
+        mayChu(sessionDanhSachGia({ old_decision: null }))
+        return HttpResponse.json({ detail: "Admission frozen", code: "ADMISSION_FROZEN" }, { status: 503 })
+      }),
+    )
+    await moTrang()
+    fireEvent.click(await screen.findByTestId("nut-edit_old_decision"))
+    fireEvent.click(screen.getByTestId("qd-luu"))
+    await screen.findByTestId("qd-loi")
+    await waitFor(() => expect(screen.getByTestId("qd-hien-co")).toHaveTextContent("Chưa gắn Quyết định cũ"))
+    await waitFor(() => expect(screen.getByTestId("qd-luu")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("qd-luu"))
+    await waitFor(() => expect(than).toHaveLength(2))
+    expect(than.map((t) => t.expected_number)).toEqual(["1786", "1786"])
   })
 
   it("M3 lỗi (thân tệp là JSON lỗi) ⇒ hiện câu lỗi, KHÔNG lưu tệp", async () => {

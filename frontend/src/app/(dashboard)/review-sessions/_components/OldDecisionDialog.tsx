@@ -35,7 +35,7 @@ interface Props {
   open: boolean
   onOpenChange: (open: boolean) => void
   sessionId: number
-  /** giá trị đang lưu theo E3 mới nhất — hiện trên hộp và gửi làm `expected_*` */
+  /** giá trị đang lưu theo E3 mới nhất — hiện trên hộp */
   current: ReviewOldDecision | null
   busy: boolean
   /** lúc E3 đang xem được đọc xong, và cách đọc lại nó */
@@ -44,8 +44,8 @@ interface Props {
 }
 
 /**
- * S1 — sửa / gỡ Quyết định cũ (M7). Gửi kèm giá trị ĐANG THẤY (`expected_*`): người khác vừa đổi ⇒ 409
- * `REVIEW_OLD_DECISION_CHANGED`, E3 tải lại và dòng "Hiện có" đổi theo. Không tăng `version`.
+ * S1 — sửa / gỡ Quyết định cũ (M7). Gửi kèm giá trị thấy LÚC MỞ HỘP (`expected_*`): người khác vừa đổi, kể cả khi E3 đã tải lại ngầm
+ * trong lúc gõ ⇒ 409 `REVIEW_OLD_DECISION_CHANGED`, câu báo bảo xem lại dòng "Hiện có"; lần Lưu sau gửi theo bản mới. Không tăng `version`.
  */
 export function OldDecisionDialog(props: Props) {
   return (
@@ -68,25 +68,32 @@ function OldDecisionForm({ onOpenChange, sessionId, current, busy, sessionReadAt
   const [signedOn, setSignedOn] = useState(current?.signed_on ?? "")
   const save = useSetReviewOldDecision(sessionId)
   const [failed, setFailed] = useState<WriteError | null>(null)
+  /** mốc chụp lúc mở hộp; `null` = máy chủ đã báo có người đổi ⇒ lần Lưu kế theo bản mới */
+  const [opened, setOpened] = useState<{ decision: ReviewOldDecision | null } | null>({ decision: current })
   const state = failed === null ? null : reloadState({ isFetching: busy, isError: false, dataUpdatedAt: sessionReadAt }, failed.at)
   const input = oldDecisionInput(number, signedOn)
   const canSubmit = input.complete && !save.isPending && !busy
 
   const submit = () => {
+    const seen = opened === null ? current : opened.decision
     setFailed(null)
     save.mutate(
       {
         number: input.number,
         signed_on: input.signedOn,
-        expected_number: current?.number ?? null,
-        expected_signed_on: current?.signed_on ?? null,
+        expected_number: seen?.number ?? null,
+        expected_signed_on: seen?.signed_on ?? null,
       },
       {
         onSuccess: () => {
           toast.success(OLD_DECISION_DONE)
           onOpenChange(false)
         },
-        onError: (e) => setFailed(writeError(e)),
+        onError: (e) => {
+          const error = writeError(e)
+          setFailed(error)
+          if (isStaleWrite(error.view)) setOpened(null)
+        },
       },
     )
   }

@@ -14,7 +14,7 @@
  * Dữ liệu giả.
  */
 import { QueryClientProvider } from "@tanstack/react-query"
-import { fireEvent, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import { delay, http, HttpResponse } from "msw"
 import { toast } from "sonner"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -36,6 +36,7 @@ import {
   WRITE_UNCERTAIN_MESSAGE,
   quotaTableDraftBanner,
 } from "@/lib/review-sessions/messages"
+import { reviewSessionKeys } from "@/lib/hooks/use-review-sessions"
 import { useAuthStore } from "@/lib/stores/auth.store"
 import { mocCoMenu, nguoiThu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
@@ -374,6 +375,43 @@ describe("M7 — huỷ lần xét", () => {
       { version: 2, reason: "lý do huỷ" },
       { version: 5, reason: "lý do huỷ" },
     ])
+  })
+
+  it("lần xét đổi ở nơi khác và E3 đã tải lại ngầm lúc đang gõ lý do ⇒ vẫn gửi version lúc mở hộp để máy chủ báo; bấm lại mới gửi version mới", async () => {
+    const dem = mayChuE3([json(sessionGia({ version: 2 })), json(sessionGia({ version: 5 }))])
+    const than = mayChuHuy(() =>
+      than.length === 1
+        ? HttpResponse.json(
+            { reason_code: "review_session_stale", current_version: 5, detail: "x", error_code: "REVIEW_SESSION_STALE" },
+            { status: 409 },
+          )
+        : HttpResponse.json(sessionDaHuyGia({ version: 6 })),
+    )
+    const { queryClient } = await moChiTiet()
+    await moHopHuy()
+    goLyDo("lý do huỷ")
+    await act(() => queryClient.invalidateQueries({ queryKey: reviewSessionKeys.detail(3) }))
+    expect(dem.lan).toBe(2)
+    fireEvent.click(screen.getByTestId("huy-xac-nhan"))
+    expect(await screen.findByTestId("huy-loi")).toHaveTextContent(CANCEL_STALE)
+    await waitFor(() => expect(screen.getByTestId("huy-xac-nhan")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("huy-xac-nhan"))
+    await waitFor(() => expect(screen.queryByTestId("hop-huy-lan-xet")).toBeNull())
+    expect(than.map((t) => (t as { version: number }).version)).toEqual([2, 5])
+  })
+
+  it("đóng hộp huỷ, xem lại rồi mở lại ⇒ mốc là version lúc mở lại", async () => {
+    mayChuE3([json(sessionGia({ version: 2 })), json(sessionGia({ version: 5 }))])
+    const than = mayChuHuy(json(sessionDaHuyGia({ version: 6 })))
+    const { queryClient } = await moChiTiet()
+    await moHopHuy()
+    goLyDo("lý do huỷ")
+    fireEvent.click(screen.getByRole("button", { name: "Đóng" }))
+    await waitFor(() => expect(screen.queryByTestId("hop-huy-lan-xet")).toBeNull())
+    await act(() => queryClient.invalidateQueries({ queryKey: reviewSessionKeys.detail(3) }))
+    await moHopHuy()
+    fireEvent.click(screen.getByTestId("huy-xac-nhan"))
+    await waitFor(() => expect(than).toEqual([{ version: 5, reason: "lý do huỷ" }]))
   })
 
   it("409 REVIEW_SESSION_NOT_DRAFT ⇒ đóng hộp, báo câu máy chủ, E3 tải lại", async () => {

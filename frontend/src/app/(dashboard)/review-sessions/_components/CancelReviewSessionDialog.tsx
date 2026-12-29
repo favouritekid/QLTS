@@ -32,8 +32,10 @@ interface Props {
   open: boolean
   onOpenChange: (open: boolean) => void
   sessionId: number
-  /** `version` của E3 MỚI NHẤT đang xem — gửi kèm (phiên bản lạc quan, HĐ4 §1.5) */
+  /** `version` lúc MỞ hộp — gửi kèm (phiên bản lạc quan, HĐ4 §1.5): E3 tải lại ngầm trong lúc gõ không được đổi nó */
   version: number
+  /** máy chủ vừa báo lần xét đã đổi ⇒ màn cha thôi giữ mốc cũ, lần bấm sau gửi `version` mới */
+  onStale: () => void
   seqNo: number
   academicYear: number
   /** E3 đang tải lại ⇒ khoá nút (thao tác kế phải dùng `version` mới) */
@@ -67,7 +69,7 @@ function cancelErrorText(error: unknown): string {
  * Lý do đã gõ sống qua mọi nhánh trên (kể cả khi E3 tải lại lỗi làm màn tạm tháo hộp) vì bản soạn ở màn cha; chỉ xoá khi huỷ THÀNH CÔNG.
  */
 export function CancelReviewSessionDialog(props: Props) {
-  const { open, onOpenChange, sessionId, version, seqNo, academicYear, busy, reason, onReasonChange } = props
+  const { open, onOpenChange, sessionId, version, onStale, seqNo, academicYear, busy, reason, onReasonChange } = props
   const cancel = useCancelReviewSession(sessionId)
   const length = codePointLength(reason.trim())
   const reasonOk = length >= 1 && length <= CANCEL_REASON_MAX_LENGTH
@@ -89,6 +91,7 @@ export function CancelReviewSessionDialog(props: Props) {
         },
         onError: (error) => {
           const v = describeReviewSessionError(error, "write")
+          if (v.errorCode === "REVIEW_SESSION_STALE") onStale()
           if (v.errorCode === "REVIEW_SESSION_NOT_DRAFT") {
             close()
             toast.error(v.message)
