@@ -1876,6 +1876,17 @@ def test_ca15_chua_chac_se_ap_dung_thu_da_chung_minh_thi_KHONG_dung_toi_nginx(tm
 
 
 @_bo_qua_neu_khong_chay_duoc_bash
+def test_ca15b_bien_anh_ghim_co_mat_ma_rong_thi_dung_truoc_khi_goi_docker(tmp_path):
+    """Nơi gọi đánh mất ảnh nó đã đọc (`unset`, gõ sai tên biến) thì tiền tố vẫn đúng cú pháp mà giá trị rỗng. Chạy tiếp như lượt không
+    ghim là áp `qlts-nginx:local`; ở đây mọi thứ khác đều ổn nên lượt ấy sẽ báo đạt."""
+    repo, anh = _san_khau_ngx(tmp_path)
+    kq = _chay_apply(repo, anh, STUB_ANH_CANDIDATE=_ANH_A, STUB_ANH_NGINX=_ANH_A, QLTS_NGINX_ANH_GHIM="")
+    ra = kq.stdout + kq.stderr
+    assert kq.returncode != 0 and "QLTS_NGINX_ANH_GHIM có mặt mà rỗng" in ra, f"ảnh ghim rỗng mà vẫn áp một ảnh nào đó:\n{ra}"
+    assert _nhat_ky_apply(repo) == "", f"phải dừng trước mọi lệnh Docker:\n{_nhat_ky_apply(repo)}"
+
+
+@_bo_qua_neu_khong_chay_duoc_bash
 @pytest.mark.parametrize("bien_candidate, bien_nginx, ten", [
     pytest.param({}, {"NGINX_ADMISSION_FROZEN": "true"}, "NGINX_ADMISSION_FROZEN", id="can-gat-dong-bang"),
     pytest.param({}, {"SOCKET_PROXY_KEY": "bi-mat-moi"}, "SOCKET_PROXY_KEY", id="khoa-bi-mat"),

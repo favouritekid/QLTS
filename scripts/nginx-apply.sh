@@ -53,6 +53,11 @@ RED='\033[0;31m'; GREEN='\033[0;32m'; NC='\033[0m'
 log() { echo -e "${GREEN}[NGINX]${NC} $1"; }
 error() { echo -e "${RED}[ERROR]${NC} $1" >&2; exit 1; }
 
+# Biến ghim có mặt mà rỗng: nơi gọi định áp đúng một ảnh nhưng đã đánh mất nó. Coi như không ghim thì script áp `qlts-nginx:local`, có
+# thể là một ảnh khác cùng nội dung nên G1 không thấy. Biến vắng hẳn mới là lượt không ghim.
+[ -n "${QLTS_NGINX_ANH_GHIM-vang}" ] \
+    || error "QLTS_NGINX_ANH_GHIM có mặt mà rỗng: nơi gọi định ghim một ảnh nhưng không đưa được ảnh nào. Không định ghim thì bỏ hẳn biến ấy. CHƯA đổi gì."
+
 _ENV_FILE="${QLTS_COMPOSE_ENV_FILE:-.env.production}"
 read -r -a _EXTRA <<< "${QLTS_COMPOSE_EXTRA:-}"
 _COMPOSE=(docker compose -f docker-compose.yml --env-file "$_ENV_FILE" "${_EXTRA[@]}")
