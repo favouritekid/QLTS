@@ -5908,7 +5908,9 @@ ap() {
 C="compose -f docker-compose.yml --env-file .env.production --profile production" duong="${!#}"
 case "$ten $*" in
     "flock -n 9") [ -z "$KHOA_THAT" ] || exec "$KHOA_THAT" -n 9; exit "$KHOA_BAN" ;;
-    "git diff --quiet HEAD -- nginx/ docker-compose.yml" | "git ls-files --others -- nginx/") ;;
+    "git diff --quiet HEAD -- nginx/ docker-compose.yml") [ -z "$BI_SUA" ] ;;
+    "git ls-files --others -- nginx/") printf %s "$NGOAI_GIT" ;;
+    "git status --porcelain -- nginx/ docker-compose.yml") ;;
     "docker inspect -f {{.Image}} qlts-nginx-1") echo sha256:nginx ;;
     "docker inspect -f {{.Image}} qlts-backend-1" | "docker image inspect -f {{.Id}} qlts-backend:latest") echo sha256:backend ;;
     "docker $C up -d --no-deps --no-build --wait backend") ap backend ADMISSION_FROZEN "$UP" ;;
@@ -5946,7 +5948,7 @@ def _chay_khoi_can_gat(goc: Path, truoc: str, co: str, cua_so: str = "", **bien:
     assert khoi.count("/run/lock/qlts-deploy.lock") == 2, khoi
     lenh = (f'PATH="$PWD/bin:$PATH"\n{cua_so}\n' + khoi.replace("/run/lock/qlts-deploy.lock", "khoa")
             + 'rc=$?\n[ /proc/self/fd/9 -ef khoa ] && echo "cửa sổ còn giữ khoá" || echo "cửa sổ không giữ khoá"\nexit "$rc"\n')
-    macdinh = dict.fromkeys(("KHOA_THAT", "UP", "APPLY", "CHAN_CA_DOC", "NGINX_TU_CHOI"), "")
+    macdinh = dict.fromkeys(("KHOA_THAT", "BI_SUA", "NGOAI_GIT", "UP", "APPLY", "CHAN_CA_DOC", "NGINX_TU_CHOI"), "")
     kq = subprocess.run([_BASH, "-c", lenh], cwd=str(goc), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
                         env={**os.environ, **macdinh, "KHOA_BAN": "0", **_dong_bang_that(), **bien})
     assert "máy giả không biết" not in kq.stderr, kq.stderr
@@ -5977,6 +5979,8 @@ def test_khoi_can_gat_giu_khoa_that_suot_khoi(tmp_path, cua_so):
 @_bo_qua_neu_khong_chay_duoc_bash
 @pytest.mark.parametrize("truoc, co, bien, loi", [
     pytest.param("false", "true", {"KHOA_BAN": "1"}, "Khoá deploy đang bận", id="khoa-ban"),
+    pytest.param("false", "true", {"BI_SUA": "1"}, "CÂY BẨN ở nginx/", id="nginx-bi-sua"),
+    pytest.param("false", "true", {"NGOAI_GIT": "nginx/templates/la.template"}, "nginx/ còn tệp UNTRACKED", id="nginx-co-tep-ngoai-git"),
     pytest.param("false", "true false", {}, "phải cùng là true hoặc cùng là false. Chưa đổi gì.", id="quen-co-nginx"),
     pytest.param("true", "true false", {}, "phải cùng là true hoặc cùng là false. Chưa đổi gì.", id="mo-bang-quen-co-backend"),
     pytest.param("false", "True", {}, "phải cùng là true hoặc cùng là false. Chưa đổi gì.", id="go-sai-gia-tri"),
@@ -6003,6 +6007,7 @@ def test_khoi_can_gat_buoc_ap_do_thi_dung_ngay_va_noi_dung_tung_tang(tmp_path, t
     tang_hong = "dựng lại backend ĐỎ, nginx chưa đụng tới" if "UP" in bien else "nginx không áp được cần gạt, lý do ở trên"
     assert kq.returncode == 1 and f"DUNG LAI: {tang_hong}. Đo lúc này: backend {backend}, nginx {nginx}." in kq.stdout, kq.stdout + kq.stderr
     assert "ĐẠT" not in kq.stdout and bool([d for d in goi if "nginx-apply" in d]) == ("APPLY" in bien), goi
+    assert ", phải " not in kq.stdout, f"đã nói dừng mà còn đo tiếp:\n{kq.stdout}"
 
 
 @_bo_qua_neu_khong_chay_duoc_bash
