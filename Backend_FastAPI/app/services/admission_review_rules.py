@@ -169,18 +169,9 @@ TUITION_MAJOR_MISMATCH = "tuition_major_mismatch"
 ETHNIC_PRIORITY_UNDETERMINED = "ethnic_priority_undetermined"
 #: Mã của ``per_choice[].reason_codes`` khi tổng điểm dưới sàn.
 BELOW_FLOOR = "below_floor"
-#: Mã E8 — thuộc GĐ2-C (bảng giữ chỗ); GĐ2-B KHÔNG sinh.
+#: Em đang giữ chỗ ở một lần xét khác đã khoá. Sinh ở cổng dùng chung với bộ văn bản (``set_gate.decision_state_block_reason``), không ở
+#: tệp này; ca kiểm khoá hai nơi cùng một mã.
 RESERVED_IN_OTHER_SESSION = "reserved_in_other_session"
-
-# ── giới hạn chỗ khi xếp hạng: MỖI giới hạn xếp một lần, một cặp mã riêng (vượt, bằng điểm ở chỗ cuối) ──
-SEAT_LIMIT_MAJOR_QUOTA = "major_quota"
-SEAT_LIMIT_SESSION_CAP = "session_cap"
-SEAT_LIMIT_CODES: Mapping[str, Tuple[str, str]] = {
-    SEAT_LIMIT_MAJOR_QUOTA: (OVER_MAJOR_QUOTA, TIE_AT_LAST_SEAT),
-    SEAT_LIMIT_SESSION_CAP: (OVER_SESSION_CAP, TIE_AT_SESSION_CAP),
-}
-#: Mọi mã về chỗ — câu hỏi "chỗ" của Ban thư ký có khi và chỉ khi dòng mang ít nhất một mã trong tập này.
-SEAT_REASON_CODES: FrozenSet[str] = frozenset(code for pair in SEAT_LIMIT_CODES.values() for code in pair)
 
 # ── cờ (hợp đồng §4.8) ──────────────────────────────────────────────────────────────────────────────────────────────
 FLAG_RESIDENCE_PROOF_MISSING = "residence_proof_missing"
@@ -199,6 +190,16 @@ HINT_ADMIT_OVER_MAJOR_QUOTA = "admit_over_major_quota"
 HINT_CONSIDER_NEXT_CHOICE = "consider_next_choice"
 HINT_DEFER_SUPPLEMENT = "defer_supplement"
 HINT_ADMIT_WITHOUT_ETHNIC_BONUS = "admit_without_ethnic_bonus"
+
+# ── giới hạn chỗ khi xếp hạng: MỖI giới hạn xếp một lần, một cặp mã riêng (vượt, bằng điểm ở chỗ cuối) ──
+SEAT_LIMIT_MAJOR_QUOTA = "major_quota"
+SEAT_LIMIT_SESSION_CAP = "session_cap"
+SEAT_LIMIT_CODES: Mapping[str, Tuple[str, str]] = {
+    SEAT_LIMIT_MAJOR_QUOTA: (OVER_MAJOR_QUOTA, TIE_AT_LAST_SEAT),
+    SEAT_LIMIT_SESSION_CAP: (OVER_SESSION_CAP, TIE_AT_SESSION_CAP),
+}
+#: Mọi mã về chỗ — câu hỏi "chỗ" của Ban thư ký có khi và chỉ khi dòng mang ít nhất một mã trong tập này.
+SEAT_REASON_CODES: FrozenSet[str] = frozenset(code for pair in SEAT_LIMIT_CODES.values() for code in pair)
 
 # ── trạng thái học vụ ở ``quota_view`` (hợp đồng §4.10) + cảnh báo (§4.11) ─────────────────────────────────────────────
 QUOTA_STATE_OK = "ok"

@@ -13,13 +13,14 @@ Tình trạng của MỘT hồ sơ (đọc dữ liệu, KHÔNG suy từ trạng 
 * ``RECHECK_ALLOWED`` — không HAS_EFFECTIVE_DECISION / AWAITING_ADMIN, đã được Admin cho xét lại;
 * ``NO_DECISION`` — còn lại.
 
-Độc lập: ``dau_appsheet`` (dấu "Đã trúng tuyển theo QĐ số …" — ``SQL_APPSHEET_MARK``) và
-``named_in_document`` (có tên trong văn bản chưa huỷ ghi nhận — ĐÚNG điều kiện K5a).
+Độc lập: ``dau_appsheet`` (dấu "Đã trúng tuyển theo QĐ số …" — ``SQL_APPSHEET_MARK``),
+``named_in_document`` (có tên trong văn bản chưa huỷ ghi nhận — ĐÚNG điều kiện K5a) và ``held_session_id`` (lần xét đã khoá đang giữ
+chỗ cho em — ``HELD_SEAT_CONDITION``; luôn trống khi có Quyết định hiệu lực).
 
 Luật (owner): đích ``draft`` / ``rejected`` / ``withdrawal_pending`` / ``withdrawn`` bị CHẶN khi HL
 hoặc dấu AppSheet (C4, C5, J1 dòng 12, E1) — trừ cạnh ``withdrawal_pending → withdrawn`` (chốt rút khi
 hoàn xong — C3 "trừ khỏi số đã dùng khi rút xong hẳn"). Lần xét mới (dựng bộ, ghi nhận, công bố theo
-nguyện vọng) bị CHẶN khi HL / CQ / dấu AppSheet (N10, C7, N11, N13, E1).
+nguyện vọng) bị CHẶN khi HL / CQ / dấu AppSheet (N10, C7, N11, N13, E1), và khi em đang giữ chỗ ở một lần xét đã khoá.
 
 Tầng chủ sở hữu luật trạng thái: :func:`check_status_transition`, gọi TỪ ``transition`` — chỗ ghi
 ``profile.status`` DUY NHẤT (``admission_state_service.py``; lint ``check_status_assignment``).
@@ -48,8 +49,8 @@ EXEMPT_TRANSITIONS = frozenset({("withdrawal_pending", "withdrawn")})
 
 @dataclass(frozen=True)
 class DecisionState:
-    # Bốn trường ``qd_hieu_luc_id`` / ``qd_chuoi_id`` / ``cho_quyet_id`` / ``dau_appsheet`` CỐ Ý trùng tên trường của
-    # ``council_set_gate_service.CheckData`` (vào HMAC dấu kiểm trước — không đổi tên được): MỘT hàm
+    # Năm trường ``qd_hieu_luc_id`` / ``qd_chuoi_id`` / ``cho_quyet_id`` / ``dau_appsheet`` / ``held_session_id`` CỐ Ý trùng tên trường
+    # của ``council_set_gate_service.CheckData`` (vào HMAC dấu kiểm trước — không đổi tên được): MỘT hàm
     # ``decision_state_block_reason`` đọc cả hai lớp theo tên trường. Đổi tên ở đây ⇒ AttributeError lúc chạy (F339 vòng 1).
     code: str
     qd_hieu_luc_id: Optional[int] = None
@@ -57,6 +58,7 @@ class DecisionState:
     cho_quyet_id: Optional[int] = None
     named_in_document: bool = False
     dau_appsheet: bool = False
+    held_session_id: Optional[int] = None
 
     @property
     def locks_status(self) -> bool:
@@ -65,7 +67,7 @@ class DecisionState:
 
     @property
     def blocks_new_admission(self) -> bool:
-        """Không vào bộ văn bản / Quyết định / lần xét mới (N10, C7, N11, N13, E1) — ĐÚNG luật của cổng
+        """Không vào bộ văn bản / Quyết định / lần xét mới (N10, C7, N11, N13, E1; em đang giữ chỗ) — ĐÚNG luật của cổng
         dựng bộ (:func:`decision_state_block_reason`, một nguồn — CLAUDE.md §7), không nới chuỗi nào."""
         return bool(decision_state_block_reason(self))
 
@@ -102,6 +104,7 @@ def from_row(h: Any) -> DecisionState:
         cho_quyet_id=pending_id,
         named_in_document=bool(h["co_ten_van_ban"]),
         dau_appsheet=bool(h["dau_appsheet"]),
+        held_session_id=h["held_session_id"],
     )
 
 

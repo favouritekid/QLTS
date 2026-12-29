@@ -137,7 +137,8 @@ SQL_APPSHEET_MARK = (
 )
 #: Các cột tình trạng Quyết định của MỘT hồ sơ (bí danh ``p``) — dùng nguyên văn trong
 #: ``SQL_CHECK_SOURCE`` (cổng dựng bộ, giao dịch chỉ đọc) và trong hàm hỏi
-#: ``council_decision_status_service`` (test khoá hai nơi cùng chuỗi + cùng kết quả).
+#: ``council_decision_status_service`` (test khoá hai nơi cùng chuỗi + cùng kết quả). ``held_session_id``: lần xét đã khoá đang giữ chỗ
+#: cho em (:data:`HELD_SEAT_CONDITION`), ``NULL`` = không giữ ở đâu.
 SQL_DECISION_STATE_COLUMNS = (
     "(SELECT min(decision_id) FROM council_decision_row "
     "WHERE profile_id = p.id AND (%s)) AS qd_hieu_luc_id, "
@@ -150,12 +151,16 @@ SQL_DECISION_STATE_COLUMNS = (
     "WHERE profile_id = p.id AND trang_thai = 'da_cho_xet_lai') AS da_cho_xet_lai, "
     "EXISTS (SELECT 1 FROM council_decision_row "
     "WHERE profile_id = p.id AND (%s)) AS co_ten_van_ban, "
-    "%s AS dau_appsheet"
+    "%s AS dau_appsheet, "
+    "(SELECT min(admission_review_session.id) FROM %s "
+    "WHERE admission_review_row.profile_id = p.id AND (%s)) AS held_session_id"
     % (
         EFFECTIVE_ROW_CONDITION,
         EFFECTIVE_ROW_CONDITION,
         ROW_HOLDS_PROFILE_CONDITION,
         SQL_APPSHEET_MARK,
+        HELD_SEAT_FROM,
+        HELD_SEAT_CONDITION,
     )
 )
 

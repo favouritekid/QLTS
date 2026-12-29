@@ -202,6 +202,7 @@ def test_bieu_thuc_mot_nguon_cho_dong_hieu_luc_va_dau_appsheet():
     assert m.EFFECTIVE_ROW_CONDITION in m.SQL_DECISION_STATE_COLUMNS
     assert m.ROW_HOLDS_PROFILE_CONDITION in m.SQL_DECISION_STATE_COLUMNS
     assert m.SQL_APPSHEET_MARK in m.SQL_DECISION_STATE_COLUMNS
+    assert m.HELD_SEAT_FROM in m.SQL_DECISION_STATE_COLUMNS and m.HELD_SEAT_CONDITION in m.SQL_DECISION_STATE_COLUMNS
     u3 = [
         i
         for i in m.CouncilDecisionRow.__table__.indexes

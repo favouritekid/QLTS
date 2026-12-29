@@ -65,6 +65,10 @@ VANG_6_1 = (
         "Đối chiếu Quyết định ấy; nếu đúng thì bỏ em khỏi danh sách.",
     ),
     ("cho_admin_quyet", "Quyết định trước của em đã bị huỷ, chờ cho phép xét lại", "admin", "Quyết có cho xét lại hay không."),
+    (
+        "reserved_in_other_session", "Đang giữ chỗ ở lần xét khác đã khoá", "admin",
+        "Bỏ em khỏi danh sách này. Muốn xét lại em ở đây thì mở khoá lần xét kia trước.",
+    ),
 )
 VANG_6_2 = (
     (
@@ -135,6 +139,11 @@ VANG_6_2 = (
     ("tham_chieu_trung", "Danh mục địa giới, khu vực hoặc dân tộc bị trùng", "admin", "Sửa danh mục rồi kiểm lại."),
     ("over_major_quota", "Vượt chỉ tiêu ngành", "secretary", "Quyết em nào được nhận vào chỗ còn lại."),
     ("tie_at_last_seat", "Bằng điểm ở chỗ cuối", "secretary", "Đối chiếu kết quả xếp chỗ."),
+    (
+        "over_session_cap", "Vượt số tối đa của lần xét", "secretary",
+        "Quyết em nào được nhận. Thường do có em đã đổi ngành sau Quyết định cũ.",
+    ),
+    ("tie_at_session_cap", "Bằng điểm ở chỗ cuối của số tối đa", "secretary", "Đối chiếu kết quả xếp chỗ."),
     (
         "ethnic_priority_undetermined", "Chưa xác định được ưu tiên dân tộc", "secretary",
         "Quyết nhận không cộng điểm này, hoặc chờ em bổ sung giấy.",
@@ -271,18 +280,17 @@ def _ma_ly_do_cua_luat():
     }
 
 
-def test_ma_giu_cho_cua_chang_sau_chua_duoc_sinh():
-    """``reserved_in_other_session`` để dành cho bước giữ chỗ — còn chưa nơi nào dùng thì bảng tra chưa cần. Ngày nó được dùng, ca này đỏ
-    để nhắc thêm câu vào bảng."""
-    nguon = inspect.getsource(R)
-    assert nguon.count("RESERVED_IN_OTHER_SESSION") == 1
-    assert not C.is_known_reason("reserved_in_other_session")
+def test_ma_giu_cho_do_cong_dung_chung_sinh_la_ma_cua_may_xet():
+    """Mã sinh ở cổng của bộ văn bản, bảng tra và máy xét chỉ đọc ⇒ hai mô-đun phải ghi cùng một chữ."""
+    from app.services import council_set_gate_service as cong
+
+    em = SimpleNamespace(qd_hieu_luc_id=None, qd_chuoi_id=None, cho_quyet_id=None, dau_appsheet=False, held_session_id=9)
+    assert cong.decision_state_block_reason(em) == [R.RESERVED_IN_OTHER_SESSION]
 
 
 def test_bang_tra_phu_het_ma_cua_luat_may_xet():
     ma = _ma_ly_do_cua_luat()
     assert len(ma) >= 25, "tiền đề: đọc được khối hằng (không so tập rỗng)"
-    ma.pop("RESERVED_IN_OTHER_SESSION")
     assert [v for v in ma.values() if v not in C.REASON_BY_CODE] == []
 
 

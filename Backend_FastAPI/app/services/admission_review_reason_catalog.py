@@ -110,6 +110,10 @@ _STATUS_FEE_DOCUMENT: Tuple[ReasonEntry, ...] = (
         "cho_admin_quyet", "Quyết định trước của em đã bị huỷ, chờ cho phép xét lại", GROUP_ADMIN,
         "Quyết có cho xét lại hay không.",
     ),
+    ReasonEntry(
+        "reserved_in_other_session", "Đang giữ chỗ ở lần xét khác đã khoá", GROUP_ADMIN,
+        "Bỏ em khỏi danh sách này. Muốn xét lại em ở đây thì mở khoá lần xét kia trước.",
+    ),
 )
 
 #: Hợp đồng §6.2 — nguyện vọng, điểm, khu vực, cấu hình.
@@ -218,6 +222,11 @@ _CHOICE_SCORE_CONFIG: Tuple[ReasonEntry, ...] = (
     ),
     ReasonEntry("over_major_quota", "Vượt chỉ tiêu ngành", GROUP_SECRETARY, "Quyết em nào được nhận vào chỗ còn lại."),
     ReasonEntry("tie_at_last_seat", "Bằng điểm ở chỗ cuối", GROUP_SECRETARY, "Đối chiếu kết quả xếp chỗ."),
+    ReasonEntry(
+        "over_session_cap", "Vượt số tối đa của lần xét", GROUP_SECRETARY,
+        "Quyết em nào được nhận. Thường do có em đã đổi ngành sau Quyết định cũ.",
+    ),
+    ReasonEntry("tie_at_session_cap", "Bằng điểm ở chỗ cuối của số tối đa", GROUP_SECRETARY, "Đối chiếu kết quả xếp chỗ."),
     ReasonEntry(
         "ethnic_priority_undetermined", "Chưa xác định được ưu tiên dân tộc", GROUP_SECRETARY,
         "Quyết nhận không cộng điểm này, hoặc chờ em bổ sung giấy.",
