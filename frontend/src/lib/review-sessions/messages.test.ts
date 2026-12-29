@@ -409,6 +409,7 @@ describe("configChangedNotice — mục 43", () => {
     ["cờ tắt", { status: "draft", available_actions: ["run_evaluate"] }, false, null],
     ["đã huỷ (cờ bật oan khi huỷ)", { status: "cancelled", available_actions: [] }, true, null],
     ["đã huỷ dù máy chủ vẫn trả run_evaluate", { status: "cancelled", available_actions: ["run_evaluate"] }, true, null],
+    ["đã khoá: cờ vẫn nói, chỉ nêu sự thật", { status: "locked", available_actions: ["run_evaluate"] }, true, "fact"],
     ["nháp + run_evaluate", { status: "draft", available_actions: ["edit_floors", "run_evaluate"] }, true, "act"],
     ["nháp, không run_evaluate", { status: "draft", available_actions: ["cancel"] }, true, "fact"],
     ["danh sách còn em", { status: "draft", available_actions: ["run_evaluate"], member_count: 1 }, true, "act"],

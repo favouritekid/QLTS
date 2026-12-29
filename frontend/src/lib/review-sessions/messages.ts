@@ -124,6 +124,17 @@ export const REVIEW_DRAFT_NOTE = "Lần xét nháp không đổi gì trên hồ 
 /** Phụ lục A "Câu khác". */
 export const CANCELLED_FLOORS_NOTE =
   "Lần xét đã huỷ — điểm sàn đã được giải phóng. Mức sàn đã dùng của từng lượt kiểm xem ở lượt ấy."
+/** [ĐX] */
+export const LOCKED_BANNER = "Lần xét đã khoá: em trúng đang giữ chỗ chỉ tiêu. Muốn sửa thì phải mở khoá trước."
+/** [ĐX] */
+export function lockedByText(user: string, at: string): string {
+  return `Khoá bởi ${user} lúc ${at}`
+}
+/** [ĐX] */
+export function unlockedByText(user: string, at: string, reason: string | null): string {
+  const base = `Mở khoá bởi ${user} lúc ${at}`
+  return reason === null ? base : `${base}, lý do: ${reason}`
+}
 /** Phụ lục A "Câu khác". */
 export const NO_DONE_RUN = "Chưa có lượt kiểm nào xong."
 /** Thiết kế §3.2 (M1 rỗng). */
@@ -154,6 +165,7 @@ export function canStartRun(session: RunnableSession | null | undefined): boolea
  * Mục 43 — MỘT chỗ quyết băng / nhãn "cấu hình đã đổi" cho trang lần xét, trang lượt kiểm, danh sách lần xét, danh sách lượt:
  *  - cờ máy chủ tắt ⇒ `null`;
  *  - lần xét đã huỷ ⇒ `null` (huỷ tăng `version` nên cờ luôn bật — không phải cấu hình đổi; đã có băng "Lần xét đã huỷ");
+ *  - lần xét đã khoá ⇒ `"fact"`: đã khoá không phải đã huỷ, cờ vẫn nói, nhưng không bảo bấm gì;
  *  - chưa biết lần xét (chưa tải) ⇒ `"fact"` (câu không có lời khuyên — an toàn);
  *  - bấm được nút chạy kiểm (`canStartRun`) ⇒ `"act"` (câu cũ, bảo bấm "Kiểm hồ sơ"); không ⇒ `"fact"`;
  *  - `buttonLocked`: nút ấy nằm ngay trên trang và đang khoá tạm (trang đang tải lại, lượt đang chạy) ⇒ `"fact"`.
@@ -168,6 +180,7 @@ export function configChangedNotice(
   if (!configChanged) return null
   if (!session) return "fact"
   if (session.status === "cancelled") return null
+  if (session.status === "locked") return "fact"
   return !buttonLocked && canStartRun(session) ? "act" : "fact"
 }
 /** S1 — nhãn khi máy chủ trả `input_outdated` (chỉ lần xét theo danh sách). [ĐX] */

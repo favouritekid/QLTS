@@ -12,12 +12,14 @@ import { NavGatedLink } from "@/components/common/NavGatedLink"
 import { formatDateTimeVN } from "@/lib/document-review/messages"
 import { useReviewRunTracker } from "@/lib/hooks/use-review-run-tracker"
 import { useReviewSession } from "@/lib/hooks/use-review-sessions"
+import type { CapDraft } from "@/lib/review-sessions/cap-draft"
 import { EMPTY_FLOOR_DRAFT, type FloorDraft } from "@/lib/review-sessions/floor-draft"
 import { RUN_RULE_OUTDATED_FACT, RUN_RULE_OUTDATED_MESSAGE } from "@/lib/review-selections/messages"
 import {
   CANCELLED_FLOORS_NOTE,
   CONFIG_CHANGED_BANNER,
   CONFIG_CHANGED_FACT,
+  LOCKED_BANNER,
   NO_DONE_RUN,
   RELOADING,
   REVIEW_DRAFT_NOTE,
@@ -27,12 +29,15 @@ import {
   describeReviewSessionError,
   knownSessionActions,
   latestDoneRunLink,
+  lockedByText,
   quotaTableDraftBanner,
   quotaTableHref,
   quotaTableLinkLabel,
   quotaTableStatusLabel,
   sessionStatusLabel,
+  unlockedByText,
   userRef,
+  type SessionAction,
 } from "@/lib/review-sessions/messages"
 import { OLD_DECISION_NONE, SCOPE_LABEL, oldDecisionLabel } from "@/lib/review-sessions/member-messages"
 import { isBusyPhase } from "@/lib/review-sessions/run-tracking"
@@ -44,10 +49,13 @@ import { MemberDetailSheet, type MemberDraft } from "./MemberDetailSheet"
 import { EMPTY_MEMBER_FILTERS, MemberListSection, type MemberFilters } from "./MemberListSection"
 import { MemberPasteDialog } from "./MemberPasteDialog"
 import { OldDecisionDialog } from "./OldDecisionDialog"
+import type { MarkDraft } from "./RemovedMembersBlock"
 import { ReviewErrorAlert } from "./ReviewErrorAlert"
 import { ReviewFloorsSection } from "./ReviewFloorsSection"
 import { ReviewRunTrackerBand } from "./ReviewRunTrackerBand"
 import { ReviewRunsSection } from "./ReviewRunsSection"
+import { ReviewSessionCapsSection } from "./ReviewSessionCapsSection"
+import { ReviewSessionOutcomeSection } from "./ReviewSessionOutcomeSection"
 
 function Banner({ testId, children }: { testId: string; children: string }) {
   return (
@@ -86,6 +94,8 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
   const [cancelReason, setCancelReason] = useState("")
   const [floorEditing, setFloorEditing] = useState(false)
   const [floorDraft, setFloorDraft] = useState<FloorDraft>(EMPTY_FLOOR_DRAFT)
+  const [capDraft, setCapDraft] = useState<CapDraft | null>(null)
+  const [markDraft, setMarkDraft] = useState<MarkDraft | null>(null)
   const [pasteOpen, setPasteOpen] = useState(false)
   const [pasteText, setPasteText] = useState("")
   const [decisionOpen, setDecisionOpen] = useState(false)
@@ -161,6 +171,60 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
     : configChangedNotice(s, s.latest_run?.config_changed_since_run, runLocked)
   const ruleNotice = configChangedNotice(s, s.latest_run?.rule_outdated, runLocked)
 
+  // Mỗi thao tác một nhánh: thao tác khai thêm mà quên nhánh là lỗi kiểu, không rơi thành nút của thao tác khác.
+  const actionButton = (a: SessionAction) => {
+    switch (a) {
+      case "cancel":
+        return (
+          <Button key={a} variant="destructive" disabled={busy} onClick={() => setCancelOpen(true)} data-testid="nut-cancel">
+            {SESSION_ACTION_LABEL[a]}
+          </Button>
+        )
+      case "edit_floors":
+        return (
+          <Button
+            key={a}
+            variant="outline"
+            disabled={busy || floorEditing}
+            onClick={() => setFloorEditing(true)}
+            data-testid="nut-edit_floors"
+          >
+            {SESSION_ACTION_LABEL[a]}
+          </Button>
+        )
+      case "edit_members":
+        return (
+          <Button key={a} variant="outline" disabled={busy} onClick={() => setPasteOpen(true)} data-testid="nut-edit_members">
+            {SESSION_ACTION_LABEL[a]}
+          </Button>
+        )
+      case "edit_old_decision":
+        return (
+          <Button key={a} variant="outline" disabled={busy} onClick={() => setDecisionOpen(true)} data-testid="nut-edit_old_decision">
+            {SESSION_ACTION_LABEL[a]}
+          </Button>
+        )
+      case "run_evaluate":
+        // "Kiểm hồ sơ": gửi `version` của E3 đang xem + mốc `latest_run.id` (tra E7 khi mất kết nối). Khoá theo `canPressRun`.
+        // Lượt kết thúc / lỗi ⇒ mở lại; máy chủ là chốt (409 / 503).
+        return (
+          <Button
+            key={a}
+            variant="outline"
+            disabled={!canPressRun}
+            onClick={() => tracker.start(s.version, s.latest_run?.id ?? null)}
+            data-testid={`nut-${a}`}
+          >
+            {runLabel}
+          </Button>
+        )
+      default: {
+        const missing: never = a
+        return missing
+      }
+    }
+  }
+
   return (
     <div className="space-y-4">
       <header className="space-y-2">
@@ -199,55 +263,27 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
             {s.cancel_reason !== null ? ` — Lý do: ${s.cancel_reason}` : null}
           </p>
         ) : null}
-        <p className="text-sm text-muted-foreground">{REVIEW_DRAFT_NOTE}</p>
+        {s.status === "locked" ? (
+          <p className="text-sm" data-testid="lan-xet-khoa">
+            {lockedByText(userRef(s.locked_by_user_id, s.locked_by_full_name), formatDateTimeVN(s.locked_at))}
+          </p>
+        ) : null}
+        {s.unlocked_at !== null ? (
+          <p className="text-sm" data-testid="lan-xet-mo-khoa">
+            {unlockedByText(
+              userRef(s.unlocked_by_user_id, s.unlocked_by_full_name),
+              formatDateTimeVN(s.unlocked_at),
+              s.unlock_reason,
+            )}
+          </p>
+        ) : null}
+        {s.status === "locked" ? null : <p className="text-sm text-muted-foreground">{REVIEW_DRAFT_NOTE}</p>}
       </header>
 
       <div className="flex flex-wrap items-center gap-2">
         {actions.length ? (
           <div className="flex flex-wrap gap-2" data-testid="thanh-nut">
-            {actions.map((a) =>
-              a === "cancel" ? (
-                <Button key={a} variant="destructive" disabled={busy} onClick={() => setCancelOpen(true)} data-testid="nut-cancel">
-                  {SESSION_ACTION_LABEL[a]}
-                </Button>
-              ) : a === "edit_floors" ? (
-                <Button
-                  key={a}
-                  variant="outline"
-                  disabled={busy || floorEditing}
-                  onClick={() => setFloorEditing(true)}
-                  data-testid="nut-edit_floors"
-                >
-                  {SESSION_ACTION_LABEL[a]}
-                </Button>
-              ) : a === "edit_members" ? (
-                <Button key={a} variant="outline" disabled={busy} onClick={() => setPasteOpen(true)} data-testid="nut-edit_members">
-                  {SESSION_ACTION_LABEL[a]}
-                </Button>
-              ) : a === "edit_old_decision" ? (
-                <Button
-                  key={a}
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => setDecisionOpen(true)}
-                  data-testid="nut-edit_old_decision"
-                >
-                  {SESSION_ACTION_LABEL[a]}
-                </Button>
-              ) : (
-                // "Kiểm hồ sơ": gửi `version` của E3 đang xem + mốc `latest_run.id` (tra E7 khi mất kết nối). Khoá theo `canPressRun`.
-                // Lượt kết thúc / lỗi ⇒ mở lại; máy chủ là chốt (409 / 503).
-                <Button
-                  key={a}
-                  variant="outline"
-                  disabled={!canPressRun}
-                  onClick={() => tracker.start(s.version, s.latest_run?.id ?? null)}
-                  data-testid={`nut-${a}`}
-                >
-                  {runLabel}
-                </Button>
-              ),
-            )}
+            {actions.map(actionButton)}
           </div>
         ) : null}
         <Button variant="ghost" onClick={() => void q.refetch()} disabled={busy} data-testid="lan-xet-tai-lai">
@@ -274,6 +310,7 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
         <Banner testId="bang-chi-tieu-nhap">{quotaTableDraftBanner(s.academic_year)}</Banner>
       ) : null}
       {s.status === "cancelled" ? <Banner testId="bang-da-huy">{CANCELLED_FLOORS_NOTE}</Banner> : null}
+      {s.status === "locked" ? <Banner testId="bang-da-khoa">{LOCKED_BANNER}</Banner> : null}
 
       <section className="space-y-2 rounded-md border p-4 text-sm" data-testid="lan-xet-tom-tat">
         <div>
@@ -304,10 +341,23 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
         onCloseEditor={() => setFloorEditing(false)}
       />
 
+      {/* `can_view_runs` và `GET …/caps` cùng một cổng ở máy chủ ⇒ người khác không gọi. */}
+      {isList && s.can_view_runs ? (
+        <ReviewSessionCapsSection
+          sessionId={s.id}
+          busy={busy}
+          draft={capDraft}
+          onDraftChange={setCapDraft}
+          markDraft={markDraft}
+          onMarkDraftChange={setMarkDraft}
+        />
+      ) : null}
+
       {s.can_view_runs ? <ReviewRunsSection sessionId={s.id} session={s} /> : null}
 
       {isList ? (
         <>
+          {s.status === "cancelled" ? null : <ReviewSessionOutcomeSection sessionId={s.id} />}
           <MemberListSection
             sessionId={s.id}
             filters={memberFilters}
