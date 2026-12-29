@@ -75,7 +75,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 import structlog
-from sqlalchemy import Integer, String, and_, cast, distinct, func, or_, select, text, tuple_, union_all
+from sqlalchemy import Integer, String, and_, case, cast, distinct, false, func, or_, select, text, true, tuple_, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sqlalchemy.orm import Session, aliased
@@ -331,6 +331,13 @@ def _legacy_path_id(ap):
     return ap.applied_rules["admission_path_id"].astext.cast(Integer)
 
 
+def _legacy_major_id(ap):
+    """``applied_rules->>'academic_info_id'`` của hồ sơ kiểu cũ. Không câu đếm nào dùng, chỉ phép đối soát đọc nó như một lời khai nữa về
+    ngành của em. Chữ không phải số ⇒ NULL (khoá không đọc được), không làm hỏng cả câu."""
+    raw = ap.applied_rules["academic_info_id"].astext
+    return case((raw.regexp_match("^[0-9]{1,9}$"), raw.cast(Integer)))
+
+
 def _part_a_legacy(path_condition, exclude_profile_id: Optional[int]):
     """Phần A — hồ sơ một nguyện vọng kiểu cũ (``uses_choice_engine`` = FALSE) theo
     ``applied_rules->>'admission_path_id'`` (ép kiểu như hôm nay)."""
@@ -374,13 +381,18 @@ def _part_a_first_choice(cell_condition):
     )
 
 
+def _profile_ids(count_query):
+    """Câu đếm ⇒ câu trả MÃ HỒ SƠ của chính những em ấy: giữ NGUYÊN bảng, phép nối và điều kiện, chỉ đổi cột ⇒ "đếm em nào" có MỘT nguồn."""
+    return count_query.with_only_columns(models.AdmissionProfile.id, maintain_column_froms=True)
+
+
 def _distinct_profiles(*count_queries, correlate_to=None):
-    """``used``: số EM KHÁC NHAU mà ít nhất một trong các câu đếm ``count_queries`` đếm tới. Mỗi câu giữ NGUYÊN bảng, phép nối và điều
-    kiện, chỉ đổi cột đếm thành mã hồ sơ ⇒ "đếm em nào" có MỘT nguồn với hai cách đếm; hợp ``UNION ALL`` rồi ``count(DISTINCT)``.
+    """``used``: số EM KHÁC NHAU mà ít nhất một trong các câu đếm ``count_queries`` đếm tới: hợp ``UNION ALL`` của :func:`_profile_ids` từng
+    câu rồi ``count(DISTINCT)``.
 
     ``correlate_to``: bảng của câu NGOÀI mà các câu ấy hỏi tới. Phải khai ở TỪNG nhánh, vì SQLAlchemy không tự tương quan câu con đứng
     trong FROM: quên một nhánh thì nhánh ấy nối chéo với cả bảng ngoài (tích Descartes) và đếm cả trường."""
-    branches = [q.with_only_columns(models.AdmissionProfile.id, maintain_column_froms=True) for q in count_queries]
+    branches = [_profile_ids(q) for q in count_queries]
     if correlate_to is not None:
         branches = [q.correlate(correlate_to) for q in branches]
     occupants = union_all(*branches).subquery("occupants")
@@ -744,6 +756,139 @@ def academic_infos_count_statement(academic_info_ids: Sequence[int]):
         .where(oai.id.in_(ids))
         .order_by(oai.id)
     )
+
+
+# ═══════════════════════════════ S2 — đối soát em chưa rõ ngành ═════════════════════════════
+#: Em chiếm chỗ của năm mà không ngành nào của năm ấy đếm.
+CAUSE_NOT_COUNTED = "not_counted"
+#: Các khoá còn đọc được của em dẫn về hai ngành, hoặc hai năm.
+CAUSE_KEYS_CONFLICT = "keys_conflict"
+
+
+class UnclearOccupant(NamedTuple):
+    """Một em chiếm chỗ mà không biết chắc ở ngành nào; ``cause`` là một trong hai mã ``CAUSE_*``."""
+
+    profile_id: int
+    cause: str
+
+
+async def unclear_major_occupants(db: AsyncSession, *, academic_year: int) -> List[UnclearOccupant]:
+    """Những em chiếm chỗ mà không biết chắc ở ngành nào của năm ``academic_year``, xếp theo mã hồ sơ. Còn một em như vậy thì không biết
+    nhóm nào đang thiếu một chỗ ⇒ đề xuất và khoá lần xét phải dừng. Hai phần, hỏi trong MỘT câu SQL (một ảnh chụp); dính cả hai thì ghi
+    ``keys_conflict``:
+
+    * ``not_counted``: em chiếm chỗ của năm (Phần A theo năm hồ sơ, Phần B theo năm dòng bộ, Phần C theo năm lần xét) TRỪ mọi em được ít
+      nhất một học vụ của năm đếm. "Được đếm" hỏi bằng CHÍNH bảy nhánh của "đã dùng" (:func:`_seat_branches`);
+    * ``keys_conflict``: em có thể đã được đếm, nhưng các khoá còn đọc được nói hai ngành hoặc hai năm (:func:`_conflicting_key_queries`).
+
+    Đủ hai phần thì giữ được: em được đếm HỢP em bị nêu = em chiếm chỗ; và ngành nào có một khoá của em dẫn tới thì hoặc ngành ấy đếm em,
+    hoặc em bị nêu ở năm của ngành ấy.
+
+    KHÔNG khoá gì: nơi gọi giữ khoá năm trước khi hỏi. Phê duyệt cũ và công bố không hỏi hàm này nên không dừng vì những em ấy."""
+    ap, oai = models.AdmissionProfile, models.OfferingAcademicInfo
+
+    def major_of_year(*conditions):
+        # Tra học vụ theo khoá của nó cho từng em (EXISTS). Viết ``học vụ IN (câu con)`` thì mỗi em quét lại cả bảng học vụ.
+        return select(oai.id).where(oai.academic_year == academic_year, *conditions).correlate_except(oai).exists()
+
+    occupants = union_all(
+        _profile_ids(select(func.count(ap.id)).where(ap.academic_year == academic_year, *_in_part_a(ap))),
+        _profile_ids(_part_b(None, CouncilDocumentSetRow.academic_year == academic_year)),
+        _profile_ids(_part_c(None, models.AdmissionReviewSession.academic_year == academic_year)),
+    ).subquery("occupants")
+    branches = _seat_branches(
+        lambda ai_id: major_of_year(oai.id == ai_id),
+        lambda offering_id, year: major_of_year(oai.offering_id == offering_id, oai.academic_year == year),
+        lambda ai_id, year: major_of_year(oai.id == ai_id, oai.academic_year == year),
+    )
+    counted = union_all(*[_profile_ids(q) for q in branches]).subquery("counted")
+    not_counted = select(occupants.c.id).except_(select(counted.c.id)).subquery("not_counted")
+    conflicts = union_all(*[_profile_ids(q) for q in _conflicting_key_queries(academic_year)]).subquery("conflicts")
+    found = union_all(
+        select(not_counted.c.id, false().label("keys_conflict")),
+        select(conflicts.c.id, true()),
+    ).subquery("found")
+    rows = await db.execute(select(found.c.id, func.bool_or(found.c.keys_conflict)).group_by(found.c.id).order_by(found.c.id))
+    return [
+        UnclearOccupant(int(profile_id), CAUSE_KEYS_CONFLICT if keys_conflict else CAUSE_NOT_COUNTED)
+        for profile_id, keys_conflict in rows
+    ]
+
+
+def _conflicting_key_queries(academic_year: int) -> List[Any]:
+    """Các câu đếm nhận em mà những khoá còn đọc được dẫn về hai ngành, hoặc hai năm. Nêu ở MỌI năm mà một khoá dẫn tới, vì chưa biết năm
+    nào đúng. Khoá trống, hoặc trỏ thứ đã xoá, thì không nói gì: so với NULL ra NULL nên không thành mâu thuẫn.
+
+    * Em có Quyết định hiệu lực: ba khoá ở dòng bộ là học vụ, đường xét, loại hình kèm năm. Hỏi cả đường xét dù không nhánh nào của "đã
+      dùng" đếm theo nó: nó vẫn là một lời khai về ngành của em. So loại hình và năm cũng là so học vụ, vì mỗi cặp chỉ có một học vụ, kể
+      cả học vụ đã xoá mềm.
+    * Em chưa có Quyết định: học vụ mà nhánh công bố hay nhánh nguyện vọng thứ nhất dùng để đếm lại ở năm khác năm hồ sơ (gọi lại CHÍNH ba
+      nhánh ấy, không viết định nghĩa thứ hai).
+    * Hồ sơ kiểu cũ còn ``applied_rules.academic_info_id``: không nhánh nào đếm theo nó, nên nó phải trỏ đúng học vụ của đường xét, và cùng
+      năm hồ sơ. Đường xét mất rồi thì em chỉ còn được đếm ở ngành ghi trên khách, nên nó phải cùng loại hình với ngành ấy.
+
+    Ngành ở khách lệch nguyện vọng thì KHÔNG nêu: em đã được tính ở cả hai ngành. Em đang giữ chỗ không có ca nào ở đây: ô cuối chụp từ đúng
+    một nguyện vọng, và đang khoá thì không dời được năm của học vụ."""
+    ap, lead, b = models.AdmissionProfile, models.Lead, CouncilDocumentSetRow
+    oai, path = models.OfferingAcademicInfo, models.AdmissionPath
+
+    major, row_path, path_major = aliased(oai), aliased(path), aliased(oai)
+    decided = (
+        _part_b(
+            None,
+            or_(
+                b.academic_year == academic_year,
+                major.academic_year == academic_year,
+                path_major.academic_year == academic_year,
+            ),
+            or_(
+                major.academic_year != b.academic_year,
+                path_major.academic_year != b.academic_year,
+                major.offering_id != b.offering_id,
+                path_major.offering_id != b.offering_id,
+                path_major.offering_id != major.offering_id,
+            ),
+        )
+        .outerjoin(major, major.id == b.academic_info_id)
+        .outerjoin(row_path, row_path.id == b.admission_path_id)
+        .outerjoin(path_major, path_major.id == row_path.academic_info_id)
+    )
+
+    def in_another_year(ai_id, _profile_year=None):
+        return (
+            select(oai.id)
+            .where(
+                oai.id == ai_id,
+                oai.academic_year != ap.academic_year,
+                or_(oai.academic_year == academic_year, ap.academic_year == academic_year),
+            )
+            .correlate_except(oai)
+            .exists()
+        )
+
+    crossed = _seat_branches(in_another_year, lambda _offering_id, _year: false(), in_another_year)
+
+    rule_major, rule_path, rule_path_major = aliased(oai), aliased(path), aliased(oai)
+    legacy = (
+        _part_a_legacy(lambda _path_id: true(), None)
+        .join(rule_major, rule_major.id == _legacy_major_id(ap))
+        .outerjoin(rule_path, rule_path.id == _legacy_path_id(ap))
+        .outerjoin(rule_path_major, rule_path_major.id == rule_path.academic_info_id)
+        .outerjoin(lead, lead.id == ap.lead_id)
+        .where(
+            or_(
+                ap.academic_year == academic_year,
+                rule_major.academic_year == academic_year,
+                rule_path_major.academic_year == academic_year,
+            ),
+            or_(
+                rule_major.academic_year != ap.academic_year,
+                rule_path_major.id != rule_major.id,
+                and_(rule_path_major.id.is_(None), lead.offering_id != rule_major.offering_id),
+            ),
+        )
+    )
+    return [decided, crossed.published, crossed.published_legacy, crossed.first_choice, legacy]
 
 
 # ═══════════════════════════════ "đã chiếm chỗ chưa" ═══════════════════════════════════════
