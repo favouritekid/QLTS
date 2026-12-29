@@ -161,6 +161,8 @@ describe("màn lần xét — nơi đặt (ngoài /admin) và mục menu", () =>
 const TEST_MSW_LAN_XET = [
   "app/(dashboard)/quota-tables/_components/QuotaTablesPage.test.tsx",
   `${TRANG}/_components/CreateReviewSessionDialog.test.tsx`,
+  `${TRANG}/_components/MemberAdjustmentSection.test.tsx`,
+  `${TRANG}/_components/MemberDecisionSection.test.tsx`,
   `${TRANG}/_components/MemberList.test.tsx`,
   `${TRANG}/_components/ReviewFloorsSection.test.tsx`,
   `${TRANG}/_components/ReviewRunDetailClient.test.tsx`,
