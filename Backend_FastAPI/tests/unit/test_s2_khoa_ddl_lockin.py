@@ -6,12 +6,16 @@
   lần. Lược đồ THẬT so ở ``tests/integration/test_s2_khoa_migration.py``.
 * Hai hàm có từ trước bị thay chữ: chữ mới phải chạy SAU chữ cũ ở ``create_all()``, và hạ cấp trả lại đúng chữ cũ.
 * Loại lựa chọn, câu hỏi, trạng thái, loại lượt: hằng của ứng dụng bằng tập của CHECK.
+* Migration: bảng định nghĩa phủ đúng mọi thứ nó thêm hoặc thay, khoá đúng bảng đúng thứ tự, hạ cấp đếm đủ năm loại dữ liệu.
 
 Mỗi ca kiểm MỘT bất biến.
 """
+import importlib.util
+import inspect
 import re
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import CheckConstraint, ForeignKeyConstraint, UniqueConstraint
@@ -26,11 +30,13 @@ from app.models import admission_review_selection as sel_model
 from app.models import admission_review_selection_ddl as sel_ddl
 from app.models import admission_review_session_cap as cap_model
 from app.models.base import Base
+from tests.unit.test_s1_ddl_lockin import _cau_khoa, _check_trong_migration
 
 pytestmark = pytest.mark.unit
 
 GOC = Path(__file__).resolve().parents[2]
 TEP_DDL = "app/models/admission_review_lock_ddl.py"
+TEP_MIGRATION = "alembic/versions/s2lock20261229_review_session_lock.py"
 P = "/api/admission-config/review-sessions"
 
 LAN_XET = "admission_review_session"
@@ -496,3 +502,385 @@ def test_so_nguoi_dung_co_ba_cot_moi_la_block_actor():
 def test_dau_dua_nham_mac_dinh_tat():
     c = member_model.AdmissionReviewSessionMember.__table__.c.removed_as_mistake
     assert (c.nullable, c.default.arg, str(c.server_default.arg)) == (False, False, "false")
+
+
+# ── migration: chữ bằng bảng gõ tay và bằng bản create_all() ─────────────────────────────────────────────────────────────
+#: Bảng CÓ SẴN mà migration chạm, ĐÚNG thứ tự khoá, kèm mức lúc cài.
+KHOA_LUC_CAI = [
+    ("user", "SHARE ROW EXCLUSIVE"),
+    ("offering_academic_info", "SHARE ROW EXCLUSIVE"),
+    ("admission_quota_table", "SHARE ROW EXCLUSIVE"),
+    (LAN_XET, "ACCESS EXCLUSIVE"),
+    (DANH_SACH, "ACCESS EXCLUSIVE"),
+    (LUOT, "ACCESS EXCLUSIVE"),
+    (DONG, "ACCESS EXCLUSIVE"),
+    (LUA_CHON, "ACCESS EXCLUSIVE"),
+    ("casbin_rule", "ROW EXCLUSIVE"),
+]
+#: Gỡ khoá ngoại và gỡ trigger đòi khoá đọc cả ở bảng được trỏ tới.
+KHOA_LUC_GO = [(bang, "ROW EXCLUSIVE" if bang == "casbin_rule" else "ACCESS EXCLUSIVE") for bang, _ in KHOA_LUC_CAI]
+#: Ba câu ``DO`` của migration: (cách lấy, dấu bao, mức khoá).
+BA_CAU = {
+    "cai": (lambda m: m._upgrade_sql(), "$s2_lock$", KHOA_LUC_CAI),
+    "go": (lambda m: m._downgrade_sql(drop_data=False), "$s2_lock_down$", KHOA_LUC_GO),
+    "go_co_co": (lambda m: m._downgrade_sql(drop_data=True), "$s2_lock_down$", KHOA_LUC_GO),
+}
+MOI_CAU = pytest.mark.parametrize("ten_cau", list(BA_CAU))
+CAU_GO = pytest.mark.parametrize("ten_cau", ["go", "go_co_co"])
+#: Năm loại dữ liệu mà bản cũ không giữ được: (bảng, điều kiện đếm).
+NAM_LOAI = [
+    (LAN_XET, "status = 'locked'"),
+    (LUOT, "kind <> 'evaluate'"),
+    (
+        LUA_CHON,
+        "kind NOT IN ('admit_over_major_quota','consider_next_choice','defer_supplement','admit_without_ethnic_bonus',"
+        "'exclude_this_session','keep_despite_inactive')",
+    ),
+    (SO_TREN_GIAY, "true"),
+    (DANH_SACH, "removed_as_mistake"),
+]
+
+
+def _nap(ten_tep):
+    """Nạp một migration theo tên tệp (``alembic/versions`` không phải gói)."""
+    spec = importlib.util.spec_from_file_location("_nap_" + ten_tep, GOC / "alembic" / "versions" / (ten_tep + ".py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _mig():
+    return _nap("s2lock20261229_review_session_lock")
+
+
+def _cau_do(ten_cau) -> str:
+    return BA_CAU[ten_cau][0](_mig())
+
+
+def _cau_dung(ten) -> str:
+    """Câu DUY NHẤT của migration dựng ràng buộc / chỉ mục ``ten``, đã gộp khoảng trắng."""
+    mau = r"(?:CONSTRAINT|INDEX) %s (?:CHECK|UNIQUE|FOREIGN|ON)\b" % ten
+    (cau,) = [s for s in map(_gop, _mig().SCHEMA_STATEMENTS) if re.search(mau, s)]
+    return cau
+
+
+def _bo_than_ham_va_chuoi(sql) -> str:
+    """Còn lại đúng phần chữ SQL mà chính câu ``DO`` chạy."""
+    return re.sub(r"'(?:[^']|'')*'", "''", re.sub(r"\$\$.*?\$\$", "", sql, flags=re.S))
+
+
+def test_migration_noi_sau_so_lich_su_phu_trach():
+    mig = _mig()
+    assert (mig.revision, mig.down_revision) == ("s2lock20261229", "kpihist20261227")
+
+
+def test_ham_va_trigger_cua_migration_bang_ban_create_all_tung_ky_tu():
+    mig = _mig()
+    assert mig.STATEMENTS == ddl.STATEMENTS
+    assert (mig.FUNCTION_SIGNATURES, mig.REPLACED_FUNCTION_SIGNATURES) == (HAM_MOI, HAM_THAY_CHU)
+
+
+@pytest.mark.parametrize("bang", list(COT_MOI))
+def test_cot_moi_cua_migration(bang):
+    """Mỗi cột một dòng, đúng thứ tự với model."""
+    can = []
+    for ten, kieu, cho_trong, mac_dinh in COT_MOI[bang]:
+        chu = kieu.lower() + ("" if cho_trong else " NOT NULL") + ("" if mac_dinh is None else " DEFAULT " + mac_dinh)
+        can.append((ten, "serial PRIMARY KEY" if ten == "id" else chu))
+    cau = "\n".join(s for s in _mig().SCHEMA_STATEMENTS if re.match(r"\s*(?:ALTER|CREATE) TABLE %s\b" % bang, s))
+    kieu = "serial|integer|varchar|text|jsonb|boolean|numeric|timestamp"
+    assert re.findall(r"^ +(?:ADD COLUMN )?([a-z_]+) ((?:%s)\b.*?),?$" % kieu, cau, re.M) == can
+
+
+@pytest.mark.parametrize("ten", list(CHU_CHECK))
+def test_chu_check_cua_migration(ten):
+    bang, chu = CHU_CHECK[ten]
+    cau = _cau_dung(ten)
+    assert re.match(r"(?:ALTER|CREATE) TABLE %s\b" % bang, cau) and _check_trong_migration(cau, ten) == chu
+
+
+@pytest.mark.parametrize("ten", list(KHOA_NGOAI))
+def test_khoa_ngoai_cua_migration(ten):
+    bang, cot, dich, cot_dich = KHOA_NGOAI[ten]
+    chu = "CONSTRAINT %s FOREIGN KEY (%s) REFERENCES %s (%s) ON DELETE RESTRICT" % (
+        ten, ", ".join(cot), '"user"' if dich == "user" else dich, ", ".join(cot_dich),
+    )
+    cau = _cau_dung(ten)
+    assert re.match(r"(?:ALTER|CREATE) TABLE %s\b" % bang, cau) and chu in cau
+
+
+@pytest.mark.parametrize("ten", list(UNIQUE))
+def test_unique_cua_migration(ten):
+    bang, cot = UNIQUE[ten]
+    cau = _cau_dung(ten)
+    assert re.match(r"(?:ALTER|CREATE) TABLE %s\b" % bang, cau) and "CONSTRAINT %s UNIQUE (%s)" % (ten, ", ".join(cot)) in cau
+
+
+@pytest.mark.parametrize("ten", list(CHI_MUC))
+def test_chi_muc_cua_migration(ten):
+    bang, cot, dieu_kien = CHI_MUC[ten]
+    duoi = "" if dieu_kien is None else " WHERE " + dieu_kien
+    assert _cau_dung(ten) == "CREATE INDEX %s ON %s (%s)%s" % (ten, bang, ", ".join(cot), duoi)
+
+
+def test_migration_dung_moi_thu_dung_mot_lan_va_khong_them_gi_ngoai_bang_go_tay():
+    cau = _gop(" ; ".join(_mig().SCHEMA_STATEMENTS))
+    assert sorted(re.findall(r"(?<!DROP )CONSTRAINT (\w+)", cau)) == sorted([*CHU_CHECK, *KHOA_NGOAI, *UNIQUE])
+    assert sorted(re.findall(r"CREATE (?:UNIQUE )?INDEX (\w+)", cau)) == sorted(CHI_MUC)
+    assert re.findall(r"CREATE TABLE (\w+)", cau) == [SO_TREN_GIAY]
+    assert set(re.findall(r"ALTER TABLE (\w+)", cau)) == set(SAU_BANG) - {SO_TREN_GIAY}
+
+
+def test_luc_cai_chi_go_bon_check_bi_thay_va_gan_lai_ngay():
+    cau = _gop(" ; ".join(_mig().SCHEMA_STATEMENTS))
+    cap = re.findall(r"DROP CONSTRAINT (\w+), ADD CONSTRAINT (\w+) CHECK \(", cau)
+    assert sorted(cap) == sorted((ten, ten) for ten in CHECK_THAY_CHU) and len(re.findall(r"\bDROP\b", cau)) == 4
+
+
+# ── migration: chữ cũ mà hạ cấp trả lại ─────────────────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize(
+    "hang, tep, hang_goc, ban_create_all",
+    [
+        (
+            "OLD_SQL_FN_SELECTION_GUARD", "gd2cs20261122_review_selection", "SQL_FN_SELECTION_GUARD", sel_ddl.SQL_FN_SELECTION_GUARD,
+        ),
+        ("OLD_SQL_FN_MEMBER_GUARD", "s1list20261223_review_session_list", "SQL_FN_MEMBER_GUARD", member_ddl.SQL_FN_MEMBER_GUARD),
+    ],
+    ids=["lua_chon", "danh_sach"],
+)
+def test_chu_cu_cua_ham_la_chu_cua_migration_truoc(hang, tep, hang_goc, ban_create_all):
+    """Hạ cấp trả lại chữ này: lệch một ký tự thì migration trước đọc ra "khác định nghĩa" và không hạ tiếp được."""
+    assert getattr(_mig(), hang) == getattr(_nap(tep), hang_goc) == ban_create_all
+
+
+def test_ha_cap_tra_lai_chu_cu_cua_ca_hai_ham():
+    mig = _mig()
+    tra = [c for c in mig.DROP_STATEMENTS if "CREATE OR REPLACE FUNCTION" in c]
+    assert tra == [mig.OLD_SQL_FN_SELECTION_GUARD, mig.OLD_SQL_FN_MEMBER_GUARD]
+
+
+@pytest.mark.parametrize(
+    "ten, tep",
+    [
+        ("ck_admission_review_session_status", "gd2b20261121_lan_xet_nhap"),
+        ("ck_admission_review_run_kind", "gd2b20261121_lan_xet_nhap"),
+        ("ck_admission_review_selection_kind", "gd2cs20261122_review_selection"),
+        ("ck_admission_review_selection_note_required", "gd2cs20261122_review_selection"),
+    ],
+)
+def test_ha_cap_tra_lai_chu_cu_cua_check(ten, tep):
+    goc = _check_trong_migration(_gop(" ; ".join(_nap(tep).CREATE_TABLES)), ten)
+    (tra,) = [c for c in _mig().DROP_STATEMENTS if "CONSTRAINT %s CHECK (" % ten in c]
+    assert "DROP CONSTRAINT %s, ADD CONSTRAINT %s CHECK (" % (ten, ten) in tra and _check_trong_migration(tra, ten) == goc
+
+
+def test_go_s2_lock_bang_drop_statements_cua_migration():
+    """Danh sách gỡ mà mọi test migration cũ dùng để dựng "trước S2" (``GO_S2_LOCK``) là ĐÚNG phần hạ cấp của migration."""
+    from tests.integration.test_gd2a_migration import GO_S2_LOCK
+
+    assert GO_S2_LOCK == _mig().DROP_STATEMENTS
+
+
+# ── migration: nhận ra trạng thái của CSDL ──────────────────────────────────────────────────────────────────────────────
+def test_bang_dinh_nghia_phu_dung_moi_doi_tuong_them_hoac_thay():
+    """Quên một đối tượng trong bảng định nghĩa ⇒ CSDL thiếu đúng thứ ấy vẫn được coi là "đủ" và bỏ qua. Chữ của từng định nghĩa thì ca chạy
+    lại trên PostgreSQL thật khoá: khác một chữ là dừng."""
+    can = {
+        ("table", SO_TREN_GIAY), ("sequence", SO_TREN_GIAY + "_id_seq"),
+        ("constraint", SO_TREN_GIAY + "_pkey"), ("index", SO_TREN_GIAY + "_pkey"),
+    }
+    can |= {("column", "%s.%s" % (bang, c[0])) for bang, cot in COT_MOI.items() for c in cot}
+    can |= {("constraint", ten) for ten in (*CHU_CHECK, *KHOA_NGOAI, *UNIQUE)}
+    can |= {("index", ten) for ten in (*CHI_MUC, *UNIQUE)}
+    can |= {("function", ten) for ten in HAM_MOI + HAM_THAY_CHU} | {("trigger", ten) for ten in TRIGGER}
+    mig = _mig()
+    co = [(loai, ten) for loai, ten, _ in mig.EXPECTED_OBJECTS]
+    assert set(co) == can and len(co) == len(can) == mig.INSTALLED_TOTAL == 73
+
+
+def test_bang_chu_cu_phu_dung_sau_doi_tuong_bi_thay():
+    can = [("constraint", ten) for ten in CHECK_THAY_CHU] + [("function", ten) for ten in HAM_THAY_CHU]
+    assert sorted((loai, ten) for loai, ten, _ in _mig().REPLACED_OBJECTS) == sorted(can)
+
+
+def test_ham_chi_tra_o_luoc_do_da_ghim():
+    """Tra bằng tên trần thì một hàm trùng tên ở ``pg_catalog`` bị nhận nhầm."""
+    mig = _mig()
+    du_ten = ["to_regprocedure(quote_ident(current_schema()) || '.%s')" % h for h in HAM_MOI + HAM_THAY_CHU]
+    assert [h for h in du_ten if h not in mig.ACTUAL_OBJECTS] == [] and mig.ACTUAL_OBJECTS.count("to_regprocedure(") == len(du_ten)
+
+
+def test_nang_cap_chi_cai_khi_dung_trang_thai_cu_va_luon_bu_casbin():
+    sql = _gop(_cau_do("cai"))
+    dau, cuoi = sql.index("IF n_present = 0 AND v_old_diff IS NULL THEN"), sql.index("ELSIF v_diff IS NOT NULL THEN")
+    cai, ngoai = sql[dau:cuoi], sql[:dau] + sql[cuoi:]
+    assert "ALTER TABLE" in cai and "CREATE TABLE" in cai and "casbin_rule" not in cai
+    assert "ALTER TABLE" not in ngoai and "CREATE TABLE" not in ngoai
+    assert ngoai.index("ERRCODE = 'QLC48'") < ngoai.index("INSERT INTO casbin_rule")
+
+
+def test_cai_xong_so_lai_dinh_nghia_trong_cung_cau():
+    sql = _gop(_cau_do("cai"))
+    tao, so = sql[sql.index("IF n_present = 0 AND") : sql.index("ERRCODE = 'QLC50'")].split("WITH expected", 1)
+    # Năm trigger đều được tạo TRƯỚC câu so (câu so cũng mang chữ ``CREATE TRIGGER`` — là định nghĩa mong đợi).
+    assert tao.count("CREATE TRIGGER trg_") == 5
+    assert "INTO n_present, v_present, v_diff, v_old_diff" in so and "IF v_diff IS NOT NULL THEN" in so
+
+
+@CAU_GO
+def test_go_xong_so_lai_trong_cung_cau(ten_cau):
+    """Mọi câu gỡ chạy xong chưa chứng minh phần S2 thật đã đi, cũng chưa chứng minh chữ cũ đã về."""
+    sql = _gop(_cau_do(ten_cau))
+    sau_go = sql[sql.rindex("DROP CONSTRAINT") : sql.index("ERRCODE = 'QLC50'")]
+    assert "INTO n_present, v_present, v_diff, v_old_diff" in sau_go
+    assert "IF n_present <> 0 OR v_old_diff IS NOT NULL THEN" in sau_go
+
+
+# ── migration: khoá bảng, bảng nền, một câu ─────────────────────────────────────────────────────────────────────────────
+@MOI_CAU
+def test_khoa_bang_dung_thu_tu_dung_muc_sau_lock_timeout(ten_cau):
+    """Thứ tự khớp đường ghi của ứng dụng; mức lấy NGAY mức cao nhất sẽ cần, vì nâng khoá giữa chừng là chỗ sinh khoá chết."""
+    sql = _cau_do(ten_cau)
+    assert _cau_khoa(sql) == BA_CAU[ten_cau][2]
+    assert sql.index("set_config('lock_timeout', '10s', true)") < sql.index("LOCK TABLE")
+
+
+@MOI_CAU
+def test_moi_bang_co_san_nhac_toi_deu_duoc_doi_co_that_va_khoa(ten_cau):
+    """Tên trần của một bảng không có ở lược đồ đã ghim thì rơi xuống bảng tạm trùng tên; không khoá thì phiên khác dời nó đi được sau lần
+    kiểm cuối. Bảng số trên giấy do chính migration tạo, hoặc đã so định nghĩa trước khi gỡ."""
+    mig, sql = _mig(), _cau_do(ten_cau)
+    nhac = set(re.findall(r"\w+", _bo_than_ham_va_chuoi(sql))) & (set(Base.metadata.tables) | {"casbin_rule"})
+    assert {LAN_XET, "admission_quota_table", "casbin_rule"} <= nhac  # tiền đề: phép dò có thấy tên bảng
+    assert nhac - {SO_TREN_GIAY} <= {b for b, _ in _cau_khoa(sql)} == set(mig.BASE_TABLES)
+
+
+@MOI_CAU
+def test_doi_du_bang_nen_truoc_khoa_sau_khoa_va_truoc_khi_xong(ten_cau):
+    """Trước khoá để câu lỗi nêu được tên bảng thiếu; sau khoá vì chỉ khi ấy bảng mới không thể bị đổi tên hay dời lược đồ nữa; sau câu quyền
+    cuối cùng vì bảng trùng tên vẫn dựng được ở ``pg_catalog`` lúc khối đang chạy. Lần cuối phải hỏi khi đường tìm còn ghim."""
+    sql = _cau_do(ten_cau)
+    truoc, sau, cuoi = [i.start() for i in re.finditer("ERRCODE = 'QLC49'", sql)]
+    khoa = [i.start() for i in re.finditer("EXECUTE format[(]'LOCK TABLE", sql)]
+    quyen = max(i.start() for i in re.finditer("(?:INSERT INTO|DELETE FROM|FROM) casbin_rule", sql))
+    assert len(khoa) == 9 and truoc < khoa[0] and khoa[-1] < sau < sql.index("WITH expected")
+    assert quyen < cuoi < sql.index("set_config('search_path', v_search_path, true)")
+
+
+@MOI_CAU
+def test_moi_lan_doi_bang_nen_deu_hoi_ten_tran_ra_dung_bang_ay(ten_cau):
+    sql = _gop(_cau_do(ten_cau))
+    assert sql.count("AND r.oid = to_regclass(quote_ident(b.name))") == sql.count("ERRCODE = 'QLC49'") == 3
+
+
+@MOI_CAU
+def test_moi_chieu_la_mot_cau_do(ten_cau):
+    """``env.py`` chạy AUTOCOMMIT ⇒ chỉ một câu ``DO`` mới là một giao dịch."""
+    sql, dau = _cau_do(ten_cau).strip(), BA_CAU[ten_cau][1]
+    assert sql.startswith("DO " + dau) and sql.endswith(dau) and sql.count(dau) == 2
+
+
+@MOI_CAU
+def test_khong_cau_sql_nao_cua_migration_co_dau_gach_nguoc(ten_cau):
+    """``_literal`` chỉ nhân đôi dấu nháy ⇒ chữ có dấu gạch ngược sẽ đổi nghĩa khi ``standard_conforming_strings`` tắt."""
+    assert chr(92) not in _cau_do(ten_cau)
+
+
+# ── migration: hạ cấp khi còn dữ liệu ───────────────────────────────────────────────────────────────────────────────────
+@CAU_GO
+def test_ha_cap_dem_du_nam_loai_du_lieu_duoi_khoa_truoc_khi_go(ten_cau):
+    sql = _gop(_cau_do(ten_cau))
+    dem = re.findall(r"SELECT count\(\*\) INTO (n_\w+) FROM (\w+) WHERE (.+?);", sql)
+    assert [(bang, dieu_kien) for _, bang, dieu_kien in dem] == NAM_LOAI
+    assert "IF %s > 0 AND NOT %s THEN" % (" + ".join(b for b, *_ in dem), "true" if ten_cau == "go_co_co" else "false") in sql
+    vi_tri = [sql.index("SELECT count(*) INTO %s " % bien) for bien, *_ in dem]
+    khoa_bang_moi = sql.index("LOCK TABLE %s IN ACCESS EXCLUSIVE MODE" % SO_TREN_GIAY)
+    assert khoa_bang_moi < min(vi_tri) and max(vi_tri) < sql.index("ERRCODE = 'QLC47'") < sql.index("DROP TRIGGER")
+
+
+def test_khong_co_co_thi_cau_ha_cap_khong_chua_cau_xoa_hay_sua_du_lieu_nao():
+    """Cờ quyết định CÂU LỆNH chứ không phải một phép hỏi lúc chạy: thiếu cờ thì không có đường nào trong câu ``DO`` xoá được dữ liệu."""
+    ghi = {ten: re.findall(r"\b(?:DELETE FROM|UPDATE|INSERT INTO|TRUNCATE) (\w+)", _bo_than_ham_va_chuoi(_cau_do(ten))) for ten in BA_CAU}
+    assert ghi["go"] == ["casbin_rule"]
+    assert ghi["go_co_co"] == [LAN_XET, DONG, LUOT, LUOT, LUA_CHON, "casbin_rule"]
+
+
+def test_co_ha_cap_mang_nghia_cho_phep_dung_chu_1():
+    mig = _mig()
+    assert mig.DOWNGRADE_FLAG == "S2_LOCK_DOWNGRADE_DROP_DATA_ENABLED"
+    assert 'drop_data=os.environ.get(DOWNGRADE_FLAG) == "1"' in inspect.getsource(mig.downgrade)
+
+
+def test_trigger_cu_tat_de_xoa_deu_duoc_bat_lai_sau_cau_xoa_cuoi():
+    """Quên bật lại một cái thì sau khi hạ cấp, bản cũ mất đúng hàng rào ấy mà không ai hay (phép so sau khi gỡ không so trigger cũ)."""
+    mig = _mig()
+    cau, n = mig._purge_statements(), len(mig.PURGE_PAUSED_TRIGGERS)
+    tat = [re.fullmatch(r"ALTER TABLE (\w+) DISABLE TRIGGER (\w+)", c).groups() for c in cau[:n]]
+    bat = [re.fullmatch(r"ALTER TABLE (\w+) ENABLE TRIGGER (\w+)", c).groups() for c in cau[-n:]]
+    assert tat == bat == list(mig.PURGE_PAUSED_TRIGGERS) and cau[n:-n] == mig.PURGE_DATA
+    assert "TRIGGER trg_" not in " ".join(mig.PURGE_DATA)
+
+
+# ── migration: mã lỗi và câu lỗi ────────────────────────────────────────────────────────────────────────────────────────
+def test_sqlstate_moi_chi_dung_o_tep_cua_s2():
+    mig = _mig()
+    cua_migration = (
+        mig.SQLSTATE_CASBIN_COUNT, mig.SQLSTATE_DOWNGRADE_DATA_PRESENT, mig.SQLSTATE_HALF_INSTALLED, mig.SQLSTATE_BASE_MISSING,
+        mig.SQLSTATE_INSTALL_MISMATCH,
+    )
+    assert cua_migration == ("QLC46", "QLC47", "QLC48", "QLC49", "QLC50")
+    co = {}
+    for thu_muc in ("app", "alembic"):
+        for p in (GOC / thu_muc).rglob("*.py"):
+            for ma in re.findall(r"['\"](QLC(?:3[6-9]|4[5-9]|50))['\"]", p.read_text(encoding="utf-8")):
+                co.setdefault(ma, set()).add(p.relative_to(GOC).as_posix())
+    assert co == {
+        **{ma: {TEP_DDL, TEP_MIGRATION} for ma in ("QLC36", "QLC37", "QLC38", "QLC39", "QLC45")},
+        **{ma: {TEP_MIGRATION} for ma in cua_migration},
+    }
+
+
+@pytest.mark.parametrize(
+    "ma, lop, chu",
+    [
+        ("55P03", "UpgradeLockTimeout", "chờ khoá quá 10s. Câu DO đã rollback trọn"),
+        ("QLC47", "S2LockDataPresent", "còn dữ liệu của bước khoá (cái lệch). Không gỡ gì."),
+        ("QLC48", "S2LockHalfInstalled", "Lệch: cái lệch."),
+        ("QLC49", "S2LockBaseMissing", "Tên: cái lệch."),
+        ("QLC50", "S2LockInstallMismatch", "trước khi hoàn tác: cái lệch."),
+        ("23505", "NoneType", "None"),
+    ],
+)
+def test_loi_noi_ro_diem_dung_va_ke_ten_cai_lech(ma, lop, chu):
+    loi = _mig()._known_error(SimpleNamespace(orig=SimpleNamespace(sqlstate=ma, detail="cái lệch")), "Nâng cấp")
+    assert (type(loi).__name__, chu in str(loi)) == (lop, True)
+
+
+@pytest.mark.parametrize(
+    "chieu, duoi",
+    [
+        ("Nâng cấp", "Lệch lúc kiểm, trước khi hoàn tác: table x."),
+        ("Hạ cấp", "Còn lại hoặc khác chữ cũ lúc kiểm, trước khi hoàn tác: table x."),
+    ],
+)
+def test_loi_huy_sau_khi_doi_noi_ro_da_hoan_tac(chieu, duoi):
+    """Câu lỗi chỉ nói điều khối biết chắc (cùng lẽ với ca của S1): giao dịch đã rollback, và cái lệch là lúc kiểm chứ không phải bây giờ."""
+    chu = str(_mig()._known_error(SimpleNamespace(orig=SimpleNamespace(sqlstate="QLC50", detail="table x")), chieu))
+    assert "Giao dịch của khối DO đã bị rollback" in chu and chu.endswith(duoi)
+    assert not [c for c in ("không để lại gì", "như trước", "toàn bộ") if c in chu]
+
+
+# ── migration: ba dòng quyền ────────────────────────────────────────────────────────────────────────────────────────────
+def test_casbin_migration_bang_mau():
+    """Mẫu (dựng CSDL thử) sinh ĐÚNG các dòng migration chép cứng (dựng CSDL thật)."""
+    assert set(_mig().CASBIN_POLICIES) == {("role:officer", o, a, "allow") for o, a in BA_ROUTE}
+
+
+def test_casbin_cau_chen_cau_dem_cau_go_khop_danh_sach_dong():
+    mig = _mig()
+    chen = [re.search(r"SELECT 'p', '([^']+)', '([^']+)', '([^']+)', '([^']+)', '([^']+)', now\(\)", c) for c in mig.CASBIN_INSERTS]
+    assert [r.groups()[:4] for r in chen] == list(mig.CASBIN_POLICIES)
+    assert {r.group(5) for r in chen} == {mig.CASBIN_TEMPLATE_ID}
+    assert re.findall(r"\('(/api/[^']+)', '([A-Z]+)'\)", mig.CASBIN_CHECK[0]) == [p[1:3] for p in mig.CASBIN_POLICIES]
+    assert "n_casbin <> %d" % len(mig.CASBIN_POLICIES) in mig.CASBIN_CHECK[1]
+    assert mig.CASBIN_DELETE == ("DELETE FROM casbin_rule WHERE ptype = 'p' AND template_id = '%s'" % mig.CASBIN_TEMPLATE_ID,)

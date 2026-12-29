@@ -19,7 +19,17 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
-from tests.integration.test_gd2a_migration import GO_KPIHIST, GO_S1, GOC, _create_all, _phien_ban, _tao_db, _url, _xoa_db
+from tests.integration.test_gd2a_migration import (
+    GO_KPIHIST,
+    GO_S1,
+    GO_S2_LOCK,
+    GOC,
+    _create_all,
+    _phien_ban,
+    _tao_db,
+    _url,
+    _xoa_db,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -45,15 +55,15 @@ def _mig():
     return mod
 
 
-async def _alembic(ten_db, lenh, dich, co=None):
+async def _alembic(ten_db, lenh, dich, co=None, ten_co=CO):
     """``python -m alembic <lenh> <dich>`` trên CSDL ``ten_db``. ``co`` = giá trị cờ CHO PHÉP hạ cấp xoá dữ liệu (``None`` = KHÔNG
-    đặt — kể cả khi môi trường của người chạy test có đặt)."""
+    đặt — kể cả khi môi trường của người chạy test có đặt); ``ten_co`` = tên cờ, mỗi migration một cờ."""
     env = dict(os.environ)
     env["DATABASE_URL"] = _url(ten_db, "postgresql+asyncpg")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
-    env.pop(CO, None)
+    env.pop(ten_co, None)
     if co is not None:
-        env[CO] = co
+        env[ten_co] = co
     p = await asyncio.create_subprocess_exec(
         sys.executable, "-m", "alembic", lenh, dich, cwd=str(GOC), env=env,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
@@ -62,29 +72,32 @@ async def _alembic(ten_db, lenh, dich, co=None):
     return p.returncode, out.decode("utf-8", "replace")
 
 
-async def _luoc_do(k):
+async def _luoc_do(k, bang=BA_BANG, cac_ham=HAM, day_so=BANG + "_id_seq"):
+    """Lược đồ THẬT của các bảng ``bang``, thân các hàm ``cac_ham`` và một dãy số (migration nối sau gọi lại với bảng của nó)."""
     cot = await k.fetch(
         "SELECT table_name, column_name, data_type, character_maximum_length, is_nullable, column_default, collation_name, is_generated, "
         "is_identity FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ANY($1) ORDER BY 1, 2",
-        BA_BANG,
+        bang,
     )
     rb = await k.fetch(
         "SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid) FROM pg_constraint "
         "WHERE conrelid::regclass::text = ANY($1) ORDER BY 1, 2",
-        BA_BANG,
+        bang,
     )
     cm = await k.fetch(
-        "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = ANY($1) ORDER BY 1", BA_BANG
+        "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = ANY($1) ORDER BY 1", bang
     )
     tg = await k.fetch(
         "SELECT tgname, tgenabled, pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid::regclass::text = ANY($1) AND NOT tgisinternal "
         "ORDER BY 1",
-        BA_BANG,
+        bang,
     )
-    ham = await k.fetch("SELECT proname, prosrc, prosecdef, proconfig, provolatile::text FROM pg_proc WHERE proname = ANY($1) ORDER BY 1", HAM)
+    ham = await k.fetch(
+        "SELECT proname, prosrc, prosecdef, proconfig, provolatile::text FROM pg_proc WHERE proname = ANY($1) ORDER BY 1", cac_ham
+    )
     b = await k.fetch(
         "SELECT relname, relkind::text, relpersistence::text, relrowsecurity FROM pg_class WHERE oid::regclass::text = ANY($1) ORDER BY 1",
-        BA_BANG,
+        bang,
     )
     ds = await k.fetch(
         "SELECT r.relkind::text, q.seqtypid::regtype::text, q.seqstart, q.seqincrement, q.seqmin, q.seqmax, q.seqcache, q.seqcycle, "
@@ -92,7 +105,7 @@ async def _luoc_do(k):
         "AND a.attnum = d.refobjsubid WHERE d.classid = 'pg_class'::regclass AND d.objid = r.oid AND d.deptype IN ('a', 'i')) "
         "FROM pg_class r LEFT JOIN pg_sequence q ON q.seqrelid = r.oid "
         "WHERE r.relnamespace = 'public'::regnamespace AND r.relname = $1",
-        BANG + "_id_seq",
+        day_so,
     )
     return {
         "dãy số": [tuple(r) for r in ds],
@@ -133,7 +146,7 @@ async def csdl_truoc_s1():
         await _create_all(ten)
         k = await asyncpg.connect(_url(ten, "postgresql"))
         try:
-            for s in (*GO_KPIHIST, *GO_S1):
+            for s in (*GO_S2_LOCK, *GO_KPIHIST, *GO_S1):
                 await k.execute(s)
             await k.execute(
                 "CREATE TABLE alembic_version (version_num varchar(32) NOT NULL, "
@@ -192,6 +205,10 @@ async def test_nang_cap_luoc_do_khop_model(csdl_truoc_s1):
         assert await _ba_cot(k) == set() and await k.fetchval("SELECT to_regclass($1)", BANG) is None  # tiền đề: đã gỡ thật
         await _nang(ten)
         assert await _phien_ban(k) == SAU
+        # Model mang trạng thái HEAD: ``s2lock20261229`` thêm cột, ràng buộc, trigger vào chính ba bảng này và thay chữ hàm danh sách ⇒ nâng
+        # nốt tới head rồi mới so (khuôn ``test_gd2b_migration.py``).
+        rc, out = await _alembic(ten, "upgrade", "head")
+        assert rc == 0, out[-3000:]
         ten_mau = await _tao_db()
         try:
             await _create_all(ten_mau)
@@ -839,9 +856,9 @@ async def test_bang_trung_ten_o_pg_catalog_che_bang_nen_thi_dung_khong_doi_gi(cs
         await k.close()
 
 
-async def _chay_va_chen_ngang(ten, ham: str, chen_ngang: str):
-    """Chạy khối ``ham``, dừng nó ở câu ``CREATE`` / ``DROP TRIGGER`` đầu tiên (sau hai lần kiểm bảng nền, trước câu quyền), cho phiên khác
-    chạy ``chen_ngang`` rồi thả ra. Trả lỗi của khối, ``None`` nếu nó báo xong."""
+async def _chay_va_chen_ngang(ten, khoi: str, chen_ngang: str):
+    """Chạy câu ``DO`` ``khoi`` (của S1 hoặc của migration nối sau cùng khuôn), dừng nó ở câu ``CREATE`` / ``DROP TRIGGER`` đầu tiên (sau hai
+    lần kiểm bảng nền, trước câu quyền), cho phiên khác chạy ``chen_ngang`` rồi thả ra. Trả lỗi của khối, ``'DO'`` nếu nó báo xong."""
     k, giu, pha = [await asyncpg.connect(_url(ten, "postgresql")) for _ in range(3)]
     try:
         await giu.execute(
@@ -852,7 +869,7 @@ async def _chay_va_chen_ngang(ten, ham: str, chen_ngang: str):
             "SELECT pg_advisory_lock(7)"
         )
         await k.execute("SET thu.dung_lai = '1'")
-        chay = asyncio.create_task(k.execute(getattr(_mig(), ham)()))
+        chay = asyncio.create_task(k.execute(khoi))
         await _cho_bi_chan(giu, k.get_server_pid())
         await pha.execute("SET lock_timeout = '5s'")
         await pha.execute(chen_ngang)
@@ -873,7 +890,7 @@ async def test_bang_quyen_trung_ten_dung_len_giua_chung_thi_rollback_tron(csdl_t
         if ham == "_downgrade_sql":
             await k.execute(_mig()._upgrade_sql())
         truoc = await _luoc_do(k), await _trigger_s1(k), await _casbin(k)
-        loi = await _chay_va_chen_ngang(ten, ham, BANG_CHE % ("casbin_rule", "casbin_rule"))
+        loi = await _chay_va_chen_ngang(ten, getattr(_mig(), ham)(), BANG_CHE % ("casbin_rule", "casbin_rule"))
         assert await _o_dau(k, "casbin_rule") == "pg_catalog"  # tiền đề: phiên kia dựng được thật
         assert (getattr(loi, "sqlstate", loi), getattr(loi, "detail", None)) == ("QLC34", "casbin_rule")
         await k.execute("SET allow_system_table_mods = on; DROP TABLE pg_catalog.casbin_rule")
@@ -883,7 +900,7 @@ async def test_bang_quyen_trung_ten_dung_len_giua_chung_thi_rollback_tron(csdl_t
 
 
 def _sang_pg_catalog(cau: str) -> str:
-    """Câu ``CREATE FUNCTION`` của S1, dựng bản sao cùng thân ở ``pg_catalog``."""
+    """Câu ``CREATE FUNCTION`` của migration, dựng bản sao cùng thân ở ``pg_catalog``."""
     assert cau.count("CREATE OR REPLACE FUNCTION admission_") == 1
     return cau.replace("CREATE OR REPLACE FUNCTION admission_", "CREATE FUNCTION pg_catalog.admission_")
 
@@ -897,7 +914,7 @@ async def test_ham_trung_ten_trung_than_dung_len_giua_luc_cai_khong_duoc_nhan_la
     k = await asyncpg.connect(_url(ten, "postgresql"))
     try:
         truoc = await _luoc_do(k), await _trigger_s1(k)
-        loi = await _chay_va_chen_ngang(ten, "_upgrade_sql", _sang_pg_catalog(cau))
+        loi = await _chay_va_chen_ngang(ten, mig._upgrade_sql(), _sang_pg_catalog(cau))
         assert (getattr(loi, "sqlstate", loi), getattr(loi, "detail", None)) == ("QLC35", "function %s(): khác định nghĩa" % ham_s1)
         await k.execute("DROP FUNCTION pg_catalog.%s()" % ham_s1)
         assert (await _luoc_do(k), await _trigger_s1(k)) == truoc
@@ -919,7 +936,7 @@ async def test_ha_cap_go_nham_ban_sao_o_pg_catalog_thi_rollback_tron(csdl_truoc_
         bang = (BANG_CHE % (BANG, BANG)).replace("LIKE public.", "LIKE noi_khac.")
         ban_sao = ";".join((bang, ham, mig.SQL_TRIGGERS[0]))
         # Trigger thứ nhất viết tên trần: sau hai câu trên, cả bảng lẫn hàm của nó đều ra bản ở ``pg_catalog``.
-        loi = await _chay_va_chen_ngang(ten, "_downgrade_sql", ban_sao)
+        loi = await _chay_va_chen_ngang(ten, mig._downgrade_sql(), ban_sao)
         assert getattr(loi, "sqlstate", loi) == "QLC35" and "table %s" % BANG in loi.detail.split("; ")
         assert await _o_dau(k, BANG) == "pg_catalog"  # khối rollback trọn nên bản sao vẫn còn
         await k.execute("SET allow_system_table_mods = on; DROP TABLE pg_catalog.%s" % BANG)

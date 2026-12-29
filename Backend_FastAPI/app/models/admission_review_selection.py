@@ -119,7 +119,7 @@ SELECTION_QUESTION_BY_KIND = {
 #: Loại dùng để bỏ câu trả lời của từng câu hỏi — suy từ bảng trên, không khai lần hai.
 SELECTION_CLEAR_KIND_BY_QUESTION = {SELECTION_QUESTION_BY_KIND[kind]: kind for kind in SELECTION_KINDS_CLEAR}
 
-#: BẮT BUỘC lý do: hai loại của Ban thư ký (owner C6 22-11) và hai loại Admin điều chỉnh. Cùng tập với :data:`CHECK_SELECTION_NOTE_REQUIRED`.
+#: BẮT BUỘC lý do: hai loại của Ban thư ký (owner C6) và hai loại Admin điều chỉnh. Cùng tập với :data:`CHECK_SELECTION_NOTE_REQUIRED`.
 SELECTION_KINDS_REASON_REQUIRED = (
     SELECTION_DEFER_SUPPLEMENT,
     SELECTION_EXCLUDE_THIS_SESSION,
