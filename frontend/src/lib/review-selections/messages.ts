@@ -1,19 +1,56 @@
 /**
- * GĐ2-C C2 — câu tiếng Việt cho ô chọn của Ban thư ký. Chỉ ÁNH XẠ mã máy chủ → câu; mã lạ ⇒ câu chung, không lộ chuỗi nội bộ.
+ * GĐ2-C C2, S2 — câu tiếng Việt cho lựa chọn của Ban thư ký và điều chỉnh của Admin. Chỉ ÁNH XẠ mã máy chủ → câu; mã lạ ⇒ câu chung, không lộ chuỗi nội bộ.
  * Mã lý do: `app/services/admission_review_selection_service.py` (`reason_code`) + `REVIEW_SESSION_NOT_DRAFT` của GĐ2-B.
  * Câu MỚI — chờ owner duyệt (bàn giao C2 §câu chữ), TRỪ câu nào ghi rõ "owner duyệt nguyên văn" ở dưới.
  */
 import { readApiError } from "@/lib/error-handler"
-import type { SelectionKind, StaleReason } from "@/lib/zod/review-selections"
+import type { DecisionSource, SeatLimit, SeatTie } from "@/lib/zod/review-decision"
+import type { SelectionKindRead, SelectionQuestion, StaleReason } from "@/lib/zod/review-selections"
 
-/** Nhãn sáu loại (owner C5: "Vẫn giữ" / "Loại khỏi lần này"; owner C6: "Chờ bổ sung"; ca biên B11, C3). */
-export const SELECTION_KIND_LABEL: Record<SelectionKind, string> = {
+/**
+ * Nhãn của một lựa chọn ĐÃ GHI (owner C5: "Vẫn giữ" / "Loại khỏi lần này"; owner C6: "Chờ bổ sung"; ca biên B11, C3). Nhãn trên NÚT chọn
+ * thì theo máy chủ (`options[].label`): em bằng điểm ở chỗ cuối thấy "Cho trúng", không phải "Trúng vượt chỉ tiêu ngành".
+ */
+export const SELECTION_KIND_LABEL: Record<SelectionKindRead, string> = {
   admit_over_major_quota: "Trúng vượt chỉ tiêu ngành",
   consider_next_choice: "Xét nguyện vọng kế",
   defer_supplement: "Chờ bổ sung",
   admit_without_ethnic_bonus: "Xét không cộng điểm dân tộc",
   exclude_this_session: "Loại khỏi lần này",
   keep_despite_inactive: "Vẫn giữ",
+  admin_add: "Admin cho vào",
+  admin_remove: "Admin loại ra",
+  clear_seat: "Bỏ lựa chọn",
+  clear_ethnic: "Bỏ lựa chọn",
+  clear_inactive: "Bỏ lựa chọn",
+  clear_exclude: "Bỏ lựa chọn",
+  clear_admin: "Bỏ điều chỉnh",
+}
+
+/** Tên ngắn của câu hỏi, dùng khi không có câu đầy đủ của máy chủ (`questions[].text`). */
+export const QUESTION_LABEL: Record<SelectionQuestion, string> = {
+  seat: "Chỗ còn lại",
+  ethnic: "Ưu tiên dân tộc",
+  inactive: "Ngành hoặc loại hình đang ngừng",
+  exclude: "Loại khỏi lần này",
+  admin: "Admin điều chỉnh",
+}
+
+const DECISION_SOURCE_LABEL: Record<DecisionSource, string> = {
+  machine: "Theo kết quả kiểm",
+  secretary: "Ban thư ký quyết",
+  admin: "Admin điều chỉnh",
+}
+/** Ai quyết kết quả cuối; chưa có kết quả hoặc mã lạ ⇒ `null` (không hiện gì). */
+export function decisionSourceLabel(source: string | null): string | null {
+  return (source !== null && (DECISION_SOURCE_LABEL as Record<string, string | undefined>)[source]) || null
+}
+
+const SEAT_LIMIT_NAME: Record<SeatLimit, string> = { major_quota: "chỉ tiêu ngành", session_cap: "số tối đa" }
+/** Cùng câu với cảnh báo của máy chủ khi Admin cho vào. Giới hạn lạ ⇒ không nêu tên giới hạn. */
+export function seatTieText(tie: SeatTie): string {
+  const name = (SEAT_LIMIT_NAME as Record<string, string | undefined>)[tie.limit]
+  return `Bằng điểm ở chỗ cuối${name ? ` của ${name}` : ""}: nhóm ${tie.tied} em, còn ${tie.seats} chỗ.`
 }
 
 export const INACTIVE_FLAG_WARNING =
@@ -28,11 +65,14 @@ export const STALE_BADGE = "Đã cũ — kết quả của hồ sơ đã đổi 
 export const STALE_RULE_OUTDATED_BADGE = "Đã cũ — lần chọn này dựa trên kết quả tính theo luật xét cũ"
 
 /** S1 — nhãn "đã cũ" khi máy chủ báo lý do `input_outdated`. [ĐX] */
-export const STALE_INPUT_OUTDATED_BADGE = "Đã cũ — danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần chọn này"
+export const STALE_INPUT_OUTDATED_BADGE = "Đã cũ — danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi sau lần chọn này"
 /** S1 — nhãn "đã cũ" khi máy chủ báo lý do `session_cancelled`. [ĐX] */
 export const STALE_SESSION_CANCELLED_BADGE = "Đã cũ — lần xét đã huỷ"
-/** S1 — 409 `RUN_INPUT_OUTDATED` (câu theo hợp đồng S1 §5, bổ sung 3 §1). */
-export const RUN_INPUT_OUTDATED_MESSAGE = "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi, chạy kiểm lại."
+/** S2 — nhãn "đã cũ" khi máy chủ báo lý do `replaced_by_old_rule`. */
+export const STALE_REPLACED_BY_OLD_RULE_BADGE =
+  "Đã cũ: sau lần chọn này có lần chọn ghi ở bản phần mềm trước, hãy chọn lại"
+/** S1 — 409 `RUN_INPUT_OUTDATED` (cùng câu máy chủ). */
+export const RUN_INPUT_OUTDATED_MESSAGE = "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi, chạy kiểm lại."
 
 /** Mã lý do của máy chủ → nhãn. Mã lạ (không có ở đây) ⇒ nhãn chung `STALE_BADGE`. */
 const STALE_REASON_BADGE: Record<StaleReason, string> = {
@@ -40,6 +80,7 @@ const STALE_REASON_BADGE: Record<StaleReason, string> = {
   rule_outdated: STALE_RULE_OUTDATED_BADGE,
   input_outdated: STALE_INPUT_OUTDATED_BADGE,
   session_cancelled: STALE_SESSION_CANCELLED_BADGE,
+  replaced_by_old_rule: STALE_REPLACED_BY_OLD_RULE_BADGE,
 }
 
 /**

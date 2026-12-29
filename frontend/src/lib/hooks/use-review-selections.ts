@@ -1,13 +1,25 @@
 /**
- * GĐ2-C C2 — React Query cho lựa chọn của Ban thư ký. Ghi xong HAY lỗi (409 cũ / đã đổi, 404) ⇒ làm mới danh sách + lịch sử
- * của lần xét (khuôn `use-review-secretaries`).
+ * GĐ2-C C2 — React Query cho lựa chọn của Ban thư ký; S2 — bỏ lựa chọn và điều chỉnh của Admin. Ghi xong HAY lỗi (409 cũ / đã đổi, 404)
+ * ⇒ làm mới lựa chọn của lần xét, lần xét, bảng tổng và chi tiết em đang mở (`refreshAfterDecisionWrite`).
  */
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query"
 import axios from "axios"
 
-import { getReviewSelectionHistory, listReviewSelections, putReviewSelection } from "@/lib/api/review-selections"
-import { refreshAfterReviewWrite } from "@/lib/hooks/use-review-sessions"
-import type { SelectionPutBody } from "@/lib/zod/review-selections"
+import {
+  clearReviewAdjustment,
+  clearReviewSelection,
+  getReviewSelectionHistory,
+  listReviewSelections,
+  putReviewAdjustment,
+  putReviewSelection,
+} from "@/lib/api/review-selections"
+import { refreshAfterDecisionWrite } from "@/lib/hooks/use-review-sessions"
+import type {
+  AdjustmentClearBody,
+  AdjustmentPutBody,
+  SelectionClearBody,
+  SelectionPutBody,
+} from "@/lib/zod/review-selections"
 
 export const reviewSelectionKeys = {
   all: ["review-selections"] as const,
@@ -41,6 +53,12 @@ export function useReviewSelectionHistory(sessionId: number, profileId: number, 
   })
 }
 
+/** Chung cho bốn thao tác dưới, gọi khi thao tác KẾT THÚC bất kể kết quả (GĐ2-B đính chính 1 §1, đính chính 2 §1). */
+function refreshSelections(queryClient: QueryClient, sessionId: number): void {
+  void queryClient.invalidateQueries({ queryKey: reviewSelectionKeys.session(sessionId) })
+  refreshAfterDecisionWrite(queryClient, sessionId)
+}
+
 export function usePutReviewSelection(sessionId: number) {
   const queryClient = useQueryClient()
   return useMutation({
@@ -48,11 +66,39 @@ export function usePutReviewSelection(sessionId: number) {
       putReviewSelection(sessionId, profileId, body),
     retry: false,
     gcTime: 0,
-    onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: reviewSelectionKeys.session(sessionId) })
-      // GĐ2-B đính chính 1 §1 + đính chính 2 §1: ghi lựa chọn cũng là một thao tác ghi trên lần xét ⇒ làm mới E2 / E3 / E7 / E8
-      // (MỘT hàm chung với E1 / E4 / E5 / E6), khi thao tác kết thúc bất kể kết quả.
-      refreshAfterReviewWrite(queryClient, sessionId)
-    },
+    onSettled: () => refreshSelections(queryClient, sessionId),
+  })
+}
+
+export function useClearReviewSelection(sessionId: number) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ profileId, body }: { profileId: number; body: SelectionClearBody }) =>
+      clearReviewSelection(sessionId, profileId, body),
+    retry: false,
+    gcTime: 0,
+    onSettled: () => refreshSelections(queryClient, sessionId),
+  })
+}
+
+export function usePutReviewAdjustment(sessionId: number) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ profileId, body }: { profileId: number; body: AdjustmentPutBody }) =>
+      putReviewAdjustment(sessionId, profileId, body),
+    retry: false,
+    gcTime: 0,
+    onSettled: () => refreshSelections(queryClient, sessionId),
+  })
+}
+
+export function useClearReviewAdjustment(sessionId: number) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ profileId, body }: { profileId: number; body: AdjustmentClearBody }) =>
+      clearReviewAdjustment(sessionId, profileId, body),
+    retry: false,
+    gcTime: 0,
+    onSettled: () => refreshSelections(queryClient, sessionId),
   })
 }

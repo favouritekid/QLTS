@@ -35,11 +35,21 @@ function tepTrongThuMuc(rel: string): string[] {
 }
 
 const TEP = [
+  "lib/zod/review-common.ts",
   "lib/zod/review-sessions.ts",
+  "lib/zod/review-selections.ts",
+  "lib/zod/review-decision.ts",
+  "lib/zod/review-outcome.ts",
   "lib/api/review-sessions.ts",
+  "lib/api/review-selections.ts",
+  "lib/api/review-outcome.ts",
   "lib/hooks/use-review-sessions.ts",
+  "lib/hooks/use-review-selections.ts",
+  "lib/hooks/use-review-outcome.ts",
   "lib/hooks/use-review-run-tracker.ts",
   ...tepTrongThuMuc("lib/review-sessions"),
+  ...tepTrongThuMuc("lib/review-selections"),
+  ...tepTrongThuMuc("components/admission-review"),
   ...tepTrongThuMuc(TRANG),
 ]
 

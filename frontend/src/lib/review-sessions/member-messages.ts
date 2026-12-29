@@ -11,7 +11,7 @@ export const LIST_NO_SEAT_NOTE = "Kết quả nháp chưa giữ chỗ. Hai danh 
 export const LIST_NOT_ADMITTED_NOTE = "Đủ ở bước kiểm hồ sơ chưa phải trúng tuyển."
 /** Dặn người LÀM danh sách ⇒ chỉ hiện khi máy chủ cho sửa danh sách; Ban thư ký và lần xét đã huỷ không có việc này. */
 export const LIST_FREEZE_FIRST_NOTE =
-  "Chốt danh sách, điểm sàn và bảng chỉ tiêu trước, rồi mới chọn. Đổi sau đó thì phải kiểm lại và chọn lại."
+  "Chốt danh sách, điểm sàn, số tối đa và bảng chỉ tiêu trước, rồi mới chọn. Đổi sau đó thì phải kiểm lại và chọn lại."
 export const LIST_MEMBERS_EMPTY = "Chưa có hồ sơ. Bấm “Dán danh sách” để thêm."
 /** Danh sách rỗng mà người xem không có nút "Dán danh sách". [ĐX] */
 export const LIST_MEMBERS_EMPTY_READONLY = "Chưa có hồ sơ."
@@ -83,12 +83,28 @@ export function memberWriteErrorMessage(error: ReviewErrorView): string {
   return error.message
 }
 
+/**
+ * Câu lỗi của một thao tác ghi về MỘT em (lựa chọn, bỏ lựa chọn, điều chỉnh). Hai mã 409 "vừa đổi" ⇒ câu riêng: khung đã tự tải bản mới,
+ * nên không dùng câu "tải lại" của máy chủ. [ĐX]
+ */
+export const SELECTION_CHANGED_RELOADED =
+  "Lựa chọn của em này vừa được người khác đổi — đã tải bản mới, xem lại rồi chọn lần nữa."
+export const SELECTION_STALE_RELOADED = "Em này vừa có kết quả kiểm mới — đã tải bản mới, xem lại rồi chọn lần nữa."
+export function decisionWriteErrorMessage(error: ReviewErrorView): string {
+  if (error.errorCode === "SELECTION_CHANGED") return SELECTION_CHANGED_RELOADED
+  if (error.errorCode === "SELECTION_STALE") return SELECTION_STALE_RELOADED
+  return error.message
+}
+
 export const ADD_DONE = "Đã thêm vào danh sách."
 export const REMOVE_DONE = "Đã bỏ khỏi danh sách."
 export const OLD_DECISION_DONE = "Đã lưu Quyết định cũ."
 
-/** Lượt kiểm của lần xét `list` đã cũ so với danh sách / điểm sàn / bảng chỉ tiêu (cờ máy chủ `input_outdated`), ở trang lượt kiểm. [ĐX] */
+/**
+ * Lượt kiểm của lần xét `list` đã cũ so với danh sách / điểm sàn / số tối đa / bảng chỉ tiêu (cờ máy chủ `input_outdated`), ở trang lượt
+ * kiểm. [ĐX]
+ */
 export const RUN_INPUT_OUTDATED_BANNER =
-  "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lượt kiểm này — kết quả đang xem không còn đúng với lần xét hiện tại."
+  "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi sau lượt kiểm này — kết quả đang xem không còn đúng với lần xét hiện tại."
 /** Máy chủ trả `can_view_runs = false`. [ĐX] */
 export const RUNS_NOT_VIEWABLE = "Bạn không xem được lượt kiểm của lần xét này."

@@ -39,6 +39,7 @@ const LUA_CHON: Selection = {
   id: 55,
   session_id: SID,
   profile_id: PID,
+  question: "seat",
   kind: "admit_over_major_quota",
   choice_id: 102,
   based_on_run_id: 9,
@@ -223,7 +224,7 @@ describe("ReviewSelectionPicker", () => {
       />,
     )
     expect(screen.getByTestId("lua-chon-hien-tai")).toHaveTextContent(
-      "Đã cũ — danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần chọn này",
+      "Đã cũ — danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi sau lần chọn này",
     )
   })
 
@@ -238,7 +239,7 @@ describe("ReviewSelectionPicker", () => {
     // R20 / R24 (owner duyệt nguyên văn 27-11).
     ["selection_run_rule_outdated", "SELECTION_RUN_RULE_OUTDATED", "Kết quả của lần xét này được tính theo luật xét cũ — chạy kiểm hồ sơ lại rồi mới chọn."],
     // S1: lượt đã cũ so với danh sách / điểm sàn / bảng chỉ tiêu.
-    ["run_input_outdated", "RUN_INPUT_OUTDATED", "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi, chạy kiểm lại."],
+    ["run_input_outdated", "RUN_INPUT_OUTDATED", "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi, chạy kiểm lại."],
   ])("409 %s ⇒ câu báo theo reason_code", async (reasonCode, errorCode, cau) => {
     server.use(
       http.put(P, () =>

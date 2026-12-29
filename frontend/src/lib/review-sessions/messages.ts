@@ -6,6 +6,7 @@
  * Nhãn câu: câu lấy từ Phụ lục A / câu máy chủ / câu có sẵn trong ứng dụng ghi nguồn ở chú thích; câu MỚI của đợt F0 / F1 / F2 ghi
  * `[ĐX]` — chờ owner duyệt cùng G8 (bàn giao từng đợt liệt kê đủ).
  */
+import { userFacingUnavailableDetail } from "@/lib/api/error-codes"
 import { readApiError } from "@/lib/error-handler"
 import type { ReviewRoundOption } from "@/lib/zod/review-sessions"
 
@@ -25,8 +26,8 @@ export function sessionStatusLabel(status: string): string {
   return SESSION_STATUS_LABEL[status] ?? status
 }
 
-/** Bộ lọc trạng thái của E2 — đúng hai giá trị máy chủ nhận ở GĐ2-B (giá trị khác ⇒ 422). */
-export const SESSION_STATUS_FILTERS = ["draft", "cancelled"] as const
+/** Bộ lọc trạng thái của E2 — đúng các giá trị máy chủ nhận (giá trị khác ⇒ 422). */
+export const SESSION_STATUS_FILTERS = ["draft", "locked", "cancelled"] as const
 export type SessionStatusFilter = (typeof SESSION_STATUS_FILTERS)[number]
 
 /** Phụ lục A "Hành động" — thứ tự nút trên thanh nút. */
@@ -170,7 +171,7 @@ export function configChangedNotice(
   return !buttonLocked && canStartRun(session) ? "act" : "fact"
 }
 /** S1 — nhãn khi máy chủ trả `input_outdated` (chỉ lần xét theo danh sách). [ĐX] */
-export const INPUT_OUTDATED_BADGE = "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi"
+export const INPUT_OUTDATED_BADGE = "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi"
 /**
  * Nhãn "đã cũ" của MỘT lượt kiểm ở danh sách lần xét / danh sách lượt — một chỗ quyết cho cả hai. Đầu vào danh sách đổi được nói
  * trước (câu "Cấu hình đã đổi" sai khi chỉ thêm / bỏ em); lần xét đã huỷ ⇒ `null` như `configChangedNotice`.
@@ -523,6 +524,9 @@ export const FORBIDDEN_MESSAGE = "Chỉ Admin dùng được chức năng này �
 export const SESSION_NOT_FOUND_MESSAGE = "Không tìm thấy lần xét (hoặc bạn không có quyền xem)."
 /** S1 — 404 `review_member_not_found` (M2, M6). [ĐX] */
 export const MEMBER_NOT_FOUND_MESSAGE = "Không tìm thấy em này trong lần xét (có thể đã bị bỏ)."
+/** S2 — 404 `selection_row_not_found` (ghi lựa chọn, điều chỉnh). Cùng câu máy chủ. */
+export const ROW_NOT_FOUND_MESSAGE =
+  "Hồ sơ không có trong lượt kiểm hồ sơ mới nhất của lần xét này — tải lại kết quả."
 /** §5 — 404 lượt kiểm. */
 export const RUN_NOT_FOUND_MESSAGE = "Không tìm thấy lượt kiểm."
 /** §5 — 422. */
@@ -545,9 +549,17 @@ export function unknownErrorMessage(code: string): string {
   return `Có lỗi (mã: ${code}).`
 }
 
+/** 404 có `reason_code` riêng; không có ở đây ⇒ câu chung về lần xét (cổng quyền cũng trả 404). */
+const NOT_FOUND_MESSAGE_BY_REASON: Record<string, string | undefined> = {
+  review_run_not_found: RUN_NOT_FOUND_MESSAGE,
+  review_member_not_found: MEMBER_NOT_FOUND_MESSAGE,
+  selection_row_not_found: ROW_NOT_FOUND_MESSAGE,
+}
+
 /**
  * Mã máy (`error_code`) của lần xét có câu `detail` là câu cho người dùng (R7) — thiết kế §5 dòng "Mã đã biết". Tiền tố
- * `REVIEW_` cũng được coi là đã biết (mã mới cùng họ).
+ * `REVIEW_` cũng được coi là đã biết (mã mới cùng họ) ⇒ mã 409 nào KHÔNG mở đầu bằng `REVIEW_` thì PHẢI khai ở đây, không thì người bấm
+ * chỉ thấy "Có lỗi (mã: …)". Ca `tests/unit/test_s2_giao_dien_ma_dong.py` ở máy chủ so hai tập dưới với mọi mã máy chủ trả.
  */
 export const REVIEW_KNOWN_ERROR_CODES: ReadonlySet<string> = new Set([
   "REVIEW_QUOTA_TABLE_MISSING",
@@ -559,6 +571,12 @@ export const REVIEW_KNOWN_ERROR_CODES: ReadonlySet<string> = new Set([
   "REVIEW_ISOLATION_UNSUPPORTED",
   "PRIORITY_RATE_NOT_CONFIGURED",
   "ACADEMIC_INFO_IN_REVIEW_FLOOR",
+  // S2
+  "MEMBER_MARK_NOT_LATEST",
+  "RUN_INPUT_OUTDATED",
+  "SELECTION_CHANGED",
+  "SELECTION_RUN_RULE_OUTDATED",
+  "SELECTION_STALE",
 ])
 
 /**
@@ -584,6 +602,15 @@ export const REVIEW_KNOWN_REASON_CODES: ReadonlySet<string> = new Set([
   "old_decision_scope_invalid",
   "review_members_invalid",
   "based_on_run_id_required",
+  // S2
+  "adjustment_hard_limit",
+  "adjustment_not_needed",
+  "admin_add_in_force",
+  "member_mark_unchanged",
+  "review_cap_bad_member",
+  "review_cap_duplicate",
+  "selection_kind_not_applicable",
+  "selection_reason_required",
 ])
 
 export type ReviewErrorKind =
@@ -635,12 +662,7 @@ export function describeReviewSessionError(error: unknown, op: "read" | "write" 
     return {
       ...base,
       kind: "not_found",
-      message:
-        reasonCode === "review_run_not_found"
-          ? RUN_NOT_FOUND_MESSAGE
-          : reasonCode === "review_member_not_found"
-            ? MEMBER_NOT_FOUND_MESSAGE
-            : SESSION_NOT_FOUND_MESSAGE,
+      message: NOT_FOUND_MESSAGE_BY_REASON[reasonCode ?? ""] ?? SESSION_NOT_FOUND_MESSAGE,
     }
   }
   if (e.status === 429) return { ...base, kind: "rate_limited", message: RATE_LIMITED_MESSAGE }
@@ -656,6 +678,9 @@ export function describeReviewSessionError(error: unknown, op: "read" | "write" 
       message: e.detail ?? unknownErrorMessage(e.errorCode ?? reasonCode ?? String(e.status)),
     }
   }
+  // 503 "từ chối cho an toàn" mà câu của máy chủ đã viết cho người dùng: một nguồn mã với toast chung của ứng dụng.
+  const unavailable = userFacingUnavailableDetail({ status: e.status, data: e.data })
+  if (unavailable !== null) return { ...base, kind: "known", message: unavailable }
   if (e.status === 500) return { ...base, kind: "server", message: SERVER_ERROR_MESSAGE }
   return { ...base, kind: "unknown", message: unknownErrorMessage(e.errorCode ?? `HTTP ${e.status ?? "?"}`) }
 }

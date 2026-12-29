@@ -21,8 +21,10 @@ import {
   FORBIDDEN_MESSAGE,
   FROZEN_MESSAGE,
   INVALID_MESSAGE,
+  MEMBER_NOT_FOUND_MESSAGE,
   RATE_LIMITED_MESSAGE,
   READ_NETWORK_MESSAGE,
+  ROW_NOT_FOUND_MESSAGE,
   RUN_NOT_FOUND_MESSAGE,
   SERVER_ERROR_MESSAGE,
   SESSION_NOT_FOUND_MESSAGE,
@@ -107,6 +109,14 @@ const BANG_HD4_5: Dong[] = [
     kind: "known",
     message: "Có học vụ không thuộc năm 2026 (không tồn tại, đã xoá, hoặc khác năm).",
   },
+  // S2 — mã 400 dùng chung `VALIDATION_ERROR` ⇒ nhận theo `reason_code`.
+  ...["review_cap_duplicate", "review_cap_bad_member", "member_mark_unchanged", "selection_kind_not_applicable", "admin_add_in_force",
+    "adjustment_not_needed", "adjustment_hard_limit", "selection_reason_required", "based_on_run_id_required"].map((ma): Dong => ({
+    ten: `400 ${ma} (S2)`,
+    loi: loi(400, { reason_code: ma, detail: D(ma), error_code: "VALIDATION_ERROR" }),
+    kind: "known",
+    message: D(ma),
+  })),
   { ten: "401", loi: loi(401, { detail: "Not authenticated" }), kind: "unauthorized", message: UNAUTHORIZED_MESSAGE },
   {
     ten: "403 PERMISSION_DENIED (câu Casbin tiếng Anh KHÔNG hiện)",
@@ -126,6 +136,27 @@ const BANG_HD4_5: Dong[] = [
     kind: "not_found",
     message: RUN_NOT_FOUND_MESSAGE,
   },
+  {
+    ten: "404 review_member_not_found (S1)",
+    loi: loi(404, { reason_code: "review_member_not_found", detail: D("404"), error_code: "RESOURCE_NOT_FOUND" }),
+    kind: "not_found",
+    message: MEMBER_NOT_FOUND_MESSAGE,
+  },
+  {
+    ten: "404 selection_row_not_found (S2 — em không có trong lượt kiểm mới nhất, lần xét vẫn còn)",
+    loi: loi(404, { reason_code: "selection_row_not_found", detail: D("404"), error_code: "RESOURCE_NOT_FOUND" }),
+    kind: "not_found",
+    message: ROW_NOT_FOUND_MESSAGE,
+  },
+  // S2 — mã 409 KHÔNG mở đầu bằng `REVIEW_`: thiếu ở bộ nhận diện thì người bấm chỉ thấy "Có lỗi (mã: …)".
+  ...["SELECTION_STALE", "SELECTION_CHANGED", "SELECTION_RUN_RULE_OUTDATED", "RUN_INPUT_OUTDATED", "MEMBER_MARK_NOT_LATEST"].map(
+    (ma): Dong => ({
+      ten: `409 ${ma} (S2)`,
+      loi: loi(409, { reason_code: ma.toLowerCase(), detail: D(ma), error_code: ma }),
+      kind: "known",
+      message: D(ma),
+    }),
+  ),
   {
     ten: "409 REVIEW_QUOTA_TABLE_MISSING",
     loi: loi(409, { reason_code: "review_quota_table_missing", academic_year: 2027, detail: D("thiếu bảng"), error_code: "REVIEW_QUOTA_TABLE_MISSING" }),
@@ -196,6 +227,12 @@ const BANG_HD4_5: Dong[] = [
     }),
     kind: "known",
     message: D("mức ưu tiên"),
+  },
+  {
+    ten: "503 mã người dùng đọc được của toast chung (S2 — một nguồn với `handleApiError`)",
+    loi: loi(503, { detail: D("nhật ký"), error_code: "AUDIT_TRAIL_UNAVAILABLE" }),
+    kind: "known",
+    message: D("nhật ký"),
   },
   {
     ten: "503 đóng băng tầng ứng dụng (khoá `code`, không error_code)",
@@ -293,6 +330,7 @@ describe("thiết kế §5 — mất kết nối / 502 / 504: route GHI ⇒ 'ch�
 describe("nhãn — giá trị lạ hiện chữ máy chủ / bị bỏ qua (HĐ4 §1.8)", () => {
   it("trạng thái lần xét: biết ⇒ nhãn Phụ lục A; lạ ⇒ nguyên chữ máy chủ", () => {
     expect(sessionStatusLabel("draft")).toBe("Nháp")
+    expect(sessionStatusLabel("locked")).toBe("Đã khoá")
     expect(sessionStatusLabel("cancelled")).toBe("Đã huỷ")
     expect(sessionStatusLabel("trang_thai_moi")).toBe("trang_thai_moi")
   })

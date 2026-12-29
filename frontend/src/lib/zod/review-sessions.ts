@@ -17,6 +17,11 @@
  */
 import { z } from "zod"
 
+import { codePointLength, id, int, isoTime, nullIfAbsent, reasonText, scoreText } from "./review-common"
+import { memberDecisionSchema, seatTieSchema } from "./review-decision"
+
+export { codePointLength } from "./review-common"
+
 // ───────────────────────────── giới hạn kỹ thuật (HĐ4 §1.6, §2 E4 / E5) ─────────────────────────────
 export const LIST_PAGE_SIZE_DEFAULT = 20 // E2, E7
 export const LIST_PAGE_SIZE_MAX = 100
@@ -31,8 +36,6 @@ export const MEMBER_REMOVE_REASON_MAX_LENGTH = 500 // M6
 export const MEMBER_QUERY_MAX_LENGTH = 100 // tìm trong danh sách, `q`
 export const OLD_DECISION_NUMBER_MAX_LENGTH = 100 // E1, M7
 
-/** Chuỗi điểm của PHẢN HỒI (HĐ4 §1.4, HĐ3). */
-export const SCORE_TEXT_PATTERN = /^\d{1,3}\.\d{2}$/
 /** Chuỗi điểm của REQUEST E4 — cùng mẫu máy chủ `_SCORE_IN_TEXT` (chữ số ASCII, tối đa 2 chữ số thập phân). */
 export const FLOOR_SCORE_INPUT_PATTERN = /^[0-9]{1,3}(\.[0-9]{1,2})?$/
 
@@ -134,10 +137,6 @@ function checkRunScope(
   }
 }
 
-const id = z.number().int().positive()
-const int = z.number().int()
-const isoTime = z.string().min(1)
-const scoreText = z.string().regex(SCORE_TEXT_PATTERN)
 const countMap = z.record(z.string(), int)
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
 /** Phạm vi lần xét — quyết màn nào được dựng ⇒ giá trị lạ là lệch hợp đồng (báo lỗi), không đoán. */
@@ -148,11 +147,6 @@ const oldDecisionNumberIn = z.string().refine((s) => {
   const n = codePointLength(s.trim())
   return n >= 1 && n <= OLD_DECISION_NUMBER_MAX_LENGTH
 })
-
-/** Độ dài theo KÝ TỰ (code point) như `len()` của Python ở máy chủ — không theo đơn vị UTF-16 của JS. */
-export function codePointLength(s: string): number {
-  return Array.from(s).length
-}
 
 // ═══════════════════════════════════════════ request ═══════════════════════════════════════════
 /** E1 — `ReviewSessionCreateIn`. */
@@ -191,10 +185,7 @@ export type ReviewFloorsPutBody = z.infer<typeof reviewFloorsPutBodySchema>
 export const reviewSessionCancelBodySchema = z
   .object({
     version: id,
-    reason: z.string().refine((s) => {
-      const n = codePointLength(s.trim())
-      return n >= 1 && n <= CANCEL_REASON_MAX_LENGTH
-    }),
+    reason: reasonText(CANCEL_REASON_MAX_LENGTH),
   })
   .strict()
 export type ReviewSessionCancelBody = z.infer<typeof reviewSessionCancelBodySchema>
@@ -235,11 +226,10 @@ export type ReviewMemberAddBody = z.infer<typeof reviewMemberAddBodySchema>
 /** M6 — bỏ em, lý do bắt buộc 1–500 ký tự sau khi cắt khoảng trắng. */
 export const reviewMemberRemoveBodySchema = z
   .object({
-    reason: z.string().refine((s) => {
-      const n = codePointLength(s.trim())
-      return n >= 1 && n <= MEMBER_REMOVE_REASON_MAX_LENGTH
-    }),
+    reason: reasonText(MEMBER_REMOVE_REASON_MAX_LENGTH),
     version: id,
+    /** S2 — "đưa nhầm": em không có tên trên Quyết định cũ. Chỉ gửi khi có đánh dấu: máy chủ trước S2 trả 422 với khoá lạ. */
+    as_mistake: z.boolean().optional(),
   })
   .strict()
 export type ReviewMemberRemoveBody = z.infer<typeof reviewMemberRemoveBodySchema>
@@ -343,6 +333,15 @@ export const sessionSchema = z.preprocess(fillPreS1Session, z.object({
   member_count: int.nullable(),
   /** `false` ⇒ không gọi E7–E9, không hiện liên kết kết quả lượt. */
   can_view_runs: z.boolean(),
+  /** S2 — có đủ khi và chỉ khi lần xét đang khoá. */
+  locked_by_user_id: nullIfAbsent(int),
+  locked_by_full_name: nullIfAbsent(z.string()),
+  locked_at: nullIfAbsent(isoTime),
+  /** S2 — lần mở khoá GẦN NHẤT; `null` = chưa mở lần nào. */
+  unlocked_by_user_id: nullIfAbsent(int),
+  unlocked_by_full_name: nullIfAbsent(z.string()),
+  unlocked_at: nullIfAbsent(isoTime),
+  unlock_reason: nullIfAbsent(z.string()),
 }).superRefine(checkSessionScope))
 export type ReviewSession = z.infer<typeof sessionSchema>
 
@@ -397,6 +396,9 @@ export const runInputsSchema = z.object({
   scope_kind: scopeKindSchema.optional(),
   member_count: int.optional(),
   member_set_sha256: z.string().optional(),
+  /** S2 — số tối đa đã chụp lúc chạy. Chỉ lượt của lần xét `list`, và vắng ở lượt chạy trước khi có số tối đa. */
+  session_caps: z.array(z.object({ offering_academic_info_id: int, max_admissions: int })).optional(),
+  session_caps_unmatched: z.array(z.object({ major_label: z.string(), max_admissions: int })).optional(),
 })
 
 /** `RunSummary` (HĐ4 §3.3). */
@@ -481,6 +483,9 @@ export const runSchema = z.preprocess(fillPreS1Run, z.object({
   for (const key of ["member_count", "member_set_sha256"] as const) {
     if ((run.inputs[key] !== undefined) !== (run.scope_kind === "list")) contractIssue(ctx, ["inputs", key])
   }
+  for (const key of ["session_caps", "session_caps_unmatched"] as const) {
+    if (run.inputs[key] !== undefined && run.scope_kind !== "list") contractIssue(ctx, ["inputs", key])
+  }
 }))
 export type ReviewRun = z.infer<typeof runSchema>
 
@@ -531,6 +536,12 @@ export const perChoiceSchema = z.object({
   reason_codes: z.array(z.string()),
   review_total: scoreText.nullable(),
   floor_score: scoreText.nullable(),
+  /** S2 — `null` ở dòng ghi trước khi có năm khoá này, hoặc khi máy xét không biết. */
+  offering_id: nullIfAbsent(int),
+  admission_path_id: nullIfAbsent(int),
+  tuition_major_matches: nullIfAbsent(z.boolean()),
+  offering_inactive: nullIfAbsent(z.boolean()),
+  major_inactive: nullIfAbsent(z.boolean()),
 })
 
 /** Cờ A13 kèm năm + căn cứ (phụ lục kỹ thuật đợt 1 — trường thêm "không phá"). */
@@ -564,6 +575,8 @@ export const rowSchema = z.object({
   per_choice: z.array(perChoiceSchema),
   prior_year_findings: z.array(priorYearFindingSchema),
   row_hash: z.string(),
+  /** S2 — nhóm bằng điểm mà em đang ở, từng giới hạn; rỗng khi không có. */
+  seat_ties: z.array(seatTieSchema).default([]),
 })
 export type ReviewRow = z.infer<typeof rowSchema>
 
@@ -644,6 +657,10 @@ export const memberItemSchema = z.object({
   issues: z.array(memberIssueSchema),
   warnings: z.array(memberIssueSchema),
   can_remove: z.boolean(),
+  /** S2 — kết quả cuối; `null` khi em chưa có kết quả, chưa kiểm, hoặc lượt kiểm đã cũ. Nhãn do máy chủ viết. */
+  outcome: nullIfAbsent(z.string()),
+  outcome_label: nullIfAbsent(z.string()),
+  decision_source: nullIfAbsent(z.string()),
 })
 export type ReviewMember = z.infer<typeof memberItemSchema>
 
@@ -692,6 +709,8 @@ export const memberDetailSchema = z.object({
   input_outdated: z.boolean(),
   row: rowSchema.nullable(),
   can_open_profile: z.boolean(),
+  /** S2 — `null` khi `row` là `null`. */
+  decision: nullIfAbsent(memberDecisionSchema),
 })
 export type ReviewMemberDetail = z.infer<typeof memberDetailSchema>
 
