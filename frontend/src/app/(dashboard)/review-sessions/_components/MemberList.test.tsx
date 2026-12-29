@@ -517,7 +517,7 @@ describe("S1 — máy chủ từ chối khi ghi", () => {
     fireEvent.change(screen.getByTestId("sua-qd-so"), { target: { value: "1787" } })
     mayChu(sessionDanhSachGia({ old_decision: { number: "1800", signed_on: "2026-08-20" } }))
     await act(() => queryClient.invalidateQueries({ queryKey: reviewSessionKeys.detail(3) }))
-    expect(screen.getByTestId("qd-hien-co")).toHaveTextContent("Hiện có: Số 1800 ngày 20/08/2026")
+    await waitFor(() => expect(screen.getByTestId("qd-hien-co")).toHaveTextContent("Hiện có: Số 1800 ngày 20/08/2026"))
     fireEvent.click(screen.getByTestId("qd-luu"))
     expect(await screen.findByTestId("qd-loi")).toHaveTextContent(OLD_DECISION_STALE)
     await waitFor(() => expect(screen.getByTestId("qd-luu")).toBeEnabled())

@@ -378,7 +378,7 @@ describe("M7 — huỷ lần xét", () => {
   })
 
   it("lần xét đổi ở nơi khác và E3 đã tải lại ngầm lúc đang gõ lý do ⇒ vẫn gửi version lúc mở hộp để máy chủ báo; bấm lại mới gửi version mới", async () => {
-    const dem = mayChuE3([json(sessionGia({ version: 2 })), json(sessionGia({ version: 5 }))])
+    mayChuE3([json(sessionGia({ version: 2 })), json(sessionGia({ version: 5, floors: [] }))])
     const than = mayChuHuy(() =>
       than.length === 1
         ? HttpResponse.json(
@@ -391,7 +391,7 @@ describe("M7 — huỷ lần xét", () => {
     await moHopHuy()
     goLyDo("lý do huỷ")
     await act(() => queryClient.invalidateQueries({ queryKey: reviewSessionKeys.detail(3) }))
-    expect(dem.lan).toBe(2)
+    await waitFor(() => expect(screen.getByTestId("lan-xet-so-san")).toHaveTextContent("0")) // màn đã vẽ bản mới
     fireEvent.click(screen.getByTestId("huy-xac-nhan"))
     expect(await screen.findByTestId("huy-loi")).toHaveTextContent(CANCEL_STALE)
     await waitFor(() => expect(screen.getByTestId("huy-xac-nhan")).toBeEnabled())
@@ -401,7 +401,7 @@ describe("M7 — huỷ lần xét", () => {
   })
 
   it("đóng hộp huỷ, xem lại rồi mở lại ⇒ mốc là version lúc mở lại", async () => {
-    mayChuE3([json(sessionGia({ version: 2 })), json(sessionGia({ version: 5 }))])
+    mayChuE3([json(sessionGia({ version: 2 })), json(sessionGia({ version: 5, floors: [] }))])
     const than = mayChuHuy(json(sessionDaHuyGia({ version: 6 })))
     const { queryClient } = await moChiTiet()
     await moHopHuy()
@@ -409,6 +409,7 @@ describe("M7 — huỷ lần xét", () => {
     fireEvent.click(screen.getByRole("button", { name: "Đóng" }))
     await waitFor(() => expect(screen.queryByTestId("hop-huy-lan-xet")).toBeNull())
     await act(() => queryClient.invalidateQueries({ queryKey: reviewSessionKeys.detail(3) }))
+    await waitFor(() => expect(screen.getByTestId("lan-xet-so-san")).toHaveTextContent("0"))
     await moHopHuy()
     fireEvent.click(screen.getByTestId("huy-xac-nhan"))
     await waitFor(() => expect(than).toEqual([{ version: 5, reason: "lý do huỷ" }]))
