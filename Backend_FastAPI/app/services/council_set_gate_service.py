@@ -204,11 +204,14 @@ BLOCK_REASONS: Dict[str, str] = {
         "hồ sơ mang dấu 'Đã trúng tuyển theo QĐ số …' (nhập từ AppSheet) — chưa có sổ Quyết "
         "định cũ trong phần mềm"
     ),
+    # Em trúng ở một lần xét đã khoá, chưa có Quyết định: chỗ của em do lần xét ấy giữ. Cùng mã với máy xét
+    # (``admission_review_rules.RESERVED_IN_OTHER_SESSION``).
+    "reserved_in_other_session": "hồ sơ đang giữ chỗ ở một lần xét đã khoá — muốn dùng ở nơi khác thì mở khoá lần xét ấy trước",
 }
 
 #: Mã chặn theo TÌNH TRẠNG Quyết định (lượt I) — tách khỏi cổng dữ liệu để đường tái dựng bản ký dùng
 #: riêng (đặc tả mục 3.1 bước 7).
-DECISION_STATE_CODES = ("da_co_quyet_dinh", "cho_admin_quyet", "dau_trung_tuyen_appsheet")
+DECISION_STATE_CODES = ("da_co_quyet_dinh", "cho_admin_quyet", "dau_trung_tuyen_appsheet", "reserved_in_other_session")
 
 # Câu 22 — luật cộng điểm KV của đường xét in (do hàm đọc điền bằng ĐÚNG hàm T6 dùng:
 # ``resolve_effective_bonus_rule`` + ``priority_service.area_bonus_enabled``).
@@ -271,6 +274,8 @@ class CheckData:
     thieu_ma_ho_so: bool = False
     # Codex 42 F334: số liệu in của hồ sơ khớp NHIỀU hàng tham chiếu hiện hành ⇒ dòng bị chặn ``tham_chieu_trung``.
     duplicate_reference: bool = False
+    # Lần xét đã khoá đang giữ chỗ cho em ⇒ dòng bị chặn ``reserved_in_other_session``.
+    held_session_id: Optional[int] = None
 
 
 def printed_priority_score(priority_rule: Optional[str], priority_score_v1: str) -> Optional[str]:
@@ -394,6 +399,8 @@ def decision_state_block_reason(
         out.append("cho_admin_quyet")
     if k.dau_appsheet:
         out.append("dau_trung_tuyen_appsheet")
+    if k.held_session_id is not None:
+        out.append("reserved_in_other_session")
     return out
 
 

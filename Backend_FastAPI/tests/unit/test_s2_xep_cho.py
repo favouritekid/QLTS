@@ -135,6 +135,11 @@ def test_nganh_hay_loai_hinh_vua_ngung_thi_ma_bam_dong_doi(co):
     assert _cac_dong(18)[1].row_hash != _cac_dong(18, hv1={co: True})[1].row_hash
 
 
+def test_giu_cho_o_lan_xet_khac_thi_ma_bam_dong_doi():
+    """Cùng một mã trượt, nhưng chỗ của em nằm ở lần xét khác thì phải quyết lại."""
+    assert B._dong(B._ho_so(held_session_id=9)).row_hash != B._dong(B._ho_so(held_session_id=10)).row_hash
+
+
 def test_cot_seat_ties_ghi_ca_so_cho_lan_so_em():
     assert _cac_dong(18, 16, 16, toi_da=2)[2].column_values()["seat_ties"] == {"session_cap": {"seats": 1, "tied": 2}}
 

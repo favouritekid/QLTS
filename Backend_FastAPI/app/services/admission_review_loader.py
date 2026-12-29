@@ -140,6 +140,7 @@ def _profile_check(k: dict, fig: dict, *, duplicate: bool, area: Tuple[Optional[
         dau_appsheet=state.dau_appsheet,
         thieu_ma_ho_so=isinstance(fig.get("ma_ho_so"), str) and not fig["ma_ho_so"].strip(),
         duplicate_reference=duplicate,
+        held_session_id=state.held_session_id,
     )
 
 

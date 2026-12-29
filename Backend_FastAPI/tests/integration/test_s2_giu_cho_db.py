@@ -3,24 +3,22 @@
 (``tests/fixtures/lan_xet_da_khoa.py`` đi qua đúng các trigger).
 
 Nghĩa: dòng ``admitted`` ở lượt khoá của lần xét đang ``locked``, em chưa có dòng Quyết định còn hiệu lực, hồ sơ chưa ``withdrawn``. Mỗi vế một
-ca, và mỗi ca đọc bằng CẢ BA đường đang dùng: ``seat_held`` / ``no_seat_hold`` (bộ đếm), ``sessions_holding`` (chốt chặn), câu SQL thô với bí danh
-``p`` (tình trạng Quyết định). Ba đường ra khác nhau thì đỏ.
+ca, và mỗi ca đọc bằng CẢ BA đường đang dùng: ``seat_held`` / ``no_seat_hold`` (bộ đếm), ``sessions_holding`` (chốt chặn), ``held_session_id`` của
+tình trạng Quyết định (máy xét, cổng bộ văn bản, chốt đổi trạng thái). Ba đường ra khác nhau thì đỏ.
 """
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
-from app.models.council_document import HELD_SEAT_CONDITION, HELD_SEAT_FROM
+from app.models.council_document import HELD_SEAT_CONDITION, SQL_DECISION_STATE_COLUMNS
 from app.services import quota_occupancy_service as qos
+from app.services.council_decision_status_service import decision_state
+from app.services.council_set_gate_service import decision_state_block_reason
 from tests.fixtures.lan_xet_da_khoa import EmLanXet, dung_lan_xet_da_khoa, mo_khoa
 from tests.integration.test_quota_occupancy_db import _ghi_nhan, _hs, _x, c  # noqa: F401
 
 pytestmark = pytest.mark.integration
-
-THO = "SELECT min(admission_review_session.id) FROM %s WHERE admission_review_row.profile_id = p.id AND (%s)" % (
-    HELD_SEAT_FROM, HELD_SEAT_CONDITION,
-)
 
 
 def _em(c, pid, o="X", **kw):
@@ -40,10 +38,14 @@ async def _giu(c, pid):
     ).one()
     async with AsyncSession(bind=c, join_transaction_mode="create_savepoint") as db:
         ds = (await qos.sessions_holding(db, [pid])).get(pid, ())
-    tho = (await _x(c, "SELECT (%s) FROM admission_profile p WHERE p.id = :i" % THO, i=pid)).scalar_one()
-    assert co is (not khong) and co is bool(ds) and co is (tho is not None), (co, khong, ds, tho)
-    assert tho == (ds[0].session_id if ds else None)
-    return tho
+        tinh_trang = (await decision_state(db, [pid]))[pid]
+    giu = tinh_trang.held_session_id
+    assert co is (not khong) and co is bool(ds) and co is (giu is not None), (co, khong, ds, giu)
+    assert giu == (ds[0].session_id if ds else None)
+    # Đang giữ chỗ thì cổng dùng chung chặn, kèm đúng mã; thôi giữ thì mã ấy cũng mất.
+    assert ("reserved_in_other_session" in decision_state_block_reason(tinh_trang)) is co
+    assert tinh_trang.blocks_new_admission or not co
+    return giu
 
 
 async def test_khoa_thi_em_trung_giu_cho_mo_khoa_thi_tra(c):
@@ -114,6 +116,6 @@ async def test_chi_muc_mot_phan_dung_duoc_cho_cau_hoi_theo_em(c):
     không phải tham số ⇒ PostgreSQL chứng minh được điều kiện của chỉ mục."""
     await _x(c, "SET LOCAL enable_seqscan = off")
     ke_hoach = "\n".join(
-        r[0] for r in (await _x(c, "EXPLAIN SELECT (%s) FROM admission_profile p WHERE p.id = 1" % THO)).all()
+        r[0] for r in (await _x(c, "EXPLAIN SELECT %s FROM admission_profile p WHERE p.id = 1" % SQL_DECISION_STATE_COLUMNS)).all()
     )
     assert "ix_admission_review_row_admitted_profile" in ke_hoach, ke_hoach

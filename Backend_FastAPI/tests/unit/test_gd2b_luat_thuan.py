@@ -573,6 +573,11 @@ def test_bt09_cho_admin_quyet_thi_chan():
     assert _dong(_ho_so(cho_quyet_id=9)).reason_codes == ("cho_admin_quyet",)
 
 
+def test_dang_giu_cho_o_lan_xet_khac_da_khoa_thi_chan():
+    dong = _dong(_ho_so(held_session_id=9))
+    assert (dong.tab, dong.reason_codes) == (R.TAB_INELIGIBLE, ("reserved_in_other_session",))
+
+
 def test_bt09_dau_appsheet_khong_chan_chi_la_co():
     dong = _dong(_ho_so(dau_appsheet=True))
     assert (dong.tab, dong.flags) == (R.TAB_AUTO, (R.FLAG_APPSHEET_MARK,))
