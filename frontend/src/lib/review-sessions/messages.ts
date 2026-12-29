@@ -27,7 +27,7 @@ export function sessionStatusLabel(status: string): string {
 }
 
 /** Bộ lọc trạng thái của E2 — đúng các giá trị máy chủ nhận (giá trị khác ⇒ 422). */
-export const SESSION_STATUS_FILTERS = ["draft", "locked", "cancelled"] as const
+export const SESSION_STATUS_FILTERS = ["draft", "cancelled"] as const
 export type SessionStatusFilter = (typeof SESSION_STATUS_FILTERS)[number]
 
 /** Phụ lục A "Hành động" — thứ tự nút trên thanh nút. */
