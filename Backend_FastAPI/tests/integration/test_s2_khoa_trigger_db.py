@@ -101,13 +101,16 @@ def _nv(n: Nen) -> list:
     ]
 
 
-async def lan_xet(c, n: Nen, *, pham_vi: str = "list") -> int:
+MO_BANG = "UPDATE admission_quota_table SET status = 'draft', locked_by_user_id = NULL, locked_at = NULL%s WHERE academic_year = 2026"
+
+
+async def lan_xet(c, n: Nen, *, pham_vi: str = "list", nam: int = NAM) -> int:
     return (
         await _x(
             c,
             "INSERT INTO admission_review_session (academic_year, admission_round_id, seq_no, created_by_user_id, scope_kind) "
             "SELECT :y, :r, coalesce(max(seq_no), 0) + 1, :u, :k FROM admission_review_session WHERE academic_year = :y RETURNING id",
-            y=NAM, r=n.dot, u=n.A, k=pham_vi,
+            y=nam, r=n.dot, u=n.A, k=pham_vi,
         )
     ).scalar_one()
 
@@ -234,8 +237,7 @@ async def test_doi_chung_ca_vong_doi_khoa_mo_khoa_huy(c, n):
     _, _, luot = await san_khoa(c, n, sid)
     assert await khoa(c, sid, luot, n.A) is None
     assert await mo(c, sid, n.B) is None
-    bang = "UPDATE admission_quota_table SET status = 'draft', locked_by_user_id = NULL, locked_at = NULL, version = version + 1 WHERE academic_year = :y"
-    assert await chay(c, bang, y=NAM) is None
+    assert await chay(c, MO_BANG % ", version = version + 1") is None
     await khoa_bang_chi_tieu(c, NAM, n.A)
     await _x(c, "DELETE FROM admission_review_floor WHERE session_id = :s", s=sid)
     assert await chay(c, HUY, u=n.A, s=sid) is None
@@ -317,10 +319,20 @@ async def _ban_thu_ky_chon_them(c, n):
 
 
 async def _bang_con_nhap(c, n):
-    await _x(c, "UPDATE admission_quota_table SET status = 'draft', locked_by_user_id = NULL, locked_at = NULL WHERE academic_year = :y", y=NAM)
+    await _x(c, MO_BANG % ", version = version + 1")
     sid = await lan_xet(c, n)
     _, _, luot = await san_khoa(c, n, sid)
     return sid, luot, n.A
+
+
+async def _bang_con_nhap_luc_de_xuat(c, n):
+    """Đề xuất lúc bảng đang nháp, chỉ tiêu còn sửa được; rồi câu SQL tay khoá bảng mà giữ nguyên số phiên bản."""
+    sid, luot, nguoi = await _bang_con_nhap(c, n)
+    await _x(
+        c, "UPDATE admission_quota_table SET status = 'locked', locked_by_user_id = :u, locked_at = clock_timestamp() WHERE academic_year = :y",
+        u=n.A, y=NAM,
+    )
+    return sid, luot, nguoi
 
 
 async def _bang_mo_roi_khoa_lai(c, n):
@@ -370,6 +382,15 @@ async def _muon_luot_khoa(c, n):
     return khac, luot, n.A
 
 
+async def _ho_so_khac_nam(c, n):
+    """Em thứ hai không trúng: năm của hồ sơ phải đúng với MỌI em trong danh sách."""
+    sid = await lan_xet(c, n)
+    _, de, _ = await san_khoa(c, n, sid, n.p[:2])
+    luot = await luot_khoa(c, n, sid, n.A, de, n.p[:2], loai=(n.p[1],))
+    await _x(c, "UPDATE admission_profile SET academic_year = 2027 WHERE id = :p", p=n.p[1])
+    return sid, luot, n.A
+
+
 async def _ghi_ten_nguoi_khac(c, n):
     sid = await lan_xet(c, n)
     _, _, luot = await san_khoa(c, n, sid)
@@ -407,9 +428,9 @@ async def _de_xuat_moi_con_do(c, n):
 
 @pytest.mark.parametrize("dung", [
     _doi_san, _doi_so, _doi_so_nganh_khac, _them_em_sau_de_xuat, _danh_sach_rong_hon_luc_de_xuat, _thieu_em, _thua_em, _ma_bam_khac,
-    _em_chua_kiem, _khong_em_trung, _ban_thu_ky_chon_them, _bang_con_nhap, _bang_mo_roi_khoa_lai, _lan_xet_tang_phien_ban,
-    _luot_khoa_tinh_cho_phien_cu, _bang_luot_kiem, _bang_de_xuat, _luot_khoa_chua_xong, _muon_luot_khoa, _ghi_ten_nguoi_khac,
-    _theo_de_xuat_cu, _de_xuat_moi_con_do, _em_da_trung_o_lan_khoa_khac,
+    _em_chua_kiem, _khong_em_trung, _ban_thu_ky_chon_them, _bang_con_nhap, _bang_con_nhap_luc_de_xuat, _bang_mo_roi_khoa_lai,
+    _lan_xet_tang_phien_ban, _luot_khoa_tinh_cho_phien_cu, _bang_luot_kiem, _bang_de_xuat, _luot_khoa_chua_xong, _muon_luot_khoa,
+    _ghi_ten_nguoi_khac, _theo_de_xuat_cu, _de_xuat_moi_con_do, _em_da_trung_o_lan_khoa_khac, _ho_so_khac_nam,
 ], ids=lambda f: f.__name__.lstrip("_"))
 async def test_khoa_bi_chan(c, n, dung):
     sid, luot, nguoi = await dung(c, n)
@@ -433,11 +454,12 @@ async def test_khoa_theo_de_xuat_moi_nhat_thi_duoc(c, n):
 
 
 async def test_em_da_bo_ra_va_em_dua_lai_khong_can_khoa(c, n):
-    """Em đã bỏ khỏi danh sách trước khi kiểm, và em bỏ rồi đưa lại sau đề xuất: tập em không đổi."""
+    """Em đã bỏ khỏi danh sách trước khi kiểm (nay hồ sơ ở năm khác), và em bỏ rồi đưa lại sau đề xuất: tập em không đổi."""
     sid = await lan_xet(c, n)
     await them_em(c, sid, n.A, *n.p[:2])
     await bo_em(c, sid, n.A, n.p[1])
     _, _, luot = await san_khoa(c, n, sid)
+    await _x(c, "UPDATE admission_profile SET academic_year = 2027 WHERE id = :p", p=n.p[1])
     await bo_em(c, sid, n.A, n.p[0])
     await them_em(c, sid, n.A, n.p[0])
     assert await khoa(c, sid, luot, n.A) is None
@@ -564,6 +586,24 @@ async def test_bang_chi_tieu_khi_con_lan_xet_khoa(c, n, cau, ma):
     assert await _loi(c, cau) == ma
 
 
+@pytest.mark.parametrize("dang", ["dang_khoa", "dang_nhap"])
+@pytest.mark.parametrize("them, duoc", [
+    ("version = version - 1", False), ("version = version", True), ("version = version + 1", True),
+], ids=["lui_so", "giu_so", "tang_so"])
+async def test_so_phien_ban_cua_bang_chi_tang(c, n, dang, them, duoc):
+    """Đề xuất nhận ra bảng đã mở nhờ số phiên bản: lùi được số thì mở bảng, sửa trần, khoá lại rồi đặt lại số cũ là đề xuất cũ vẫn khoá được."""
+    if dang == "dang_nhap":
+        await _x(c, MO_BANG % ", version = version + 1")
+    assert await _loi(c, "UPDATE admission_quota_table SET %s WHERE academic_year = 2026" % them) == (None if duoc else (QLC39, None))
+
+
+@pytest.mark.parametrize("them, duoc", [("", False), (", version = version - 1", False), (", version = version + 1", True)],
+                         ids=["giu_so", "lui_so", "tang_so"])
+async def test_mo_bang_phai_tang_so_phien_ban(c, n, them, duoc):
+    """Kể cả khi không lần xét nào đang khoá."""
+    assert await _loi(c, MO_BANG % them) == (None if duoc else (QLC39, None))
+
+
 async def _hoc_vu_moi(c, n, so: int) -> int:
     """Học vụ không có đường xét, chỉ tiêu hay nhóm nào: chỉ điểm sàn / dòng số mới giữ chân nó."""
     mp = (await _x(c, "SELECT program_id FROM program_offering WHERE id = :o", o=n.x[1])).scalar_one()
@@ -661,6 +701,27 @@ async def test_dua_vao_luot_sai_bi_chan(c, n, loai, dua_vao):
     assert await _loi_cua(c, lambda: chen_luot(c, dich, loai, n.B, dv, dua_vao=luot, moc=moc)) == (QLC37, None)
 
 
+async def _so_moi_nhat(c, sid: int) -> int:
+    return (await _x(c, "SELECT coalesce(max(id), 0) FROM admission_review_selection WHERE session_id = :s", s=sid)).scalar_one()
+
+
+@pytest.mark.parametrize("da_chon", [False, True], ids=["chua_chon_gi", "da_chon"])
+@pytest.mark.parametrize("lech", [-1, 1, 1000])
+async def test_moc_lua_chon_cua_de_xuat_la_dung_so_moi_nhat(c, n, da_chon, lech):
+    """Bước khoá chỉ tìm lựa chọn có số LỚN HƠN mốc: đặt sẵn mốc cao thì lựa chọn ghi sau đề xuất không ai thấy. Lựa chọn của lần xét khác, dù
+    ghi sau, không phải mốc."""
+    sid, khac = await lan_xet(c, n), await lan_xet(c, n)
+    kiem, kiem_khac = await luot_kiem(c, n, sid), await luot_kiem(c, n, khac)
+    if da_chon:
+        assert await chon(c, n, sid, kiem, "admit_over_major_quota", 7001) is None
+    assert await chon(c, n, khac, kiem_khac, "admit_over_major_quota", 7001) is None
+    moc, dv = await _so_moi_nhat(c, sid), await dau_vao_tu_csdl(c, sid)
+    if not da_chon and lech < 0:
+        moc, lech = 0, await _so_moi_nhat(c, khac)  # mốc âm thì CHECK đã cấm
+    assert await _loi_cua(c, lambda: chen_luot(c, sid, "proposal", n.B, dv, dua_vao=kiem, moc=moc + lech)) == (QLC37, None)
+    assert await _loi_cua(c, lambda: chen_luot(c, sid, "proposal", n.B, dv, dua_vao=kiem, moc=moc)) is None
+
+
 # ═══════════════════════════════════════════ dòng kết quả ═══════════════════════════════════════════
 @pytest.mark.parametrize("loai, cuoi", [("evaluate", "admitted"), ("proposal", None), ("lock", None)],
                          ids=["luot_kiem_mang_ket_qua", "de_xuat_co_dong", "luot_khoa_thieu_ket_qua"])
@@ -703,6 +764,21 @@ async def chon(c, n: Nen, sid: int, luot: int, loai: str, nv=None, ly_do=None, *
         "decided_by_user_id, note, supersedes_id) VALUES (:s, 2026, :p, :k, :nv, :r, :h, :u, :l, :t)",
         s=sid, p=n.p[0], k=loai, nv=nv, r=luot, h=ROW_HASH, u=n.A, l=ly_do, t=cuoi if noi else None,
     )
+
+
+async def test_so_cua_lua_chon_lon_hon_moi_dong_da_co_cua_lan_xet(c, n):
+    """Mốc của đề xuất là một con số, nên lựa chọn ghi SAU phải mang số LỚN hơn. Số nhỏ hơn chỉ sai trong cùng một lần xét."""
+    sid, khac = await lan_xet(c, n), await lan_xet(c, n)
+    kiem, kiem_khac = await luot_kiem(c, n, sid), await luot_kiem(c, n, khac)
+    nho = (await _x(c, "SELECT nextval('admission_review_selection_id_seq')")).scalar_one()
+    assert await chon(c, n, sid, kiem, "admit_over_major_quota", 7001) is None
+    assert await _so_moi_nhat(c, sid) > nho
+    ghi = (
+        "INSERT INTO admission_review_selection (id, session_id, academic_year, profile_id, kind, choice_id, based_on_run_id, "
+        "based_on_row_hash, decided_by_user_id) VALUES (:i, :s, 2026, :p, 'admit_over_major_quota', 7001, :r, :h, :u)"
+    )
+    assert await chay(c, ghi, i=nho, s=sid, p=n.p[0], r=kiem, h=ROW_HASH, u=n.A) == (QLC22, None)
+    assert await chay(c, ghi, i=nho, s=khac, p=n.p[0], r=kiem_khac, h=ROW_HASH, u=n.A) is None
 
 
 async def _luot_kiem_duoi_san(c, n, sid: int) -> int:

@@ -12,9 +12,10 @@ thì không còn gì dở dang, phiên bản Alembic chưa đổi, chạy lại 
 ghi ấy là một giao dịch KHÁC) thì lần chạy lại so từng đối tượng với :data:`EXPECTED_OBJECTS`.
 
 Khác S1 ở một chỗ: bốn CHECK và hai hàm CÓ TỪ TRƯỚC bị thay chữ (:data:`REPLACED_OBJECTS`), nên "chưa cài" không phải là "không thấy cái nào".
-Chỉ nhận đúng hai trạng thái (:data:`INSTALLED_STATE`):
+Tám trigger có từ trước trên các bảng này không đổi chữ nhưng luật mới dựa vào chúng (:data:`KEPT_TRIGGERS`): thay chữ một hàm mà trigger gọi
+nó đang tắt thì hàng rào vẫn không chạy. Chỉ nhận đúng hai trạng thái (:data:`INSTALLED_STATE`):
 
-* CŨ: mọi đối tượng mới đều vắng, và cả sáu đối tượng bị thay đang đúng chữ CŨ ⇒ cài;
+* CŨ: mọi đối tượng mới đều vắng, cả sáu đối tượng bị thay đang đúng chữ CŨ, tám trigger kia đủ và đang bật ⇒ cài;
 * MỚI: đủ :data:`INSTALLED_TOTAL` đối tượng, đúng chữ mới ⇒ bỏ qua phần cài, vẫn bù và đếm dòng Casbin;
 * khác cả hai ⇒ ``RAISE`` (SQLSTATE :data:`SQLSTATE_HALF_INSTALLED`), không đoán, không vá, câu lỗi nêu tên cái lệch.
 
@@ -33,12 +34,14 @@ Trong câu ấy:
 
 ``tests/unit/test_s2_khoa_ddl_lockin.py`` so chữ với model và tệp DDL; ``tests/integration/test_s2_khoa_migration.py`` so lược đồ thật.
 
-``downgrade``: FAIL-CLOSED. Còn lần xét đang khoá, lượt đề xuất / lượt khoá, lựa chọn loại mới, dòng số trên giấy hoặc dấu "đưa nhầm" ⇒ DỪNG,
-không gỡ gì, câu lỗi nêu từng số (SQLSTATE :data:`SQLSTATE_DOWNGRADE_DATA_PRESENT`), trừ khi đặt ``S2_LOCK_DOWNGRADE_DROP_DATA_ENABLED=1`` (cờ
-CHO PHÉP, mặc định tắt, đúng chữ ``1``; đọc ở đúng lượt chạy, không qua cấu hình của phiên CSDL). Có cờ thì xoá ĐỦ để các CHECK cũ gắn lại được
-(:data:`PURGE_DATA`). Hạ cấp trả lại NGUYÊN chữ cũ của bốn CHECK và hai hàm: thiếu một chữ thì chính ``s1list20261223`` từ chối hạ tiếp.
+``downgrade``: FAIL-CLOSED. Còn lần xét đang khoá, lượt đề xuất / lượt khoá, lựa chọn loại mới, dòng số trên giấy, dấu "đưa nhầm", hoặc dòng
+kết quả có số chỗ của nhóm bằng điểm (chỉ cần "Kiểm hồ sơ" một lần là có thể có) ⇒ DỪNG, không gỡ gì, câu lỗi nêu từng số (SQLSTATE
+:data:`SQLSTATE_DOWNGRADE_DATA_PRESENT`), trừ khi đặt ``S2_LOCK_DOWNGRADE_DROP_DATA_ENABLED=1`` (cờ CHO PHÉP, mặc định tắt, đúng chữ ``1``; đọc
+ở đúng lượt chạy, không qua cấu hình của phiên CSDL). Có cờ thì xoá ĐỦ để các CHECK cũ gắn lại được, và lượt kiểm nào mất số chỗ thì thành lượt
+của bộ luật cũ (:data:`PURGE_DATA`). Hạ cấp trả lại NGUYÊN chữ cũ của bốn CHECK và hai hàm: thiếu một chữ thì chính ``s1list20261223`` từ chối
+hạ tiếp.
 
-Lùi production khi CHƯA có dữ liệu nào của bước khoá: hạ Alembic về ``kpihist20261227`` bằng ảnh MỚI trước, rồi mới lùi ảnh (ảnh cũ chạy
+Lùi production khi CHƯA có dữ liệu nào ở trên: hạ Alembic về ``kpihist20261227`` bằng ảnh MỚI trước, rồi mới lùi ảnh (ảnh cũ chạy
 ``alembic upgrade head`` lúc khởi động, gặp revision lạ ⇒ không khởi động).
 
 Lùi production khi ĐÃ có dữ liệu ấy: mở khoá hết các lần xét TRƯỚC (ảnh cũ không đếm chỗ đang giữ, không chặn thao tác trên em đang giữ chỗ), rồi
@@ -263,8 +266,16 @@ SQL_FN_QUOTA_TABLE_UNLOCK_GUARD = """
 CREATE OR REPLACE FUNCTION admission_quota_table_unlock_guard()
 RETURNS TRIGGER AS $$
 BEGIN
+    IF NEW.version < OLD.version THEN
+        RAISE EXCEPTION 'admission_quota_table so phien ban chi tang'
+            USING ERRCODE = 'QLC39';
+    END IF;
     IF OLD.status IS DISTINCT FROM 'locked' OR NEW.status IS NOT DISTINCT FROM 'locked' THEN
         RETURN NEW;
+    END IF;
+    IF NEW.version = OLD.version THEN
+        RAISE EXCEPTION 'admission_quota_table mo khoa phai tang so phien ban'
+            USING ERRCODE = 'QLC39';
     END IF;
     PERFORM admission_review_take_year_lock(OLD.academic_year, 'QLC39');
     IF EXISTS (
@@ -303,6 +314,8 @@ DECLARE
     v_set_diff integer;
     v_hash_diff integer;
     v_admitted integer;
+    v_listed integer;
+    v_held integer;
 BEGIN
     IF TG_OP = 'INSERT' THEN
         IF NEW.status IS DISTINCT FROM 'draft' THEN
@@ -376,7 +389,8 @@ BEGIN
         RAISE EXCEPTION 'admission_review_session doi sau khi de xuat'
             USING ERRCODE = 'QLC36';
     END IF;
-    IF (v_captured -> 'quota_table' ->> 'version') IS DISTINCT FROM CAST(v_table_version AS text) THEN
+    IF (v_captured -> 'quota_table' ->> 'version') IS DISTINCT FROM CAST(v_table_version AS text)
+       OR (v_captured -> 'quota_table' ->> 'status') IS DISTINCT FROM v_table_status THEN
         RAISE EXCEPTION 'admission_review_session bang chi tieu doi sau khi de xuat'
             USING ERRCODE = 'QLC36';
     END IF;
@@ -456,6 +470,21 @@ BEGIN
         RAISE EXCEPTION 'admission_review_session khong em nao trung'
             USING ERRCODE = 'QLC36';
     END IF;
+    SELECT count(*) INTO v_listed
+      FROM admission_review_session_member m
+     WHERE m.session_id = OLD.id AND m.removed_at IS NULL;
+    SELECT count(*) INTO v_held
+      FROM (SELECT p.id
+              FROM admission_profile p
+             WHERE p.academic_year = OLD.academic_year
+               AND p.id IN (SELECT m.profile_id FROM admission_review_session_member m
+                             WHERE m.session_id = OLD.id AND m.removed_at IS NULL)
+             ORDER BY p.id
+               FOR NO KEY UPDATE SKIP LOCKED) held;
+    IF v_held IS DISTINCT FROM v_listed THEN
+        RAISE EXCEPTION 'admission_review_session co ho so khac nam hoac dang ban'
+            USING ERRCODE = 'QLC36';
+    END IF;
     IF EXISTS (
         SELECT 1
           FROM admission_review_row mine
@@ -479,6 +508,7 @@ DECLARE
     v_base_kind text;
     v_base_status text;
     v_base_requester integer;
+    v_newest_selection integer;
 BEGIN
     IF TG_OP = 'UPDATE' THEN
         IF NEW.id IS DISTINCT FROM OLD.id
@@ -497,6 +527,20 @@ BEGIN
     END IF;
     IF NEW.kind = 'evaluate' THEN
         RETURN NEW;
+    END IF;
+    IF NEW.kind = 'proposal' THEN
+        IF current_setting('transaction_isolation') <> 'read committed' THEN
+            RAISE EXCEPTION 'admission_review_run chi de xuat duoc o read committed'
+                USING ERRCODE = 'QLC37';
+        END IF;
+        PERFORM 1 FROM admission_review_session s WHERE s.id = NEW.session_id FOR NO KEY UPDATE;
+        SELECT coalesce(max(x.id), 0) INTO v_newest_selection
+          FROM admission_review_selection x
+         WHERE x.session_id = NEW.session_id;
+        IF NEW.selection_cutoff_id IS DISTINCT FROM v_newest_selection THEN
+            RAISE EXCEPTION 'admission_review_run moc lua chon khac lua chon moi nhat'
+                USING ERRCODE = 'QLC37';
+        END IF;
     END IF;
     PERFORM admission_review_assert_session_draft(NEW.session_id);
     SELECT r.session_id, r.kind, r.status, r.requested_by_user_id
@@ -571,7 +615,18 @@ BEGIN
         RAISE EXCEPTION 'admission_review_selection chi them'
             USING ERRCODE = 'QLC22';
     END IF;
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'admission_review_selection chi ghi duoc o read committed'
+            USING ERRCODE = 'QLC22';
+    END IF;
     PERFORM admission_review_assert_session_draft(NEW.session_id);
+    IF EXISTS (
+        SELECT 1 FROM admission_review_selection x
+         WHERE x.session_id = NEW.session_id AND x.id >= NEW.id
+    ) THEN
+        RAISE EXCEPTION 'admission_review_selection so phai lon hon moi dong da co'
+            USING ERRCODE = 'QLC22';
+    END IF;
     SELECT r.session_id, r.kind, r.status INTO v_run_session, v_run_kind, v_run_status
       FROM admission_review_run r
      WHERE r.id = NEW.based_on_run_id;
@@ -861,8 +916,52 @@ def _function_definition(create_sql: str) -> str:
     )
 
 
-#: ``(loại, tên, định nghĩa)`` của MỌI đối tượng migration này thêm hoặc thay, đúng chữ PostgreSQL 16 in ra, và giữ nguyên qua một vòng sao lưu /
-#: khôi phục (``test_s2_khoa_migration.py`` khoá). Lần cài đầu cũng so với bảng này trước khi xong.
+#: MỌI trigger có từ trước trên các bảng mà migration này sửa: phải còn đủ và đang bật, cả trước khi cài lẫn sau khi cài hay gỡ. Hai cái gọi hai
+#: hàm bị thay chữ; bốn cái bị tắt rồi bật lại ở :data:`PURGE_DATA`; cái nào tắt thì luật "đã khoá thì không sửa" cũng hở.
+KEPT_TRIGGERS = (
+    (
+        "trigger", "trg_admission_review_session_guard",
+        "CREATE TRIGGER trg_admission_review_session_guard BEFORE DELETE OR UPDATE ON admission_review_session "
+        "FOR EACH ROW EXECUTE FUNCTION admission_review_session_guard()",
+    ),
+    (
+        "trigger", "trg_admission_review_session_scope_guard",
+        "CREATE TRIGGER trg_admission_review_session_scope_guard BEFORE UPDATE ON admission_review_session "
+        "FOR EACH ROW EXECUTE FUNCTION admission_review_session_scope_guard()",
+    ),
+    (
+        "trigger", "trg_admission_review_session_member_guard",
+        "CREATE TRIGGER trg_admission_review_session_member_guard BEFORE INSERT OR DELETE OR UPDATE ON admission_review_session_member "
+        "FOR EACH ROW EXECUTE FUNCTION admission_review_session_member_guard()",
+    ),
+    (
+        "trigger", "trg_admission_review_run_guard",
+        "CREATE TRIGGER trg_admission_review_run_guard BEFORE INSERT OR DELETE OR UPDATE ON admission_review_run "
+        "FOR EACH ROW EXECUTE FUNCTION admission_review_run_guard()",
+    ),
+    (
+        "trigger", "trg_admission_review_run_scope_guard",
+        "CREATE TRIGGER trg_admission_review_run_scope_guard BEFORE INSERT ON admission_review_run "
+        "FOR EACH ROW EXECUTE FUNCTION admission_review_run_scope_guard()",
+    ),
+    (
+        "trigger", "trg_admission_review_row_guard",
+        "CREATE TRIGGER trg_admission_review_row_guard BEFORE INSERT OR DELETE OR UPDATE ON admission_review_row "
+        "FOR EACH ROW EXECUTE FUNCTION admission_review_row_guard()",
+    ),
+    (
+        "trigger", "trg_admission_review_selection_guard",
+        "CREATE TRIGGER trg_admission_review_selection_guard BEFORE INSERT OR DELETE OR UPDATE ON admission_review_selection "
+        "FOR EACH ROW EXECUTE FUNCTION admission_review_selection_guard()",
+    ),
+    (
+        "trigger", "trg_chan_xoa_bang_chi_tieu_da_khoa",
+        "CREATE TRIGGER trg_chan_xoa_bang_chi_tieu_da_khoa BEFORE DELETE ON admission_quota_table "
+        "FOR EACH ROW EXECUTE FUNCTION chan_xoa_bang_chi_tieu_da_khoa()",
+    ),
+)
+#: ``(loại, tên, định nghĩa)`` của MỌI đối tượng migration này thêm, thay hoặc dựa vào, đúng chữ PostgreSQL 16 in ra, và giữ nguyên qua một vòng
+#: sao lưu / khôi phục (``test_s2_khoa_migration.py`` khoá). Lần cài đầu cũng so với bảng này trước khi xong.
 EXPECTED_OBJECTS = (
     ("table", "admission_review_session_cap", "r|p|f"),
     ("sequence", "admission_review_session_cap_id_seq", "S|p|integer|1|1|1|2147483647|1|f OWNED"),
@@ -1064,6 +1163,7 @@ EXPECTED_OBJECTS = (
         "CREATE TRIGGER trg_admission_review_session_cap_guard BEFORE INSERT OR DELETE OR UPDATE ON admission_review_session_cap "
         "FOR EACH ROW EXECUTE FUNCTION admission_review_session_cap_guard()",
     ),
+    *KEPT_TRIGGERS,
 )
 INSTALLED_TOTAL = len(EXPECTED_OBJECTS)
 
@@ -1236,16 +1336,18 @@ def _literal(value: str) -> str:
     return "'%s'" % value.replace("'", "''")
 
 
-_REPLACED_NAMES = {(kind, name) for kind, name, _ in REPLACED_OBJECTS}
+#: Mọi đối tượng CÓ TỪ TRƯỚC kèm các dạng in của bản cũ; trigger giữ nguyên thì bản cũ cũng là bản mới.
+OLD_OBJECTS = (*REPLACED_OBJECTS, *((kind, name, (definition,)) for kind, name, definition in KEPT_TRIGGERS))
+_OLD_NAMES = {(kind, name) for kind, name, _ in OLD_OBJECTS}
 _EXPECTED_ROWS = ",\n        ".join(
-    "(%s, %s)" % (", ".join(_literal(v) for v in row), "false" if row[:2] in _REPLACED_NAMES else "true") for row in EXPECTED_OBJECTS
+    "(%s, %s)" % (", ".join(_literal(v) for v in row), "false" if row[:2] in _OLD_NAMES else "true") for row in EXPECTED_OBJECTS
 )
 _OLD_ROWS = ",\n        ".join(
-    "(%s)" % ", ".join(_literal(v) for v in (kind, name, form)) for kind, name, forms in REPLACED_OBJECTS for form in forms
+    "(%s)" % ", ".join(_literal(v) for v in (kind, name, form)) for kind, name, forms in OLD_OBJECTS for form in forms
 )
 #: ``n_present`` = số đối tượng HOÀN TOÀN MỚI đang có, ``v_present`` = tên chúng. ``v_diff`` = những cái thiếu / khác so với trạng thái mới, NULL khi
-#: đủ và đúng cả. ``v_old_diff`` = những cái trong sáu đối tượng bị thay mà không còn đúng chữ cũ. ``n_present = 0`` và ``v_old_diff`` NULL ⇒ trạng
-#: thái cũ; ``v_diff`` NULL ⇒ trạng thái mới; còn lại ⇒ dừng.
+#: đủ và đúng cả. ``v_old_diff`` = những cái trong :data:`OLD_OBJECTS` không còn đúng bản cũ. ``n_present = 0`` và ``v_old_diff`` NULL ⇒ trạng thái
+#: cũ; ``v_diff`` NULL ⇒ trạng thái mới; còn lại ⇒ dừng.
 INSTALLED_STATE = f"""WITH expected(kind, name, definition, is_new) AS (VALUES
         {_EXPECTED_ROWS}
     ), old_form(kind, name, definition) AS (VALUES
@@ -1264,7 +1366,7 @@ INSTALLED_STATE = f"""WITH expected(kind, name, definition, is_new) AS (VALUES
            string_agg(s.label, '; ' ORDER BY s.label) FILTER (WHERE s.is_new AND s.found),
            string_agg(s.label || CASE WHEN s.found THEN ': khác định nghĩa' ELSE ': thiếu' END, '; ' ORDER BY s.label)
                FILTER (WHERE NOT s.is_current),
-           string_agg(s.label || CASE WHEN s.found THEN ': khác chữ cũ' ELSE ': thiếu' END, '; ' ORDER BY s.label)
+           string_agg(s.label || CASE WHEN s.found THEN ': khác bản cũ' ELSE ': thiếu' END, '; ' ORDER BY s.label)
                FILTER (WHERE NOT s.is_new AND NOT s.is_old)
       INTO n_present, v_present, v_diff, v_old_diff
       FROM state s"""
@@ -1421,13 +1523,13 @@ def _known_error(e: DBAPIError, direction: str) -> Optional[RuntimeError]:
         )
     if state == SQLSTATE_HALF_INSTALLED:
         return S2LockHalfInstalled(
-            head + "CSDL không đúng nguyên bản trước hay sau migration này (cần đủ %d đối tượng đúng chữ mới, hoặc chưa có đối tượng mới nào và "
-            "%d đối tượng bị thay còn đúng chữ cũ). Không đổi gì — đối chiếu lược đồ bằng tay trước khi chạy lại. Lệch: %s."
-            % (INSTALLED_TOTAL, len(REPLACED_OBJECTS), detail)
+            head + "CSDL không đúng nguyên bản trước hay sau migration này (cần đủ %d đối tượng đúng bản mới, hoặc chưa có đối tượng mới nào và "
+            "%d đối tượng có từ trước còn đúng bản cũ). Không đổi gì — đối chiếu lược đồ bằng tay trước khi chạy lại. Lệch: %s."
+            % (INSTALLED_TOTAL, len(OLD_OBJECTS), detail)
         )
     if state == SQLSTATE_INSTALL_MISMATCH:
         what, label = (
-            ("vừa gỡ xong mà lược đồ chưa về đúng bản cũ", "Còn lại hoặc khác chữ cũ") if direction == "Hạ cấp"
+            ("vừa gỡ xong mà lược đồ chưa về đúng bản cũ", "Còn lại hoặc khác bản cũ") if direction == "Hạ cấp"
             else ("vừa cài xong mà có đối tượng không đúng định nghĩa", "Lệch")
         )
         return S2LockInstallMismatch(
@@ -1463,17 +1565,18 @@ _OLD_KINDS = (
     "'admit_over_major_quota','consider_next_choice','defer_supplement','admit_without_ethnic_bonus','exclude_this_session',"
     "'keep_despite_inactive'"
 )
-#: ``(biến đếm, nhãn trong câu lỗi, bảng, điều kiện)`` — năm loại dữ liệu mà bản cũ không giữ được. Dòng của lượt khoá đi theo lượt khoá; dấu vết mở
-#: khoá cũng vậy (đã mở khoá thì phải có lượt khoá).
+#: ``(biến đếm, nhãn trong câu lỗi, bảng, điều kiện)`` — sáu loại dữ liệu mà bản cũ không giữ được. Kết quả cuối ở dòng đi theo lượt khoá; dấu vết
+#: mở khoá cũng vậy (đã mở khoá thì phải có lượt khoá).
 DOWNGRADE_DATA = (
     ("n_locked", "lần xét đang khoá", "admission_review_session", "status = 'locked'"),
     ("n_runs", "lượt đề xuất hoặc lượt khoá", "admission_review_run", "kind <> 'evaluate'"),
     ("n_selections", "lựa chọn loại mới", "admission_review_selection", "kind NOT IN (%s)" % _OLD_KINDS),
     ("n_caps", "dòng số trên giấy", NEW_TABLE, "true"),
     ("n_mistakes", "dấu đưa nhầm", "admission_review_session_member", "removed_as_mistake"),
+    ("n_seat_ties", "dòng kết quả có số chỗ của nhóm bằng điểm", "admission_review_row", "seat_ties <> '{}'"),
 )
-#: Trigger CÓ TỪ TRƯỚC cấm đúng những việc :data:`PURGE_DATA` làm (mở khoá bằng SQL, xoá lượt, xoá dòng, xoá lựa chọn): tắt rồi bật lại trong cùng câu
-#: ``DO``. Khoá ngoại vẫn chạy suốt nên không để lại dòng mồ côi.
+#: Trigger CÓ TỪ TRƯỚC cấm đúng những việc :data:`PURGE_DATA` làm (mở khoá bằng SQL, xoá và sửa lượt, xoá dòng, xoá lựa chọn): tắt rồi bật lại trong
+#: cùng câu ``DO``, và phép so sau khi gỡ đòi chúng đang bật. Khoá ngoại vẫn chạy suốt nên không để lại dòng mồ côi.
 PURGE_PAUSED_TRIGGERS = (
     ("admission_review_session", "trg_admission_review_session_scope_guard"),
     ("admission_review_run", "trg_admission_review_run_guard"),
@@ -1482,13 +1585,16 @@ PURGE_PAUSED_TRIGGERS = (
 )
 #: CHỈ có mặt trong câu ``DO`` khi cờ cho phép bật. Lần xét đang khoá trở về nháp (không xoá được lần xét); lượt khoá trước, đề xuất sau vì lượt sau
 #: dựa vào lượt trước. Lựa chọn của một em là MỘT chuỗi, dòng sau nối vào dòng trước: cắt từ dòng loại mới đầu tiên trở đi, kể cả dòng loại cũ đứng
-#: sau nó, thì phần còn lại vẫn là chuỗi liền. Số trên giấy và dấu "đưa nhầm" mất theo bảng và cột.
+#: sau nó, thì phần còn lại vẫn là chuỗi liền. Số trên giấy và dấu "đưa nhầm" mất theo bảng và cột. Số chỗ của nhóm bằng điểm cũng mất theo cột, mà
+#: nâng lại thì cột ấy trống: lượt kiểm nào từng có số chỗ phải đổi nhãn bộ luật, để bản mới coi là kết quả của luật cũ và đòi kiểm lại.
 PURGE_DATA = (
     "UPDATE admission_review_session SET status = 'draft', version = version + 1, lock_run_id = NULL, locked_by_user_id = NULL, "
     "locked_at = NULL WHERE status = 'locked'",
     "DELETE FROM admission_review_row w USING admission_review_run r WHERE r.id = w.run_id AND r.kind <> 'evaluate'",
     "DELETE FROM admission_review_run WHERE kind = 'lock'",
     "DELETE FROM admission_review_run WHERE kind = 'proposal'",
+    "UPDATE admission_review_run r SET rule_version = left(r.rule_version, 40) || '-ha-cap' WHERE EXISTS ("
+    "SELECT 1 FROM admission_review_row w WHERE w.run_id = r.id AND w.seat_ties <> '{}')",
     "DELETE FROM admission_review_selection x USING ("
     "SELECT n.session_id, n.profile_id, min(n.id) AS first_id FROM admission_review_selection n WHERE n.kind NOT IN (%s) "
     "GROUP BY n.session_id, n.profile_id) f "

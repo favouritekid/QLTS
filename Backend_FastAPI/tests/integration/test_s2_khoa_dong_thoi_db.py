@@ -8,6 +8,7 @@ chờ, để một trigger hỏng không làm treo bộ ca.
 """
 import asyncio
 from contextlib import asynccontextmanager
+from dataclasses import replace
 
 import pytest
 import pytest_asyncio
@@ -18,16 +19,19 @@ import app.database as csdl
 from app.core.advisory_lock_keys import REVIEW_YEAR_NS
 from app.repositories.council_decision_repository import db_error_codes
 from tests.api.gd2b_lan_xet_tro_giup import bi_chan_boi
-from tests.fixtures.hoi_dong_seed import danh_muc
-from tests.fixtures.lan_xet_da_khoa import CAU_KHOA, biet_pham_vi, them_em
+from tests.fixtures.hoi_dong_seed import chen, danh_muc
+from tests.fixtures.lan_xet_da_khoa import CAU_KHOA, biet_pham_vi, khoa_bang_chi_tieu, them_em
 from tests.integration.test_quota_occupancy_db import _x
 from tests.integration.test_s2_khoa_trigger_db import (
     NAM,
     QLC02,
+    QLC22,
     QLC36,
+    QLC37,
     QLC39,
     SO_MOI,
     chay,
+    chon,
     dat_quyet_dinh,
     dung_nen,
     ghi_san,
@@ -127,6 +131,22 @@ async def test_anh_chup_cu_khong_khoa_duoc_lan_xet(n):
         assert await _khoa(cu, n, sid, luot) == QLC36
 
 
+@pytest.mark.parametrize("viec, ma", [("de_xuat", QLC37), ("lua_chon", QLC22)])
+async def test_anh_chup_cu_khong_ghi_duoc_de_xuat_hay_lua_chon(n, viec, ma):
+    """Mốc của đề xuất và số của lựa chọn đều so với dòng mới nhất, mà ảnh chụp cũ không thấy dòng ấy."""
+    async with csdl.engine.begin() as c:
+        sid = await lan_xet(c, n)
+        kiem = await luot_kiem(c, n, sid)
+    async with _phien(muc="REPEATABLE READ") as cu:
+        assert (await _x(cu, "SELECT count(*) FROM admission_review_selection")).scalar_one() == 0
+        if viec == "lua_chon":
+            assert _ma(await chon(cu, n, sid, kiem, "admit_over_major_quota", 7001)) == ma
+        else:
+            with pytest.raises(DBAPIError) as e:
+                await mo_de_xuat(cu, sid, n.B, kiem)
+            assert db_error_codes(e.value)[0] == ma
+
+
 async def test_read_committed_da_doc_truoc_van_bi_chan(n):
     """Đã đọc "chưa có lần xét khoá" từ câu trước vẫn không lọt, vì câu trong trigger chụp ảnh mới."""
     ((sid, luot),) = await _dung(n)
@@ -163,6 +183,38 @@ async def test_hai_lan_xet_chung_mot_em_khoa_cung_luc_thi_lan_sau_bi_tu_choi(n):
         await t1.commit()
     assert await _mot_giao_dich(CAU_KHOA.format(them=""), r=luot2, u=n.A, s=sid2) == QLC36  # lần lượt cũng vậy
     assert (await _trang_thai(sid1), await _trang_thai(sid2)) == ("locked", "draft")
+
+
+async def test_ho_so_dang_co_nguoi_giu_thi_khoa_bi_tu_choi_ngay(n):
+    ((sid, luot),) = await _dung(n)
+    async with _phien() as t1:
+        await _x(t1, "SELECT 1 FROM admission_profile WHERE id = :p FOR NO KEY UPDATE", p=n.p[0])
+        assert await _mot_giao_dich(CAU_KHOA.format(them=""), han="500ms", r=luot, u=n.A, s=sid) == QLC36
+    assert await _mot_giao_dich(CAU_KHOA.format(them=""), r=luot, u=n.A, s=sid) is None
+
+
+async def test_hai_lan_xet_khac_nam_khong_cung_giu_mot_em(n):
+    """Khoá năm không nối tiếp hai năm khác nhau: chỉ dòng hồ sơ làm được việc ấy. Đang khoá lần xét năm nay thì lần xét năm sau không khoá được,
+    năm của hồ sơ cũng đứng yên; đổi năm sau khi khoá xong thì phép hỏi "đang giữ chỗ" chặn."""
+    ((sid, luot),) = await _dung(n)
+    async with csdl.engine.begin() as c:
+        await biet_pham_vi(c)
+        await khoa_bang_chi_tieu(c, NAM + 1, n.A)
+        dot = await chen(c, "offering_admission_round", academic_year=NAM + 1, round_code="GIA-V1", round_name="Vòng giả năm sau")
+        sau = await lan_xet(c, replace(n, dot=dot), nam=NAM + 1)
+        await them_em(c, sau, n.A, n.p[0], nam=NAM + 1)
+        luot_sau = (await san_khoa(c, n, sau))[2]
+    khoa_sau = dict(r=luot_sau, u=n.A, s=sau)
+    async with _phien() as t1, _phien() as t2:
+        assert await _khoa(t1, n, sid, luot) is None
+        assert await _mot_giao_dich(CAU_KHOA.format(them=""), han="500ms", **khoa_sau) == QLC36
+        doi_nam = asyncio.create_task(chay(t2, "UPDATE admission_profile SET academic_year = :y WHERE id = :p", y=NAM + 1, p=n.p[0]))
+        assert await bi_chan_boi(await _pid(t1), doi_nam) is not None
+        await t1.commit()
+        assert await doi_nam is None
+        await t2.commit()
+    assert await _mot_giao_dich(CAU_KHOA.format(them=""), **khoa_sau) == QLC36
+    assert (await _trang_thai(sid), await _trang_thai(sau)) == ("locked", "draft")
 
 
 async def test_cau_sql_tay_khong_khep_vong_cho_voi_duong_ghi_cua_phan_mem(n):
@@ -237,3 +289,39 @@ async def test_dang_khoa_do_thi_cau_ghi_phai_cho_roi_bi_tu_choi(n, viec, ma):
         assert await bi_chan_boi(await _pid(t1), cho) is not None
         await t1.commit()
         assert await cho == ma
+
+
+async def test_de_xuat_cho_lua_chon_dang_ghi_do_roi_bi_tu_choi(n):
+    """Không giữ dòng lần xét trước khi đọc thì đề xuất bỏ sót lựa chọn chưa commit, mà số của nó nhỏ hơn mốc nên bước khoá cũng không thấy."""
+    async with csdl.engine.begin() as c:
+        sid = await lan_xet(c, n)
+        kiem = await luot_kiem(c, n, sid)
+
+    async def de_xuat(c):
+        try:
+            await mo_de_xuat(c, sid, n.B, kiem)
+        except DBAPIError as e:
+            return db_error_codes(e)[0]
+
+    async with _phien() as t1, _phien() as t2:
+        assert await chon(t1, n, sid, kiem, "admit_over_major_quota", 7001) is None
+        cho = asyncio.create_task(de_xuat(t2))
+        assert await bi_chan_boi(await _pid(t1), cho) is not None
+        await t1.commit()
+        assert await cho == QLC37
+
+
+async def test_lua_chon_cap_so_truoc_ma_ghi_sau_de_xuat_thi_bi_tu_choi(n):
+    """Câu SQL tay lấy số rồi mới chờ dòng lần xét. Trong lúc nó chờ, một lựa chọn số lớn hơn và một đề xuất được ghi xong: để nó ghi tiếp là có
+    lựa chọn mới mang số nhỏ hơn mốc."""
+    async with csdl.engine.begin() as c:
+        sid = await lan_xet(c, n)
+        kiem = await luot_kiem(c, n, sid)
+    async with _phien() as t1, _phien() as t2:
+        await _x(t1, "SELECT 1 FROM admission_review_session WHERE id = :s FOR UPDATE", s=sid)
+        cho = asyncio.create_task(chon(t2, n, sid, kiem, "admit_over_major_quota", 7001))
+        assert await bi_chan_boi(await _pid(t1), cho) is not None
+        assert await chon(t1, n, sid, kiem, "admit_over_major_quota", 7001) is None
+        await mo_de_xuat(t1, sid, n.B, kiem)
+        await t1.commit()
+        assert _ma(await cho) == QLC22

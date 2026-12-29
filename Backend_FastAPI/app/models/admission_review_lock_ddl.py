@@ -7,17 +7,21 @@ Năm trigger MỚI, năm hàm RIÊNG:
 
 * ``admission_quota_table`` — ``BEFORE UPDATE`` (:data:`SQLSTATE_QUOTA_TABLE_UNLOCK`): bảng rời ``locked`` thì năm ấy không được còn lần
   xét ``locked``. Đầu kia của cùng bất biến nằm ở trigger lần xét (khoá lần xét thì bảng phải đang khoá); cả hai xin cùng một khoá năm
-  trước khi hỏi, nên chạy cùng lúc cũng không lọt.
+  trước khi hỏi, nên chạy cùng lúc cũng không lọt. Số phiên bản không bao giờ giảm và rời ``locked`` thì phải tăng: đề xuất chụp "đang khoá,
+  phiên bản V" mà lúc khoá lần xét vẫn đúng như vậy thì bảng chưa từng mở ra từ lúc đề xuất.
 
 * ``admission_review_session`` — ``BEFORE INSERT OR UPDATE`` (:data:`SQLSTATE_REVIEW_SESSION_LOCK`): dòng mới luôn ``draft``; ``draft`` →
-  ``locked`` kiểm chín điều theo thứ tự (mức cô lập + khoá năm; không cột nào khác đổi kèm; bảng chỉ tiêu đang khoá; lượt khoá đúng loại,
+  ``locked`` kiểm mười điều theo thứ tự (mức cô lập + khoá năm; không cột nào khác đổi kèm; bảng chỉ tiêu đang khoá; lượt khoá đúng loại,
   đã xong, đúng ``version``, đúng người; dựa vào đề xuất mới nhất; không gì đổi từ lúc đề xuất; lượt khoá phủ đúng danh sách; có em
-  trúng; không em nào đang giữ chỗ ở lần xét khác); ``locked`` → ``draft`` đòi bộ ba mở khoá mới và ``version + 1``; đang ``locked`` thì
-  không sửa cột nào khác, không huỷ.
+  trúng; giữ được dòng hồ sơ của mọi em và hồ sơ đúng năm của lần xét; không em nào đang giữ chỗ ở lần xét khác); ``locked`` → ``draft``
+  đòi bộ ba mở khoá mới và ``version + 1``; đang ``locked`` thì không sửa cột nào khác, không huỷ. Khoá năm chỉ nối tiếp các lần xét CÙNG
+  năm; dòng hồ sơ mới là thứ hai lần xét khác năm tranh nhau khi có chung một em, nên phải giữ nó trước khi hỏi điều cuối. Giữ kiểu
+  ``SKIP LOCKED``: em đang có người khác giữ thì từ chối, không chờ (lý do như khoá năm ở dưới).
 
 * ``admission_review_run`` — ``BEFORE INSERT OR UPDATE`` (:data:`SQLSTATE_REVIEW_RUN_LOCK`): thêm ``proposal`` / ``lock`` khi lần xét còn
-  nháp, dựa vào đúng loại lượt đã xong của cùng lần xét, người khoá khác người đề xuất; sửa lượt thì không đổi cột gốc, KỂ CẢ khi lượt
-  đang chạy (trigger của GĐ2-B chỉ giữ lượt đã xong).
+  nháp, dựa vào đúng loại lượt đã xong của cùng lần xét, người khoá khác người đề xuất; mốc lựa chọn của đề xuất là đúng số của lựa chọn
+  mới nhất, đọc khi đã giữ dòng lần xét (mốc cao hơn thì che mất lựa chọn ghi sau, mà bước khoá chỉ tìm số lớn hơn mốc); sửa lượt thì
+  không đổi cột gốc, KỂ CẢ khi lượt đang chạy (trigger của GĐ2-B chỉ giữ lượt đã xong).
 
 * ``admission_review_row`` — ``BEFORE INSERT`` (:data:`SQLSTATE_REVIEW_ROW_OUTCOME`): lượt kiểm thì trống kết quả cuối, lượt khoá thì phải
   có, đề xuất thì không có dòng nào; em trúng thì năm cột ``final_*`` khớp ĐÚNG một phần tử ``per_choice`` của chính dòng.
@@ -35,6 +39,8 @@ trigger khác:
 
 * ``admission_review_selection_guard`` (chữ cũ ở ``admission_review_selection_ddl``, khoá với migration ``gd2cs20261122``): dòng dựa vào không
   có NV được xếp thì ``admin_add``, ``admit_without_ethnic_bonus``, ``keep_despite_inactive`` phải trỏ một NV dưới sàn của chính dòng ấy;
+  số của dòng mới phải lớn hơn mọi lựa chọn đã có của lần xét. Số cấp TRƯỚC khi câu ghi chờ được dòng lần xét, nên câu SQL tay chờ xong
+  có thể mang số nhỏ hơn mốc của một đề xuất vừa ghi;
 * ``admission_review_session_member_guard`` (chữ cũ ở ``admission_review_member_ddl``, khoá với migration ``s1list20261223``): dòng đã bỏ đổi
   được đúng cột ``removed_as_mistake``.
 
@@ -83,8 +89,16 @@ SQL_FN_QUOTA_TABLE_UNLOCK_GUARD = """
 CREATE OR REPLACE FUNCTION admission_quota_table_unlock_guard()
 RETURNS TRIGGER AS $$
 BEGIN
+    IF NEW.version < OLD.version THEN
+        RAISE EXCEPTION 'admission_quota_table so phien ban chi tang'
+            USING ERRCODE = 'QLC39';
+    END IF;
     IF OLD.status IS DISTINCT FROM 'locked' OR NEW.status IS NOT DISTINCT FROM 'locked' THEN
         RETURN NEW;
+    END IF;
+    IF NEW.version = OLD.version THEN
+        RAISE EXCEPTION 'admission_quota_table mo khoa phai tang so phien ban'
+            USING ERRCODE = 'QLC39';
     END IF;
     PERFORM admission_review_take_year_lock(OLD.academic_year, 'QLC39');
     IF EXISTS (
@@ -123,6 +137,8 @@ DECLARE
     v_set_diff integer;
     v_hash_diff integer;
     v_admitted integer;
+    v_listed integer;
+    v_held integer;
 BEGIN
     IF TG_OP = 'INSERT' THEN
         IF NEW.status IS DISTINCT FROM 'draft' THEN
@@ -196,7 +212,8 @@ BEGIN
         RAISE EXCEPTION 'admission_review_session doi sau khi de xuat'
             USING ERRCODE = 'QLC36';
     END IF;
-    IF (v_captured -> 'quota_table' ->> 'version') IS DISTINCT FROM CAST(v_table_version AS text) THEN
+    IF (v_captured -> 'quota_table' ->> 'version') IS DISTINCT FROM CAST(v_table_version AS text)
+       OR (v_captured -> 'quota_table' ->> 'status') IS DISTINCT FROM v_table_status THEN
         RAISE EXCEPTION 'admission_review_session bang chi tieu doi sau khi de xuat'
             USING ERRCODE = 'QLC36';
     END IF;
@@ -276,6 +293,21 @@ BEGIN
         RAISE EXCEPTION 'admission_review_session khong em nao trung'
             USING ERRCODE = 'QLC36';
     END IF;
+    SELECT count(*) INTO v_listed
+      FROM admission_review_session_member m
+     WHERE m.session_id = OLD.id AND m.removed_at IS NULL;
+    SELECT count(*) INTO v_held
+      FROM (SELECT p.id
+              FROM admission_profile p
+             WHERE p.academic_year = OLD.academic_year
+               AND p.id IN (SELECT m.profile_id FROM admission_review_session_member m
+                             WHERE m.session_id = OLD.id AND m.removed_at IS NULL)
+             ORDER BY p.id
+               FOR NO KEY UPDATE SKIP LOCKED) held;
+    IF v_held IS DISTINCT FROM v_listed THEN
+        RAISE EXCEPTION 'admission_review_session co ho so khac nam hoac dang ban'
+            USING ERRCODE = 'QLC36';
+    END IF;
     IF EXISTS (
         SELECT 1
           FROM admission_review_row mine
@@ -299,6 +331,7 @@ DECLARE
     v_base_kind text;
     v_base_status text;
     v_base_requester integer;
+    v_newest_selection integer;
 BEGIN
     IF TG_OP = 'UPDATE' THEN
         IF NEW.id IS DISTINCT FROM OLD.id
@@ -317,6 +350,20 @@ BEGIN
     END IF;
     IF NEW.kind = 'evaluate' THEN
         RETURN NEW;
+    END IF;
+    IF NEW.kind = 'proposal' THEN
+        IF current_setting('transaction_isolation') <> 'read committed' THEN
+            RAISE EXCEPTION 'admission_review_run chi de xuat duoc o read committed'
+                USING ERRCODE = 'QLC37';
+        END IF;
+        PERFORM 1 FROM admission_review_session s WHERE s.id = NEW.session_id FOR NO KEY UPDATE;
+        SELECT coalesce(max(x.id), 0) INTO v_newest_selection
+          FROM admission_review_selection x
+         WHERE x.session_id = NEW.session_id;
+        IF NEW.selection_cutoff_id IS DISTINCT FROM v_newest_selection THEN
+            RAISE EXCEPTION 'admission_review_run moc lua chon khac lua chon moi nhat'
+                USING ERRCODE = 'QLC37';
+        END IF;
     END IF;
     PERFORM admission_review_assert_session_draft(NEW.session_id);
     SELECT r.session_id, r.kind, r.status, r.requested_by_user_id
@@ -392,7 +439,18 @@ BEGIN
         RAISE EXCEPTION 'admission_review_selection chi them'
             USING ERRCODE = 'QLC22';
     END IF;
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'admission_review_selection chi ghi duoc o read committed'
+            USING ERRCODE = 'QLC22';
+    END IF;
     PERFORM admission_review_assert_session_draft(NEW.session_id);
+    IF EXISTS (
+        SELECT 1 FROM admission_review_selection x
+         WHERE x.session_id = NEW.session_id AND x.id >= NEW.id
+    ) THEN
+        RAISE EXCEPTION 'admission_review_selection so phai lon hon moi dong da co'
+            USING ERRCODE = 'QLC22';
+    END IF;
     SELECT r.session_id, r.kind, r.status INTO v_run_session, v_run_kind, v_run_status
       FROM admission_review_run r
      WHERE r.id = NEW.based_on_run_id;

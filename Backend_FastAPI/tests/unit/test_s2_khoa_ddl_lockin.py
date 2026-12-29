@@ -193,14 +193,27 @@ TRIGGER = {
         SO_TREN_GIAY, "BEFORE INSERT OR UPDATE OR DELETE", "admission_review_session_cap_guard",
     ),
 }
+#: Trigger CÓ TỪ TRƯỚC trên các bảng mà S2 sửa: tên → (bảng, lúc chạy, hàm). S2 không đổi chữ cái nào nhưng dựa vào cả tám.
+TRIGGER_CU = {
+    "trg_admission_review_session_guard": (LAN_XET, "BEFORE UPDATE OR DELETE", "admission_review_session_guard"),
+    "trg_admission_review_session_scope_guard": (LAN_XET, "BEFORE UPDATE", "admission_review_session_scope_guard"),
+    "trg_admission_review_session_member_guard": (
+        DANH_SACH, "BEFORE INSERT OR UPDATE OR DELETE", "admission_review_session_member_guard",
+    ),
+    "trg_admission_review_run_guard": (LUOT, "BEFORE INSERT OR UPDATE OR DELETE", "admission_review_run_guard"),
+    "trg_admission_review_run_scope_guard": (LUOT, "BEFORE INSERT", "admission_review_run_scope_guard"),
+    "trg_admission_review_row_guard": (DONG, "BEFORE INSERT OR UPDATE OR DELETE", "admission_review_row_guard"),
+    "trg_admission_review_selection_guard": (LUA_CHON, "BEFORE INSERT OR UPDATE OR DELETE", "admission_review_selection_guard"),
+    "trg_chan_xoa_bang_chi_tieu_da_khoa": ("admission_quota_table", "BEFORE DELETE", "chan_xoa_bang_chi_tieu_da_khoa"),
+}
 #: Mã lỗi CSDL → số câu ``RAISE`` mang mã ấy ở từng câu ``CREATE FUNCTION`` (mã truyền qua tham số của hàm khoá năm thì tính riêng).
 SQLSTATE = {
     "admission_review_take_year_lock": {},
-    "admission_quota_table_unlock_guard": {"QLC39": 1},
-    "admission_review_session_lock_guard": {"QLC36": 20},
-    "admission_review_run_lock_guard": {"QLC37": 3},
+    "admission_quota_table_unlock_guard": {"QLC39": 3},
+    "admission_review_session_lock_guard": {"QLC36": 21},
+    "admission_review_run_lock_guard": {"QLC37": 5},
     "admission_review_row_outcome_guard": {"QLC38": 2},
-    "admission_review_selection_guard": {"QLC22": 6},
+    "admission_review_selection_guard": {"QLC22": 8},
     "admission_review_session_member_guard": {"QLC30": 6},
     "admission_review_session_cap_guard": {"QLC45": 1},
 }
@@ -528,7 +541,7 @@ BA_CAU = {
 MOI_CAU = pytest.mark.parametrize("ten_cau", list(BA_CAU))
 CAU_GO = pytest.mark.parametrize("ten_cau", ["go", "go_co_co"])
 #: Năm loại dữ liệu mà bản cũ không giữ được: (bảng, điều kiện đếm).
-NAM_LOAI = [
+SAU_LOAI = [
     (LAN_XET, "status = 'locked'"),
     (LUOT, "kind <> 'evaluate'"),
     (
@@ -538,6 +551,7 @@ NAM_LOAI = [
     ),
     (SO_TREN_GIAY, "true"),
     (DANH_SACH, "removed_as_mistake"),
+    (DONG, "seat_ties <> '{}'"),
 ]
 
 
@@ -692,15 +706,38 @@ def test_bang_dinh_nghia_phu_dung_moi_doi_tuong_them_hoac_thay():
     can |= {("column", "%s.%s" % (bang, c[0])) for bang, cot in COT_MOI.items() for c in cot}
     can |= {("constraint", ten) for ten in (*CHU_CHECK, *KHOA_NGOAI, *UNIQUE)}
     can |= {("index", ten) for ten in (*CHI_MUC, *UNIQUE)}
-    can |= {("function", ten) for ten in HAM_MOI + HAM_THAY_CHU} | {("trigger", ten) for ten in TRIGGER}
+    can |= {("function", ten) for ten in HAM_MOI + HAM_THAY_CHU} | {("trigger", ten) for ten in (*TRIGGER, *TRIGGER_CU)}
     mig = _mig()
     co = [(loai, ten) for loai, ten, _ in mig.EXPECTED_OBJECTS]
-    assert set(co) == can and len(co) == len(can) == mig.INSTALLED_TOTAL == 73
+    assert set(co) == can and len(co) == len(can) == mig.INSTALLED_TOTAL == 81
 
 
-def test_bang_chu_cu_phu_dung_sau_doi_tuong_bi_thay():
+def test_bang_ban_cu_phu_dung_sau_doi_tuong_bi_thay_va_tam_trigger_giu_nguyen():
+    mig = _mig()
     can = [("constraint", ten) for ten in CHECK_THAY_CHU] + [("function", ten) for ten in HAM_THAY_CHU]
-    assert sorted((loai, ten) for loai, ten, _ in _mig().REPLACED_OBJECTS) == sorted(can)
+    assert sorted((loai, ten) for loai, ten, _ in mig.REPLACED_OBJECTS) == sorted(can)
+    can += [("trigger", ten) for ten in TRIGGER_CU]
+    assert sorted((loai, ten) for loai, ten, _ in mig.OLD_OBJECTS) == sorted(can)
+    # Trigger giữ nguyên: bản cũ cũng là bản mới, nên cả hai trạng thái đòi đúng một chữ.
+    cu = {(loai, ten): dang for loai, ten, dang in mig.OLD_OBJECTS if loai == "trigger"}
+    assert cu == {(loai, ten): (chu,) for loai, ten, chu in mig.EXPECTED_OBJECTS if ten in TRIGGER_CU}
+
+
+def test_trigger_co_tu_truoc_phu_moi_trigger_cu_cua_cac_bang_bi_sua():
+    """Tắt một trigger cũ thì hàm nó gọi vẫn đúng chữ mà hàng rào không chạy. Danh sách đọc từ mọi câu ``CREATE TRIGGER`` của ứng dụng trên các
+    bảng mà migration khoá, nên trigger thêm sau này trên các bảng ấy mà quên khai ở đây cũng đỏ."""
+    mig, mau = _mig(), r"CREATE (?:OR REPLACE )?TRIGGER (\w+) (BEFORE|AFTER) ([A-Z ]+?) ON (\w+) FOR EACH ROW EXECUTE FUNCTION (\w+)\(\)"
+    chay = [_gop(getattr(d, "statement", "")) for d in Base.metadata.dispatch.after_create]
+    co = {m.group(1): m.groups()[1:] for c in chay for m in re.finditer(mau, c) if m.group(4) in mig.BASE_TABLES}
+    assert set(co) == set(TRIGGER) - {"trg_admission_review_session_cap_guard"} | set(TRIGGER_CU)
+
+    def tach(chu):
+        ten, luc, viec, bang, ham = re.fullmatch(mau, chu).groups()
+        return ten, (luc, frozenset(viec.split(" OR ")), bang, ham)
+
+    can = {ten: (luc.split(" ", 1)[0], frozenset(luc.split(" ", 1)[1].split(" OR ")), bang, ham) for ten, (bang, luc, ham) in TRIGGER_CU.items()}
+    assert dict(tach(chu) for _, _, chu in mig.KEPT_TRIGGERS) == can
+    assert {t: (a, frozenset(b.split(" OR ")), c, d) for t, (a, b, c, d) in co.items() if t in TRIGGER_CU} == can
 
 
 def test_ham_chi_tra_o_luoc_do_da_ghim():
@@ -788,10 +825,10 @@ def test_khong_cau_sql_nao_cua_migration_co_dau_gach_nguoc(ten_cau):
 
 # ── migration: hạ cấp khi còn dữ liệu ───────────────────────────────────────────────────────────────────────────────────
 @CAU_GO
-def test_ha_cap_dem_du_nam_loai_du_lieu_duoi_khoa_truoc_khi_go(ten_cau):
+def test_ha_cap_dem_du_sau_loai_du_lieu_duoi_khoa_truoc_khi_go(ten_cau):
     sql = _gop(_cau_do(ten_cau))
     dem = re.findall(r"SELECT count\(\*\) INTO (n_\w+) FROM (\w+) WHERE (.+?);", sql)
-    assert [(bang, dieu_kien) for _, bang, dieu_kien in dem] == NAM_LOAI
+    assert [(bang, dieu_kien) for _, bang, dieu_kien in dem] == SAU_LOAI
     assert "IF %s > 0 AND NOT %s THEN" % (" + ".join(b for b, *_ in dem), "true" if ten_cau == "go_co_co" else "false") in sql
     vi_tri = [sql.index("SELECT count(*) INTO %s " % bien) for bien, *_ in dem]
     khoa_bang_moi = sql.index("LOCK TABLE %s IN ACCESS EXCLUSIVE MODE" % SO_TREN_GIAY)
@@ -802,7 +839,7 @@ def test_khong_co_co_thi_cau_ha_cap_khong_chua_cau_xoa_hay_sua_du_lieu_nao():
     """Cờ quyết định CÂU LỆNH chứ không phải một phép hỏi lúc chạy: thiếu cờ thì không có đường nào trong câu ``DO`` xoá được dữ liệu."""
     ghi = {ten: re.findall(r"\b(?:DELETE FROM|UPDATE|INSERT INTO|TRUNCATE) (\w+)", _bo_than_ham_va_chuoi(_cau_do(ten))) for ten in BA_CAU}
     assert ghi["go"] == ["casbin_rule"]
-    assert ghi["go_co_co"] == [LAN_XET, DONG, LUOT, LUOT, LUA_CHON, "casbin_rule"]
+    assert ghi["go_co_co"] == [LAN_XET, DONG, LUOT, LUOT, LUOT, LUA_CHON, "casbin_rule"]
 
 
 def test_co_ha_cap_mang_nghia_cho_phep_dung_chu_1():
@@ -812,12 +849,13 @@ def test_co_ha_cap_mang_nghia_cho_phep_dung_chu_1():
 
 
 def test_trigger_cu_tat_de_xoa_deu_duoc_bat_lai_sau_cau_xoa_cuoi():
-    """Quên bật lại một cái thì sau khi hạ cấp, bản cũ mất đúng hàng rào ấy mà không ai hay (phép so sau khi gỡ không so trigger cũ)."""
+    """Quên bật lại một cái thì phép so sau khi gỡ thấy nó còn tắt và lùi trọn: hạ cấp không bao giờ xong."""
     mig = _mig()
     cau, n = mig._purge_statements(), len(mig.PURGE_PAUSED_TRIGGERS)
     tat = [re.fullmatch(r"ALTER TABLE (\w+) DISABLE TRIGGER (\w+)", c).groups() for c in cau[:n]]
     bat = [re.fullmatch(r"ALTER TABLE (\w+) ENABLE TRIGGER (\w+)", c).groups() for c in cau[-n:]]
     assert tat == bat == list(mig.PURGE_PAUSED_TRIGGERS) and cau[n:-n] == mig.PURGE_DATA
+    assert {ten for _, ten in tat} <= set(TRIGGER_CU)
     assert "TRIGGER trg_" not in " ".join(mig.PURGE_DATA)
 
 
@@ -860,7 +898,7 @@ def test_loi_noi_ro_diem_dung_va_ke_ten_cai_lech(ma, lop, chu):
     "chieu, duoi",
     [
         ("Nâng cấp", "Lệch lúc kiểm, trước khi hoàn tác: table x."),
-        ("Hạ cấp", "Còn lại hoặc khác chữ cũ lúc kiểm, trước khi hoàn tác: table x."),
+        ("Hạ cấp", "Còn lại hoặc khác bản cũ lúc kiểm, trước khi hoàn tác: table x."),
     ],
 )
 def test_loi_huy_sau_khi_doi_noi_ro_da_hoan_tac(chieu, duoi):

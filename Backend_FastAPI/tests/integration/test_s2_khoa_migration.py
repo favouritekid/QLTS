@@ -36,6 +36,7 @@ from tests.unit.test_s2_khoa_ddl_lockin import (
     SAU_BANG,
     SO_TREN_GIAY,
     TRIGGER,
+    TRIGGER_CU,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -49,8 +50,9 @@ NAM_BANG_CU = [LAN_XET, LUOT, DONG, DANH_SACH, LUA_CHON]
 HAM = sorted(h.split("(")[0] for h in HAM_MOI + HAM_THAY_CHU)
 #: Cột mới mang giá trị khác NULL ở hàng ghi từ trước.
 MAC_DINH = {(DONG, "seat_ties"): {}, (DANH_SACH, "removed_as_mistake"): False}
-#: Năm loại dữ liệu mà bản cũ không giữ được, đúng thứ tự trong câu lỗi.
-NAM_LOAI = ("lần xét đang khoá", "lượt đề xuất hoặc lượt khoá", "lựa chọn loại mới", "dòng số trên giấy", "dấu đưa nhầm")
+BANG_DIEM = "dòng kết quả có số chỗ của nhóm bằng điểm"
+#: Sáu loại dữ liệu mà bản cũ không giữ được, đúng thứ tự trong câu lỗi.
+SAU_LOAI = ("lần xét đang khoá", "lượt đề xuất hoặc lượt khoá", "lựa chọn loại mới", "dòng số trên giấy", "dấu đưa nhầm", BANG_DIEM)
 CHIEU = pytest.mark.parametrize("chieu", ["nang", "ha"])
 
 
@@ -273,6 +275,18 @@ async def _so_tren_giay(k, lan_xet, nguoi, nganh, so):
     )
 
 
+async def _so_cho_bang_diem(k, luot, em):
+    """Số chỗ của nhóm bằng điểm ở một dòng của lượt kiểm. Dòng kết quả bất biến nên ghi KHÔNG qua trigger."""
+    async with k.transaction():
+        await k.execute("SET LOCAL session_replication_role = replica")
+        xong = await k.execute(
+            "UPDATE admission_review_row SET seat_ties = '{\"major_quota\": {\"seats\": 1, \"tied\": 2}}' WHERE run_id = $1 AND profile_id = $2",
+            luot, em,
+        )
+        await k.execute("SET LOCAL session_replication_role = origin")
+    assert xong == "UPDATE 1"
+
+
 async def _dua_nham(k, dong):
     xong = await k.execute("UPDATE admission_review_session_member SET removed_as_mistake = true WHERE id = $1", dong)
     assert xong == "UPDATE 1"
@@ -391,7 +405,7 @@ async def _cau_bo(k, loai, ten) -> str:
     if loai == "column":
         return "ALTER TABLE %s DROP COLUMN %s CASCADE" % tuple(ten.split("."))
     if loai == "trigger":
-        return "DROP TRIGGER %s ON %s" % (ten, TRIGGER[ten][0])
+        return "DROP TRIGGER %s ON %s" % (ten, {**TRIGGER, **TRIGGER_CU}[ten][0])
     bang = await k.fetchval("SELECT conrelid::regclass::text FROM pg_constraint WHERE conname = $1", ten)
     return "DROP INDEX %s" % ten if bang is None else "ALTER TABLE %s DROP CONSTRAINT %s CASCADE" % (bang, ten)
 
@@ -422,6 +436,15 @@ def _lam_hong(mig) -> dict:
         "trigger_chi_chay_o_ban_sao": (
             "ALTER TABLE admission_quota_table ENABLE REPLICA TRIGGER trg_admission_quota_table_unlock_guard",
             "trigger trg_admission_quota_table_unlock_guard",
+        ),
+        # Hàm của trigger này là hàm S2 thay chữ: tắt nó thì thân hàm đúng từng ký tự mà luật mới không chạy.
+        "trigger_cu_bi_tat": (
+            "ALTER TABLE admission_review_selection DISABLE TRIGGER trg_admission_review_selection_guard",
+            "trigger trg_admission_review_selection_guard",
+        ),
+        "trigger_cu_thieu_mot_su_kien": (
+            s1._thay_trigger("trg_admission_review_run_guard", LUOT, "BEFORE INSERT OR DELETE", "admission_review_run_guard"),
+            "trigger trg_admission_review_run_guard",
         ),
         "trigger_goi_ham_khac": (
             s1._thay_trigger("trg_admission_review_row_outcome_guard", DONG, "BEFORE INSERT", "admission_review_run_lock_guard"),
@@ -533,7 +556,8 @@ async def test_doi_tuong_con_ten_ma_khac_dinh_nghia_thi_dung_va_neu_dung_no(k, c
 @CHIEU
 async def test_ban_cu_lech_mot_chu_thi_dung_khong_cai(k, chieu):
     """Sáu đối tượng bị thay phải đang ĐÚNG chữ cũ. Sai thì ai đó đã sửa tay: đè chữ mới lên là mất dấu, và hạ cấp sẽ trả lại một chữ chưa từng
-    có trên máy ấy. Biến thể nhẹ nhất: CHECK y nguyên chữ nhưng chưa kiểm dữ liệu cũ; hàm khác một dấu cách trong câu báo lỗi."""
+    có trên máy ấy. Biến thể nhẹ nhất: CHECK y nguyên chữ nhưng chưa kiểm dữ liệu cũ; hàm khác một dấu cách trong câu báo lỗi. Tám trigger giữ
+    nguyên phải đủ và đang bật: cài hàm mới lên một trigger đang tắt thì lần xét khoá rồi mà lựa chọn vẫn ghi được."""
     mig = _mig()
     pha, can = {}, {}
     for ten, bang, chu in await k.fetch(
@@ -542,12 +566,17 @@ async def test_ban_cu_lech_mot_chu_thi_dung_khong_cai(k, chieu):
     ):
         pha["thiếu " + ten] = "ALTER TABLE %s DROP CONSTRAINT %s" % (bang, ten)
         pha["khác " + ten] = s1._thay_check(ten, chu + " NOT VALID", bang)
-        can["thiếu " + ten], can["khác " + ten] = "constraint %s: thiếu" % ten, "constraint %s: khác chữ cũ" % ten
+        can["thiếu " + ten], can["khác " + ten] = "constraint %s: thiếu" % ten, "constraint %s: khác bản cũ" % ten
     for ham, cu in zip(HAM_THAY_CHU, (mig.OLD_SQL_FN_SELECTION_GUARD, mig.OLD_SQL_FN_MEMBER_GUARD), strict=True):
         pha["thiếu " + ham] = "DROP FUNCTION %s CASCADE" % ham
         pha["khác " + ham] = cu.replace("RAISE EXCEPTION 'admission", "RAISE EXCEPTION ' admission", 1)
-        can["thiếu " + ham], can["khác " + ham] = "function %s: thiếu" % ham, "function %s: khác chữ cũ" % ham
-    assert len(pha) == 12
+        # Gỡ hàm thì trigger gọi nó đi theo.
+        can["thiếu " + ham] = "function %s: thiếu; trigger trg_%s: thiếu" % (ham, ham.split("(")[0])
+        can["khác " + ham] = "function %s: khác bản cũ" % ham
+    for ten, (bang, *_) in TRIGGER_CU.items():
+        pha["thiếu " + ten], pha["tắt " + ten] = "DROP TRIGGER %s ON %s" % (ten, bang), "ALTER TABLE %s DISABLE TRIGGER %s" % (bang, ten)
+        can["thiếu " + ten], can["tắt " + ten] = "trigger %s: thiếu" % ten, "trigger %s: khác bản cũ" % ten
+    assert len(pha) == 28
     khoi = _khoi(mig, chieu)
     assert {ca: await _thu(k, khoi, c) for ca, c in pha.items()} == {ca: ("QLC48", lech) for ca, lech in can.items()}
 
@@ -583,7 +612,7 @@ async def test_ham_trung_ten_trung_than_o_pg_catalog_khong_duoc_nhan_thay(k, tin
         (cau,) = [c for c in mig.STATEMENTS if "FUNCTION %s(" % ham.split("(")[0] in c and "RETURNS" in c]
         co[ham] = await _thu(k, mig._upgrade_sql(), s1._sang_pg_catalog(cau))
         can[ham] = ("QLC48" if tinh_trang == "da_cai" or ham in HAM_THAY_CHU else "QLC50", "function %s: khác %s" % (
-            ham, "chữ cũ" if tinh_trang == "chua_cai" and ham in HAM_THAY_CHU else "định nghĩa",
+            ham, "bản cũ" if tinh_trang == "chua_cai" and ham in HAM_THAY_CHU else "định nghĩa",
         ))
     assert co == can
 
@@ -651,7 +680,21 @@ async def test_ha_cap_sot_mot_cau_thi_khong_bao_xong_khi_chua_ve_ban_cu(k):
         if tra:
             co[tra.group(1) or tra.group(2)] = kq
     assert bao_xong_sai == []
-    assert co == {ten: ("QLC50", "%s %s: khác chữ cũ" % (loai, ten)) for loai, ten, _ in mig.REPLACED_OBJECTS} and len(co) == 6
+    assert co == {ten: ("QLC50", "%s %s: khác bản cũ" % (loai, ten)) for loai, ten, _ in mig.REPLACED_OBJECTS} and len(co) == 6
+
+
+async def test_ha_cap_quen_bat_lai_trigger_thi_lui_tron(k):
+    """Hạ cấp có cờ tắt bốn trigger để xoá. Quên bật lại một cái thì mọi câu vẫn chạy êm, còn bản cũ mất đúng hàng rào ấy."""
+    mig = _mig()
+    await k.execute(mig._upgrade_sql())
+    truoc, co = await _luoc_do(k), {}
+    for bang, ten in mig.PURGE_PAUSED_TRIGGERS:
+        ban = _mig()
+        cau = tuple(c for c in mig._purge_statements() if c != "ALTER TABLE %s ENABLE TRIGGER %s" % (bang, ten))
+        ban._purge_statements = lambda cau=cau: cau
+        co[ten] = await _chay(k, ban._downgrade_sql(drop_data=True))
+        assert await _luoc_do(k) == truoc
+    assert co == {ten: ("QLC50", "trigger %s: khác bản cũ" % ten) for _, ten in mig.PURGE_PAUSED_TRIGGERS} and len(co) == 4
 
 
 # ── CSDL khôi phục từ bản sao lưu ────────────────────────────────────────────────────────────────────────────────────────
@@ -890,25 +933,27 @@ async def test_bang_quyen_trung_ten_dung_len_giua_chung_thi_lui_tron(csdl_truoc_
 
 
 # ── hạ cấp khi còn dữ liệu của bước khoá ─────────────────────────────────────────────────────────────────────────────────
-@pytest.mark.parametrize("loai", NAM_LOAI)
+@pytest.mark.parametrize("loai", SAU_LOAI)
 async def test_ha_cap_con_mot_loai_du_lieu_thi_dung_va_neu_dung_so(k, loai):
     """Mỗi ca CHỈ có một loại ⇒ quên đếm loại nào thì đúng ca ấy đỏ. Dữ liệu mà bản cũ giữ được (lần xét, lượt, lựa chọn, em đã bỏ) không
-    tính."""
+    tính. Loại cuối chỉ cần bấm "Kiểm hồ sơ" một lần là có."""
     mig = _mig()
     await k.execute(mig._upgrade_sql())
     d = await _du_lieu(k)
     if loai == "lần xét đang khoá":
         await _khoa_thang(k, d.ds, d.luot, d.u)  # trỏ vào lượt kiểm: có lượt khoá thật thì ca này mang hai loại
     elif loai == "lượt đề xuất hoặc lượt khoá":
-        await _luot(k, d.ds, d.u, [], loai="proposal", dua_vao=d.luot, moc=0)
+        await _luot(k, d.ds, d.u, [], loai="proposal", dua_vao=d.luot, moc=d.cuoi_em1)
     elif loai == "lựa chọn loại mới":
         await _chon(k, d.ds, d.luot, d.em[0], d.u, "clear_seat", thay=d.cuoi_em0)
     elif loai == "dòng số trên giấy":
         await _so_tren_giay(k, d.ds, d.u, "Ngành giả", 5)
+    elif loai == BANG_DIEM:
+        await _so_cho_bang_diem(k, d.luot, d.em[0])
     else:
         await _dua_nham(k, d.da_bo)
     truoc = await _luoc_do(k), await _hang(k, SAU_BANG)
-    assert await _chay(k, mig._downgrade_sql(drop_data=False)) == ("QLC47", "; ".join("%s: %d" % (x, x == loai) for x in NAM_LOAI))
+    assert await _chay(k, mig._downgrade_sql(drop_data=False)) == ("QLC47", "; ".join("%s: %d" % (x, x == loai) for x in SAU_LOAI))
     assert (await _luoc_do(k), await _hang(k, SAU_BANG)) == truoc
 
 
@@ -929,8 +974,9 @@ async def _moi_trigger(k):
 
 
 async def test_ha_cap_co_co_thi_xoa_dung_phan_moi_va_ve_dung_ban_cu(csdl_truoc_s2, k):
-    """Đủ năm loại dữ liệu. Chuỗi lựa chọn của một em bị cắt từ dòng loại mới đầu tiên trở đi, kể cả dòng loại cũ nối sau nó; chuỗi của em khác
-    và của chính em ấy ở lần xét khác giữ nguyên, dù ghi SAU dòng bị cắt."""
+    """Đủ sáu loại dữ liệu. Chuỗi lựa chọn của một em bị cắt từ dòng loại mới đầu tiên trở đi, kể cả dòng loại cũ nối sau nó; chuỗi của em khác
+    và của chính em ấy ở lần xét khác giữ nguyên, dù ghi SAU dòng bị cắt. Lượt kiểm mất số chỗ của nhóm bằng điểm đổi nhãn bộ luật (nâng lại thì
+    cột ấy trống, mà bản mới đọc thẳng nó); lượt không có số chỗ nào giữ nguyên nhãn."""
     cu, trigger_cu = await _luoc_do(k), await _moi_trigger(k)
     await _nang(csdl_truoc_s2)
     moi = await _luoc_do(k)
@@ -949,7 +995,9 @@ async def test_ha_cap_co_co_thi_xoa_dung_phan_moi_va_ve_dung_ban_cu(csdl_truoc_s
     await _so_tren_giay(k, d.ds, d.u, "Ngành giả", 5)
     await _so_tren_giay(k, d.ds2, d.u, "Ngành giả khác", 0)
     await _dua_nham(k, d.da_bo)
-    de_xuat = await _luot(k, d.ds, d.u, [], loai="proposal", dua_vao=d.luot, moc=max(giu))
+    await _so_cho_bang_diem(k, d.luot2, d.em[1])
+    moc = await k.fetchval("SELECT max(id) FROM admission_review_selection WHERE session_id = $1", d.ds)
+    de_xuat = await _luot(k, d.ds, d.u, [], loai="proposal", dua_vao=d.luot, moc=moc)
     khoa = await _luot(k, d.ds, d.u2, [d.em[0], d.em[1], d.em[3]], loai="lock", dua_vao=de_xuat)
     await _khoa_thang(k, d.ds, khoa, d.u2)
 
@@ -960,6 +1008,8 @@ async def test_ha_cap_co_co_thi_xoa_dung_phan_moi_va_ve_dung_ban_cu(csdl_truoc_s
     (dang_khoa,) = [x for x in can[LAN_XET] if x["status"] == "locked"]
     dang_khoa.update(status="draft", version=dang_khoa["version"] + 1)
     can[LUOT] = [x for x in can[LUOT] if x["id"] not in (de_xuat, khoa)]
+    (mat_so_cho,) = [x for x in can[LUOT] if x["id"] == d.luot2]
+    mat_so_cho.update(rule_version=mat_so_cho["rule_version"] + "-ha-cap")
     can[DONG] = [x for x in can[DONG] if x["run_id"] != khoa]
     can[LUA_CHON] = [x for x in can[LUA_CHON] if x["id"] not in bo]
 
