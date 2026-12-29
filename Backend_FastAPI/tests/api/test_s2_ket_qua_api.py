@@ -470,6 +470,10 @@ THAN_HONG = {
     "sua_dau_ly_do_qua_dai": ("POST", "/members/1/removal-mark", {"as_mistake": True, "reason": HO_TEN_GIA + LY_DO_DAI, "version": 1}),
     "huy_ly_do_qua_dai": ("POST", "/cancel", {"reason": HO_TEN_GIA + LY_DO_DAI * 5, "version": 1}),
     "huy_khoa_la": ("POST", "/cancel", {"reason": "Lý do giả", "version": 1, "ghi_chu": HO_TEN_GIA}),
+    # Route không có ô lý do mà màn gửi thừa lý do đã gõ.
+    "bo_lua_chon_kem_ly_do": ("POST", "/selections/1/clear", {"question": "seat", "supersedes_id": 1, "note": HO_TEN_GIA}),
+    "bo_dieu_chinh_kem_ly_do": ("POST", "/adjustments/1/clear", {"supersedes_id": 1, "note": HO_TEN_GIA}),
+    "them_em_kem_ly_do": ("POST", "/members", {"version": 1, "profile_ids": [1], "note": HO_TEN_GIA}),
 }
 
 

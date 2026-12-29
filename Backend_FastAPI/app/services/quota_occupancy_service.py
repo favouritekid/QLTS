@@ -331,12 +331,18 @@ def _part_a_multi_choice(*conditions, exclude_profile_id: Optional[int]):
     return q
 
 
+#: Chữ mà PostgreSQL ép ra số nguyên KHÔNG âm được. Viết rõ sáu ký tự trắng mà phép ép kiểu bỏ qua, không dùng ``\s``: tuỳ locale của CSDL,
+#: ``\s`` khớp cả khoảng trắng Unicode, mà gặp loại ấy thì phép ép kiểu báo lỗi, đổ cả câu đếm.
+_LEGACY_RULE_ID_PATTERN = r"^[ \t\n\v\f\r]*[+]?[0-9]{1,18}[ \t\n\v\f\r]*$"
+
+
 def _legacy_rule_id(ap, key: str):
     """Một khoá số ở ``applied_rules`` của hồ sơ kiểu cũ. Chữ không phải số (kể cả chuỗi rỗng) ⇒ NULL: khoá ấy không đọc được, mà một hồ sơ
-    hỏng thì không được làm hỏng câu đếm của cả trường. Ép sang ``bigint`` nên mã nào của cột ``integer`` cũng đọc được; số lớn hơn thế chỉ
-    là không khớp dòng nào."""
+    hỏng thì không được làm hỏng câu đếm của cả trường. Dấu cộng và khoảng trắng hai đầu thì vẫn là số (:data:`_LEGACY_RULE_ID_PATTERN`): bỏ
+    qua chúng là em đang chiếm chỗ biến mất khỏi số đã dùng. Ép sang ``bigint`` nên mã nào của cột ``integer`` cũng đọc được; số lớn hơn thế
+    chỉ là không khớp dòng nào."""
     raw = ap.applied_rules[key].astext
-    return case((raw.regexp_match("^[0-9]{1,18}$"), raw.cast(BigInteger)))
+    return case((raw.regexp_match(_LEGACY_RULE_ID_PATTERN), raw.cast(BigInteger)))
 
 
 def _legacy_path_id(ap):

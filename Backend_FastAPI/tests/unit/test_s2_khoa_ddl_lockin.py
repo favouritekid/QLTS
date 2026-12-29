@@ -209,8 +209,8 @@ TRIGGER_CU = {
 #: Mã lỗi CSDL → số câu ``RAISE`` mang mã ấy ở từng câu ``CREATE FUNCTION`` (mã truyền qua tham số của hàm khoá năm thì tính riêng).
 SQLSTATE = {
     "admission_review_take_year_lock": {},
-    "admission_quota_table_unlock_guard": {"QLC39": 3},
-    "admission_review_session_lock_guard": {"QLC36": 21},
+    "admission_quota_table_unlock_guard": {"QLC39": 4},
+    "admission_review_session_lock_guard": {"QLC36": 24},
     "admission_review_run_lock_guard": {"QLC37": 5},
     "admission_review_row_outcome_guard": {"QLC38": 2},
     "admission_review_selection_guard": {"QLC22": 8},
@@ -397,6 +397,13 @@ def test_so_khoa_nam_viet_cung_bang_hang_cua_so_vung_khoa():
     assert xin == [str(REVIEW_YEAR_NS)]
 
 
+def test_dau_chi_tieu_trong_trigger_dung_tien_to_cua_dich_vu():
+    """Đổi công thức dấu ở dịch vụ (tiền tố đổi theo) mà quên trigger thì không lần xét nào khoá được nữa."""
+    from app.services.admission_quota_table_service import QUOTA_FINGERPRINT_PREFIX
+
+    assert re.findall(r"'(qfp-[^']*)'", ddl.SQL_FN_SESSION_LOCK_GUARD) == [QUOTA_FINGERPRINT_PREFIX + "|"]
+
+
 def test_xin_khoa_nam_khong_cho_va_doi_read_committed_truoc():
     """Chờ ở đây là khép vòng với đường ghi đang giữ khoá năm chia sẻ mà chờ chính dòng này. Mức cô lập phải hỏi TRƯỚC: mức cao hơn đọc ảnh
     chụp cũ kể cả khi đã xin được khoá."""
@@ -541,8 +548,9 @@ BA_CAU = {
 MOI_CAU = pytest.mark.parametrize("ten_cau", list(BA_CAU))
 CAU_GO = pytest.mark.parametrize("ten_cau", ["go", "go_co_co"])
 #: Năm loại dữ liệu mà bản cũ không giữ được: (bảng, điều kiện đếm).
-SAU_LOAI = [
+BAY_LOAI = [
     (LAN_XET, "status = 'locked'"),
+    (LAN_XET, "unlocked_at IS NOT NULL"),
     (LUOT, "kind <> 'evaluate'"),
     (
         LUA_CHON,
@@ -825,10 +833,10 @@ def test_khong_cau_sql_nao_cua_migration_co_dau_gach_nguoc(ten_cau):
 
 # ── migration: hạ cấp khi còn dữ liệu ───────────────────────────────────────────────────────────────────────────────────
 @CAU_GO
-def test_ha_cap_dem_du_sau_loai_du_lieu_duoi_khoa_truoc_khi_go(ten_cau):
+def test_ha_cap_dem_du_bay_loai_du_lieu_duoi_khoa_truoc_khi_go(ten_cau):
     sql = _gop(_cau_do(ten_cau))
     dem = re.findall(r"SELECT count\(\*\) INTO (n_\w+) FROM (\w+) WHERE (.+?);", sql)
-    assert [(bang, dieu_kien) for _, bang, dieu_kien in dem] == SAU_LOAI
+    assert [(bang, dieu_kien) for _, bang, dieu_kien in dem] == BAY_LOAI
     assert "IF %s > 0 AND NOT %s THEN" % (" + ".join(b for b, *_ in dem), "true" if ten_cau == "go_co_co" else "false") in sql
     vi_tri = [sql.index("SELECT count(*) INTO %s " % bien) for bien, *_ in dem]
     khoa_bang_moi = sql.index("LOCK TABLE %s IN ACCESS EXCLUSIVE MODE" % SO_TREN_GIAY)

@@ -384,25 +384,39 @@ def test_em_doi_nam_neu_ma_ho_so_trong_cau_nhieu_thi_noi_so_con_lai():
 
 
 # ═══════════════════════════════════════════ 422 không lặp lại dữ liệu của một em ═══════════════════════════════════════════
-def _co_ly_do_tu_go(route) -> bool:
-    """Thân yêu cầu có ô chữ tự do nói về một em (lý do, ghi chú)."""
-    than = route.body_field.field_info.annotation if route.body_field is not None else None
-    return bool({"reason", "note"} & set(getattr(than, "model_fields", ())))
-
-
-def test_moi_route_mang_du_lieu_cua_mot_em_giau_gia_tri_o_loi_422():
-    """Hai route mang số CCCD, và mọi route của lần xét có ô lý do tự gõ. Khoá khai tay phải trỏ route CÓ THẬT: đổi đường dẫn mà quên khoá,
-    hay thêm một route có lý do mà quên khai, thì dữ liệu của em quay lại trong phản hồi lỗi."""
+def _moi_route_cua_phan_mem():
     from app.main import fastapi_app
-    from app.middleware.exception_handlers import NO_ECHO_422_ROUTES, route_hides_422_input
 
-    bang = {
-        (m, r.path): r for r in fastapi_app.routes if isinstance(r, APIRoute) and r.path.startswith(P) for m in r.methods or ()
-    }
-    ly_do = {k for k, r in bang.items() if _co_ly_do_tu_go(r)}
-    assert {M6, SUA_DAU} < ly_do and len(ly_do) == 5
-    assert {k for k, r in bang.items() if route_hides_422_input(r)} == {M4, TIM} | ly_do
-    assert NO_ECHO_422_ROUTES == {"%s %s" % k for k in {M4, TIM} | ly_do}
+    return {(m, r.path): r for r in fastapi_app.routes if isinstance(r, APIRoute) for m in r.methods or ()}
+
+
+def test_moi_route_nhan_than_cua_lan_xet_giau_gia_tri_o_loi_422():
+    """Không chỉ route có ô lý do: gửi thừa lý do tới route không có ô ấy thì chữ đã gõ cũng quay lại trong lỗi "khoá lạ"."""
+    from app.middleware.exception_handlers import route_hides_422_input
+
+    nhan_than = {k: r for k, r in _moi_route_cua_phan_mem().items() if k[1].startswith(P) and r.body_field is not None}
+    assert {M4, M5, M6, M7, TIM, SUA_DAU} < set(nhan_than)
+    assert [k for k, r in nhan_than.items() if not route_hides_422_input(r)] == []
+
+
+@pytest.mark.parametrize("duong, o, truong", [("floors", "floors", "floor_score"), ("caps", "paper_only", "major_label")])
+def test_loi_422_giau_gia_tri_nhung_van_chi_dung_dong_sai(duong, o, truong):
+    """Màn nhập điểm sàn tô đỏ dòng theo vị trí trong lỗi: giấu luôn vị trí thì người nhập không biết sửa dòng nào."""
+    from app.middleware.exception_handlers import _declared_names_of_route, normalize_422_errors
+
+    ten = _declared_names_of_route(_moi_route_cua_phan_mem()["PUT", P + "/{session_id}/" + duong])
+    (loi,) = normalize_422_errors([{"type": "value_error", "loc": ("body", o, 3, truong), "msg": "thô", "input": "chữ đã gõ"}], ten)
+    assert loi["loc"] == ["body", o, 3, truong] and set(loi) == {"type", "loc", "msg"} and "thô" not in loi["msg"]
+
+
+def test_giau_gia_tri_o_loi_422_khong_lan_sang_route_khac():
+    """Màn khác còn đọc câu lỗi thật của từng ô: tiền tố rộng hơn cần thiết là các màn ấy mất câu lỗi."""
+    from app.middleware.exception_handlers import NO_ECHO_422_PREFIXES, route_hides_422_input, route_receives_password
+
+    assert NO_ECHO_422_PREFIXES == (P,)
+    ngoai = {k: r for k, r in _moi_route_cua_phan_mem().items() if not (k[1] + "/").startswith(P + "/")}
+    assert len(ngoai) > 100
+    assert [k for k, r in ngoai.items() if route_hides_422_input(r) != route_receives_password(r)] == []
 
 
 # ═══════════════════════════════════════════ kiểm phản hồi TRƯỚC commit ═══════════════════════════════════════════

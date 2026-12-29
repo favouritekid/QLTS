@@ -12,7 +12,7 @@ Quyền: ba route GET và route tìm mở cho Ban thư ký — Casbin cán bộ 
 cho vai khác (admin wildcard) + ``deps.require_review_admin``.
 
 Số CCCD chỉ đi trong thân M4: không lên URL, không vào log / vết / câu lỗi. Chữ của ô tìm có thể là số CCCD dán nhầm ⇒ đi trong thân
-của route tìm, không có ở M1 / M3. Lỗi 422 của hai route ấy không lặp lại giá trị gửi lên (``exception_handlers.NO_ECHO_422_ROUTES``).
+của route tìm, không có ở M1 / M3. Lỗi 422 của mọi route lần xét không lặp lại giá trị gửi lên (``exception_handlers.NO_ECHO_422_PREFIXES``).
 
 Thứ tự khai: ``/members/export`` TRƯỚC ``/members/{member_id}`` (FastAPI khớp route khai trước).
 """

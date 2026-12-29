@@ -44,8 +44,11 @@ QLC01, QLC02, QLC22, QLC30 = "QLC01", "QLC02", "QLC22", "QLC30"
 QLC36, QLC37, QLC38, QLC39, QLC45 = "QLC36", "QLC37", "QLC38", "QLC39", "QLC45"
 CHECK, TRUNG, KHOA_NGOAI = "23514", "23505", "23503"
 SO_CU, SO_MOI = ("GIA-01/QĐ", date(2026, 9, 1)), ("GIA-02/QĐ", date(2026, 10, 2))
-#: Bảy khoá của ``inputs`` mà trigger so lúc khoá (§11.2).
-KHOA_PHAI_SO = ("session_version", "quota_table", "member_set_sha256", "floors", "session_caps", "session_caps_unmatched", "old_decision")
+#: Bảy khoá của ``inputs`` mà trigger so lúc khoá (§11.2), và khoá con của bảng chỉ tiêu mà nó so riêng.
+KHOA_PHAI_SO = (
+    "session_version", "quota_table", "quota_table.quota_fingerprint", "member_set_sha256", "floors", "session_caps",
+    "session_caps_unmatched", "old_decision",
+)
 
 
 # ═══════════════════════════════════════════ dựng dữ liệu ═══════════════════════════════════════════
@@ -156,9 +159,12 @@ async def luot_kiem(c, n: Nen, sid: int, ds=None, *, ngoai=()) -> int:
 
 
 async def mo_de_xuat(c, sid: int, nguoi: int, kiem: int, *, bo_khoa=()) -> int:
-    """Đề xuất đang chạy; ``bo_khoa`` = khoá bị quên ghi vào ``inputs``."""
+    """Đề xuất đang chạy; ``bo_khoa`` = khoá bị quên ghi vào ``inputs`` (``a.b`` = khoá con ``b`` của ``a``)."""
     await biet_pham_vi(c)
-    dv = {k: v for k, v in (await dau_vao_tu_csdl(c, sid)).items() if k not in bo_khoa}
+    dv = await dau_vao_tu_csdl(c, sid)
+    for khoa_bo in bo_khoa:
+        cha, _, con = khoa_bo.partition(".")
+        del (dv[cha] if con else dv)[con or cha]
     moc = (await _x(c, "SELECT coalesce(max(id), 0) FROM admission_review_selection WHERE session_id = :s", s=sid)).scalar_one()
     return await chen_luot(c, sid, "proposal", nguoi, dv, dua_vao=kiem, moc=moc)
 
@@ -343,6 +349,37 @@ async def _bang_mo_roi_khoa_lai(c, n):
     return sid, luot, n.A
 
 
+async def _hoc_vu_co_chi_tieu(c, n, chi_tieu: int) -> int:
+    """Học vụ có chỉ tiêu mà chưa ai dùng (không đường xét, không nhóm, không điểm sàn): mở bảng, thêm, khoá lại."""
+    await _x(c, MO_BANG % ", version = version + 1")
+    ai = await _hoc_vu_moi(c, n, 9, annual_admission_quota=chi_tieu)
+    await khoa_bang_chi_tieu(c, NAM, n.A)
+    return ai
+
+
+async def _xoa_han_hoc_vu_co_chi_tieu(c, n):
+    """Câu DELETE học vụ không bị trigger của bảng chỉ tiêu bắt: bảng vẫn khoá, vẫn số phiên bản cũ, chỉ dấu chỉ tiêu khác."""
+    ai = await _hoc_vu_co_chi_tieu(c, n, 7)
+    sid = await lan_xet(c, n)
+    _, _, luot = await san_khoa(c, n, sid)
+    truoc = await _bang(c)
+    await _x(c, "DELETE FROM offering_academic_info WHERE id = :a", a=ai)
+    assert await _bang(c) == truoc and truoc[0] == "locked"
+    return sid, luot, n.A
+
+
+async def _them_hoc_vu_trong_chi_tieu(c, n):
+    """Bảng đang khoá vẫn thêm được học vụ chưa có chỉ tiêu; phần mềm coi lượt kiểm trước đó là đã cũ, CSDL cũng vậy."""
+    sid = await lan_xet(c, n)
+    _, _, luot = await san_khoa(c, n, sid)
+    await _hoc_vu_moi(c, n, 9)
+    return sid, luot, n.A
+
+
+async def _bang(c) -> tuple:
+    return tuple((await _x(c, "SELECT status, version FROM admission_quota_table WHERE academic_year = :y", y=NAM)).one())
+
+
 async def _lan_xet_tang_phien_ban(c, n):
     sid = await lan_xet(c, n)
     de = await de_xuat(c, sid, n.C, await luot_kiem(c, n, sid))
@@ -429,6 +466,7 @@ async def _de_xuat_moi_con_do(c, n):
 @pytest.mark.parametrize("dung", [
     _doi_san, _doi_so, _doi_so_nganh_khac, _them_em_sau_de_xuat, _danh_sach_rong_hon_luc_de_xuat, _thieu_em, _thua_em, _ma_bam_khac,
     _em_chua_kiem, _khong_em_trung, _ban_thu_ky_chon_them, _bang_con_nhap, _bang_con_nhap_luc_de_xuat, _bang_mo_roi_khoa_lai,
+    _xoa_han_hoc_vu_co_chi_tieu, _them_hoc_vu_trong_chi_tieu,
     _lan_xet_tang_phien_ban, _luot_khoa_tinh_cho_phien_cu, _bang_luot_kiem, _bang_de_xuat, _luot_khoa_chua_xong, _muon_luot_khoa,
     _ghi_ten_nguoi_khac, _theo_de_xuat_cu, _de_xuat_moi_con_do, _em_da_trung_o_lan_khoa_khac, _ho_so_khac_nam,
 ], ids=lambda f: f.__name__.lstrip("_"))
@@ -573,17 +611,73 @@ async def test_mo_khoa_sai_cot_bi_chan(c, n, kw):
     assert await mo(c, sid, n.A) is None
 
 
+# ── Dấu mở khoá (ai, lúc nào, vì sao): chỉ câu mở khoá ghi được ─────────────────────────────────────────────────────────────────
+DAU_MO = "unlocked_by_user_id = :u, unlocked_at = now(), unlock_reason = 'thử'"
+
+
+async def test_lan_xet_moi_khong_mang_san_dau_mo_khoa(c, n):
+    cau = (
+        "INSERT INTO admission_review_session (academic_year, admission_round_id, seq_no, created_by_user_id, scope_kind, unlocked_by_user_id, "
+        "unlocked_at, unlock_reason) VALUES (:y, :r, 91, :u, 'list', %s)"
+    )
+    assert await _loi(c, cau % "NULL, NULL, NULL", y=NAM, r=n.dot, u=n.A) is None  # đối chứng
+    assert await _loi(c, cau % ":u, now(), 'thử'", y=NAM, r=n.dot, u=n.A) == (QLC36, None)
+
+
+@pytest.mark.parametrize("cau", [
+    "UPDATE admission_review_session SET " + DAU_MO + " WHERE id = :s",
+    HUY.replace("SET ", "SET unlocked_by_user_id = :u, unlocked_at = now(), unlock_reason = 'thử', ", 1),
+], ids=["ghi_thang", "kem_luc_huy"])
+async def test_lan_xet_chua_khoa_khong_ghi_duoc_dau_mo_khoa(c, n, cau):
+    """Dấu mở khoá không có lượt khoá đứng sau thì hạ cấp không nhận ra để dừng, và người đọc tưởng lần xét từng khoá."""
+    assert await _loi(c, cau, u=n.A, s=await lan_xet(c, n)) == (QLC36, None)
+
+
+@pytest.mark.parametrize("dat", [
+    "unlock_reason = 'lý do khác'", "unlocked_by_user_id = :b", "unlocked_at = now() + interval '1 day'",
+    "unlocked_by_user_id = NULL, unlocked_at = NULL, unlock_reason = NULL",
+], ids=["doi_ly_do", "doi_nguoi", "doi_gio", "xoa_dau"])
+async def test_dau_mo_khoa_da_ghi_thi_khong_sua(c, n, dat):
+    sid, *_ = await da_khoa(c, n)
+    assert await mo(c, sid, n.A) is None
+    ts = {"s": sid, **({"b": n.B} if ":b" in dat else {})}
+    assert await _loi(c, "UPDATE admission_review_session SET %s WHERE id = :s" % dat, **ts) == (QLC36, None)
+    assert await _loi(c, "UPDATE admission_review_session SET version = version + 1 WHERE id = :s", s=sid) is None  # đối chứng
+
+
 # ═══════════════════════════════════════════ bảng chỉ tiêu, học vụ khi còn lần xét khoá ═══════════════════════════════════════════
 @pytest.mark.parametrize("cau, ma", [
     ("UPDATE admission_quota_table SET status = 'draft', locked_by_user_id = NULL, locked_at = NULL, version = version + 1 "
      "WHERE academic_year = 2026", (QLC39, None)),
-    ("UPDATE admission_quota_table SET academic_year = 2099 WHERE academic_year = 2026",
-     (KHOA_NGOAI, "fk_admission_review_session_quota_table")),
     ("DELETE FROM admission_quota_table WHERE academic_year = 2026", (QLC01, None)),
-], ids=["mo_bang", "doi_nam_cua_bang", "xoa_bang"])
+], ids=["mo_bang", "xoa_bang"])
 async def test_bang_chi_tieu_khi_con_lan_xet_khoa(c, n, cau, ma):
     await da_khoa(c, n)
     assert await _loi(c, cau) == ma
+
+
+TRAO_NAM = (
+    "WITH ra AS (UPDATE admission_quota_table SET academic_year = 2099 WHERE academic_year = 2026 RETURNING 1) "
+    "UPDATE admission_quota_table SET academic_year = 2026 WHERE academic_year = 2027 AND (SELECT count(*) FROM ra) = 1"
+)
+
+
+@pytest.mark.parametrize("cau", ["UPDATE admission_quota_table SET academic_year = 2099 WHERE academic_year = 2026", TRAO_NAM],
+                         ids=["doi_nam", "trao_cho_bang_nam_khac"])
+async def test_nam_cua_bang_chi_tieu_khong_doi(c, n, cau):
+    """Trao hai bảng cho nhau trong một câu thì khoá ngoại của lần xét không thấy gì: cuối câu vẫn có bảng của năm ấy, mà là bảng khác."""
+    await _x(c, "INSERT INTO admission_quota_table (academic_year) VALUES (2027) ON CONFLICT DO NOTHING")
+    await lan_xet(c, n)
+    assert await _loi(c, cau) == (QLC39, None)
+
+
+async def test_con_lan_xet_thi_khong_xoa_duoc_bang_dang_nhap(c, n):
+    """Xoá rồi chèn lại đúng số phiên bản cũ là cách thay bảng mà số phiên bản không lộ ra."""
+    await lan_xet(c, n)
+    await _x(c, MO_BANG % ", version = version + 1")
+    assert await _loi(c, "DELETE FROM admission_quota_table WHERE academic_year = 2026") == (
+        KHOA_NGOAI, "fk_admission_review_session_quota_table"
+    )
 
 
 @pytest.mark.parametrize("dang", ["dang_khoa", "dang_nhap"])
@@ -604,11 +698,27 @@ async def test_mo_bang_phai_tang_so_phien_ban(c, n, them, duoc):
     assert await _loi(c, MO_BANG % them) == (None if duoc else (QLC39, None))
 
 
-async def _hoc_vu_moi(c, n, so: int) -> int:
-    """Học vụ không có đường xét, chỉ tiêu hay nhóm nào: chỉ điểm sàn / dòng số mới giữ chân nó."""
+async def _hoc_vu_moi(c, n, so: int, **cot) -> int:
+    """Học vụ không có đường xét, chỉ tiêu hay nhóm nào: chỉ điểm sàn / dòng số mới giữ chân nó. ``cot`` ghi đè từng cột."""
     mp = (await _x(c, "SELECT program_id FROM program_offering WHERE id = :o", o=n.x[1])).scalar_one()
     po = await chen(c, "program_offering", offering_type="gia_moi_%d" % so, is_active=True, program_id=mp)
-    return await chen(c, "offering_academic_info", academic_year=NAM, is_published=True, offering_id=po)
+    return await chen(c, "offering_academic_info", **{"academic_year": NAM, "is_published": True, "offering_id": po, **cot})
+
+
+async def test_dau_chi_tieu_cua_trigger_bang_dau_cua_phan_mem(c, n):
+    """Hai bên tính bằng hai ngôn ngữ. Đủ ca dễ lệch: chưa có chỉ tiêu, chỉ tiêu 0, đã xoá mềm, số thứ tự 999999 đứng trước 1000000 (xếp theo
+    chữ thì ngược), và học vụ của năm khác thì không tính."""
+    await _x(c, MO_BANG % ", version = version + 1")
+    for so, cot in enumerate((
+        dict(id=999999, annual_admission_quota=0), dict(id=1000000, annual_admission_quota=12), dict(id=1000001),
+        dict(id=1000002, annual_admission_quota=5, is_deleted=True), dict(id=1000003, is_deleted=True),
+        dict(id=1000004, annual_admission_quota=9, academic_year=2027),
+    ), start=20):
+        await _hoc_vu_moi(c, n, so, **cot)
+    await khoa_bang_chi_tieu(c, NAM, n.A)
+    sid = await lan_xet(c, n)
+    _, _, luot = await san_khoa(c, n, sid)
+    assert await khoa(c, sid, luot, n.A) is None
 
 
 DOI_NAM = "UPDATE offering_academic_info SET academic_year = 2027 WHERE id = :a"

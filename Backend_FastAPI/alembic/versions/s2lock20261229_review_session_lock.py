@@ -34,8 +34,8 @@ Trong câu ấy:
 
 ``tests/unit/test_s2_khoa_ddl_lockin.py`` so chữ với model và tệp DDL; ``tests/integration/test_s2_khoa_migration.py`` so lược đồ thật.
 
-``downgrade``: FAIL-CLOSED. Còn lần xét đang khoá, lượt đề xuất / lượt khoá, lựa chọn loại mới, dòng số trên giấy, dấu "đưa nhầm", hoặc dòng
-kết quả có số chỗ của nhóm bằng điểm (chỉ cần "Kiểm hồ sơ" một lần là có thể có) ⇒ DỪNG, không gỡ gì, câu lỗi nêu từng số (SQLSTATE
+``downgrade``: FAIL-CLOSED. Còn lần xét đang khoá, dấu mở khoá, lượt đề xuất / lượt khoá, lựa chọn loại mới, dòng số trên giấy, dấu "đưa nhầm",
+hoặc dòng kết quả có số chỗ của nhóm bằng điểm (chỉ cần "Kiểm hồ sơ" một lần là có thể có) ⇒ DỪNG, không gỡ gì, câu lỗi nêu từng số (SQLSTATE
 :data:`SQLSTATE_DOWNGRADE_DATA_PRESENT`), trừ khi đặt ``S2_LOCK_DOWNGRADE_DROP_DATA_ENABLED=1`` (cờ CHO PHÉP, mặc định tắt, đúng chữ ``1``; đọc
 ở đúng lượt chạy, không qua cấu hình của phiên CSDL). Có cờ thì xoá ĐỦ để các CHECK cũ gắn lại được, và lượt kiểm nào mất số chỗ thì thành lượt
 của bộ luật cũ (:data:`PURGE_DATA`). Hạ cấp trả lại NGUYÊN chữ cũ của bốn CHECK và hai hàm: thiếu một chữ thì chính ``s1list20261223`` từ chối
@@ -266,6 +266,10 @@ SQL_FN_QUOTA_TABLE_UNLOCK_GUARD = """
 CREATE OR REPLACE FUNCTION admission_quota_table_unlock_guard()
 RETURNS TRIGGER AS $$
 BEGIN
+    IF NEW.academic_year IS DISTINCT FROM OLD.academic_year THEN
+        RAISE EXCEPTION 'admission_quota_table khong doi nam'
+            USING ERRCODE = 'QLC39';
+    END IF;
     IF NEW.version < OLD.version THEN
         RAISE EXCEPTION 'admission_quota_table so phien ban chi tang'
             USING ERRCODE = 'QLC39';
@@ -306,6 +310,7 @@ DECLARE
     v_captured jsonb;
     v_evaluate_run integer;
     v_cutoff integer;
+    v_quota_fingerprint text;
     v_member_hash text;
     v_floors jsonb;
     v_caps jsonb;
@@ -322,7 +327,18 @@ BEGIN
             RAISE EXCEPTION 'admission_review_session chi tao o trang thai nhap'
                 USING ERRCODE = 'QLC36';
         END IF;
+        IF NEW.unlocked_by_user_id IS NOT NULL OR NEW.unlocked_at IS NOT NULL OR NEW.unlock_reason IS NOT NULL THEN
+            RAISE EXCEPTION 'admission_review_session dau mo khoa chi ghi khi mo khoa'
+                USING ERRCODE = 'QLC36';
+        END IF;
         RETURN NEW;
+    END IF;
+    IF OLD.status IS DISTINCT FROM 'locked'
+       AND (NEW.unlocked_by_user_id IS DISTINCT FROM OLD.unlocked_by_user_id
+            OR NEW.unlocked_at IS DISTINCT FROM OLD.unlocked_at
+            OR NEW.unlock_reason IS DISTINCT FROM OLD.unlock_reason) THEN
+        RAISE EXCEPTION 'admission_review_session dau mo khoa chi ghi khi mo khoa'
+            USING ERRCODE = 'QLC36';
     END IF;
     IF OLD.status IS DISTINCT FROM 'locked' AND NEW.status IS DISTINCT FROM 'locked' THEN
         RETURN NEW;
@@ -392,6 +408,16 @@ BEGIN
     IF (v_captured -> 'quota_table' ->> 'version') IS DISTINCT FROM CAST(v_table_version AS text)
        OR (v_captured -> 'quota_table' ->> 'status') IS DISTINCT FROM v_table_status THEN
         RAISE EXCEPTION 'admission_review_session bang chi tieu doi sau khi de xuat'
+            USING ERRCODE = 'QLC36';
+    END IF;
+    SELECT encode(sha256(convert_to('qfp-v2|' || coalesce(string_agg(
+               CAST(i.id AS text) || '=' || coalesce(CAST(i.annual_admission_quota AS text), 'null')
+                   || CASE WHEN i.is_deleted THEN '~xoa' ELSE '' END, ',' ORDER BY i.id), ''), 'UTF8')), 'hex')
+      INTO v_quota_fingerprint
+      FROM offering_academic_info i
+     WHERE i.academic_year = OLD.academic_year;
+    IF v_quota_fingerprint IS DISTINCT FROM (v_captured -> 'quota_table' ->> 'quota_fingerprint') THEN
+        RAISE EXCEPTION 'admission_review_session chi tieu nganh doi sau khi de xuat'
             USING ERRCODE = 'QLC36';
     END IF;
     SELECT encode(sha256(convert_to(string_agg(CAST(m.profile_id AS text), ',' ORDER BY m.profile_id), 'UTF8')), 'hex')
@@ -1565,10 +1591,11 @@ _OLD_KINDS = (
     "'admit_over_major_quota','consider_next_choice','defer_supplement','admit_without_ethnic_bonus','exclude_this_session',"
     "'keep_despite_inactive'"
 )
-#: ``(biến đếm, nhãn trong câu lỗi, bảng, điều kiện)`` — sáu loại dữ liệu mà bản cũ không giữ được. Kết quả cuối ở dòng đi theo lượt khoá; dấu vết
-#: mở khoá cũng vậy (đã mở khoá thì phải có lượt khoá).
+#: ``(biến đếm, nhãn trong câu lỗi, bảng, điều kiện)`` — bảy loại dữ liệu mà bản cũ không giữ được. Kết quả cuối ở dòng đi theo lượt khoá nên
+#: không đếm riêng. Dấu mở khoá thì đếm riêng: trigger chỉ cho ghi nó lúc mở khoá, nhưng dòng ghi khi trigger tắt vẫn là dữ liệu sẽ mất.
 DOWNGRADE_DATA = (
     ("n_locked", "lần xét đang khoá", "admission_review_session", "status = 'locked'"),
+    ("n_unlocked", "lần xét có dấu mở khoá", "admission_review_session", "unlocked_at IS NOT NULL"),
     ("n_runs", "lượt đề xuất hoặc lượt khoá", "admission_review_run", "kind <> 'evaluate'"),
     ("n_selections", "lựa chọn loại mới", "admission_review_selection", "kind NOT IN (%s)" % _OLD_KINDS),
     ("n_caps", "dòng số trên giấy", NEW_TABLE, "true"),
@@ -1585,8 +1612,9 @@ PURGE_PAUSED_TRIGGERS = (
 )
 #: CHỈ có mặt trong câu ``DO`` khi cờ cho phép bật. Lần xét đang khoá trở về nháp (không xoá được lần xét); lượt khoá trước, đề xuất sau vì lượt sau
 #: dựa vào lượt trước. Lựa chọn của một em là MỘT chuỗi, dòng sau nối vào dòng trước: cắt từ dòng loại mới đầu tiên trở đi, kể cả dòng loại cũ đứng
-#: sau nó, thì phần còn lại vẫn là chuỗi liền. Số trên giấy và dấu "đưa nhầm" mất theo bảng và cột. Số chỗ của nhóm bằng điểm cũng mất theo cột, mà
-#: nâng lại thì cột ấy trống: lượt kiểm nào từng có số chỗ phải đổi nhãn bộ luật, để bản mới coi là kết quả của luật cũ và đòi kiểm lại.
+#: sau nó, thì phần còn lại vẫn là chuỗi liền. Số trên giấy, dấu "đưa nhầm", dấu mở khoá mất theo bảng và cột. Số chỗ của nhóm bằng điểm cũng
+#: mất theo cột, mà nâng lại thì cột ấy trống: lượt kiểm nào từng có số chỗ phải đổi nhãn bộ luật, để bản mới coi là kết quả của luật cũ và
+#: đòi kiểm lại.
 PURGE_DATA = (
     "UPDATE admission_review_session SET status = 'draft', version = version + 1, lock_run_id = NULL, locked_by_user_id = NULL, "
     "locked_at = NULL WHERE status = 'locked'",

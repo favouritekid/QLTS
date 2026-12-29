@@ -20,6 +20,7 @@ from uuid import uuid4
 from sqlalchemy import text
 
 from app.repositories.admission_review_repository import ROW_INSERT_COLUMNS
+from app.services.admission_quota_table_service import quota_fingerprint_of
 from app.services.admission_review_rules import floors_snapshot, member_set_sha256, session_caps_snapshot, session_caps_unmatched_snapshot
 from app.services.admission_review_service import old_decision_audit
 
@@ -130,6 +131,11 @@ async def dau_vao_tu_csdl(c, sid: int) -> Dict[str, Any]:
         )
     ).one()
     bang = (await c.execute(text("SELECT status, version FROM admission_quota_table WHERE academic_year = :y"), {"y": s.academic_year})).one()
+    hoc_vu = (
+        await c.execute(
+            text("SELECT id, annual_admission_quota, is_deleted FROM offering_academic_info WHERE academic_year = :y"), {"y": s.academic_year}
+        )
+    ).all()
     em = (
         await c.execute(text("SELECT profile_id FROM admission_review_session_member WHERE session_id = :s AND removed_at IS NULL"), {"s": sid})
     ).scalars().all()
@@ -144,7 +150,9 @@ async def dau_vao_tu_csdl(c, sid: int) -> Dict[str, Any]:
     return {
         "academic_year": s.academic_year, "scope_kind": "list", "session_version": s.version, "member_count": len(em),
         "member_set_sha256": member_set_sha256(em), "floors": floors_snapshot(dict(tuple(x) for x in san)),
-        "quota_table": {"status": bang.status, "version": bang.version, "quota_fingerprint": "gia"},
+        "quota_table": {
+            "status": bang.status, "version": bang.version, "quota_fingerprint": quota_fingerprint_of(tuple(x) for x in hoc_vu),
+        },
         "session_caps": session_caps_snapshot({a: n for a, _, n in so if a is not None}),
         "session_caps_unmatched": session_caps_unmatched_snapshot([(t, n) for a, t, n in so if a is None]),
         "old_decision": old_decision_audit(s),

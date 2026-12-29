@@ -7,14 +7,18 @@ Năm trigger MỚI, năm hàm RIÊNG:
 
 * ``admission_quota_table`` — ``BEFORE UPDATE`` (:data:`SQLSTATE_QUOTA_TABLE_UNLOCK`): bảng rời ``locked`` thì năm ấy không được còn lần
   xét ``locked``. Đầu kia của cùng bất biến nằm ở trigger lần xét (khoá lần xét thì bảng phải đang khoá); cả hai xin cùng một khoá năm
-  trước khi hỏi, nên chạy cùng lúc cũng không lọt. Số phiên bản không bao giờ giảm và rời ``locked`` thì phải tăng: đề xuất chụp "đang khoá,
-  phiên bản V" mà lúc khoá lần xét vẫn đúng như vậy thì bảng chưa từng mở ra từ lúc đề xuất.
+  trước khi hỏi, nên chạy cùng lúc cũng không lọt. Năm không đổi, số phiên bản không bao giờ giảm và rời ``locked`` thì phải tăng: đề xuất
+  chụp "đang khoá, phiên bản V" mà lúc khoá lần xét vẫn đúng như vậy thì bảng chưa từng mở ra từ lúc đề xuất (dòng bảng thì không xoá rồi
+  chèn lại được: khoá ngoại của lần xét giữ nó).
 
 * ``admission_review_session`` — ``BEFORE INSERT OR UPDATE`` (:data:`SQLSTATE_REVIEW_SESSION_LOCK`): dòng mới luôn ``draft``; ``draft`` →
   ``locked`` kiểm mười điều theo thứ tự (mức cô lập + khoá năm; không cột nào khác đổi kèm; bảng chỉ tiêu đang khoá; lượt khoá đúng loại,
   đã xong, đúng ``version``, đúng người; dựa vào đề xuất mới nhất; không gì đổi từ lúc đề xuất; lượt khoá phủ đúng danh sách; có em
   trúng; giữ được dòng hồ sơ của mọi em và hồ sơ đúng năm của lần xét; không em nào đang giữ chỗ ở lần xét khác); ``locked`` → ``draft``
-  đòi bộ ba mở khoá mới và ``version + 1``; đang ``locked`` thì không sửa cột nào khác, không huỷ. Khoá năm chỉ nối tiếp các lần xét CÙNG
+  đòi bộ ba mở khoá mới và ``version + 1``, và đó là chỗ DUY NHẤT ghi được bộ ba ấy; đang ``locked`` thì không sửa cột nào khác, không huỷ.
+  "Không gì đổi từ lúc đề xuất" gồm cả dấu chỉ tiêu từng ngành, tính lại từ bảng học vụ bằng đúng công thức của
+  ``admission_quota_table_service.quota_fingerprint_of`` (có ca khoá hai bên): bảng khoá thì trigger chặn thêm và sửa chỉ tiêu, còn câu xoá
+  hẳn một học vụ chưa ai dùng thì không ai chặn mà trạng thái và số phiên bản của bảng vẫn y nguyên. Khoá năm chỉ nối tiếp các lần xét CÙNG
   năm; dòng hồ sơ mới là thứ hai lần xét khác năm tranh nhau khi có chung một em, nên phải giữ nó trước khi hỏi điều cuối. Giữ kiểu
   ``SKIP LOCKED``: em đang có người khác giữ thì từ chối, không chờ (lý do như khoá năm ở dưới).
 
@@ -89,6 +93,10 @@ SQL_FN_QUOTA_TABLE_UNLOCK_GUARD = """
 CREATE OR REPLACE FUNCTION admission_quota_table_unlock_guard()
 RETURNS TRIGGER AS $$
 BEGIN
+    IF NEW.academic_year IS DISTINCT FROM OLD.academic_year THEN
+        RAISE EXCEPTION 'admission_quota_table khong doi nam'
+            USING ERRCODE = 'QLC39';
+    END IF;
     IF NEW.version < OLD.version THEN
         RAISE EXCEPTION 'admission_quota_table so phien ban chi tang'
             USING ERRCODE = 'QLC39';
@@ -129,6 +137,7 @@ DECLARE
     v_captured jsonb;
     v_evaluate_run integer;
     v_cutoff integer;
+    v_quota_fingerprint text;
     v_member_hash text;
     v_floors jsonb;
     v_caps jsonb;
@@ -145,7 +154,18 @@ BEGIN
             RAISE EXCEPTION 'admission_review_session chi tao o trang thai nhap'
                 USING ERRCODE = 'QLC36';
         END IF;
+        IF NEW.unlocked_by_user_id IS NOT NULL OR NEW.unlocked_at IS NOT NULL OR NEW.unlock_reason IS NOT NULL THEN
+            RAISE EXCEPTION 'admission_review_session dau mo khoa chi ghi khi mo khoa'
+                USING ERRCODE = 'QLC36';
+        END IF;
         RETURN NEW;
+    END IF;
+    IF OLD.status IS DISTINCT FROM 'locked'
+       AND (NEW.unlocked_by_user_id IS DISTINCT FROM OLD.unlocked_by_user_id
+            OR NEW.unlocked_at IS DISTINCT FROM OLD.unlocked_at
+            OR NEW.unlock_reason IS DISTINCT FROM OLD.unlock_reason) THEN
+        RAISE EXCEPTION 'admission_review_session dau mo khoa chi ghi khi mo khoa'
+            USING ERRCODE = 'QLC36';
     END IF;
     IF OLD.status IS DISTINCT FROM 'locked' AND NEW.status IS DISTINCT FROM 'locked' THEN
         RETURN NEW;
@@ -215,6 +235,16 @@ BEGIN
     IF (v_captured -> 'quota_table' ->> 'version') IS DISTINCT FROM CAST(v_table_version AS text)
        OR (v_captured -> 'quota_table' ->> 'status') IS DISTINCT FROM v_table_status THEN
         RAISE EXCEPTION 'admission_review_session bang chi tieu doi sau khi de xuat'
+            USING ERRCODE = 'QLC36';
+    END IF;
+    SELECT encode(sha256(convert_to('qfp-v2|' || coalesce(string_agg(
+               CAST(i.id AS text) || '=' || coalesce(CAST(i.annual_admission_quota AS text), 'null')
+                   || CASE WHEN i.is_deleted THEN '~xoa' ELSE '' END, ',' ORDER BY i.id), ''), 'UTF8')), 'hex')
+      INTO v_quota_fingerprint
+      FROM offering_academic_info i
+     WHERE i.academic_year = OLD.academic_year;
+    IF v_quota_fingerprint IS DISTINCT FROM (v_captured -> 'quota_table' ->> 'quota_fingerprint') THEN
+        RAISE EXCEPTION 'admission_review_session chi tieu nganh doi sau khi de xuat'
             USING ERRCODE = 'QLC36';
     END IF;
     SELECT encode(sha256(convert_to(string_agg(CAST(m.profile_id AS text), ',' ORDER BY m.profile_id), 'UTF8')), 'hex')

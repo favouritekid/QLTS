@@ -30,8 +30,9 @@ KHONG_DEM, MAU_THUAN = "not_counted", "keys_conflict"
 #: Mã của một hàng đã bị xoá. Mười chữ số, vẫn là mã hợp lệ của cột ``integer``: học vụ và đường xét của năm sau lấy mã ngay dưới nó, nên ca
 #: nào dùng hai thứ ấy cũng đo luôn "khoá mười chữ số vẫn đọc được".
 DA_XOA = 2_000_000_000
-#: Chữ ghi ở ``applied_rules`` mà không dẫn tới hàng nào: rỗng, không phải số, lớn hơn mọi mã, dài hơn mọi kiểu số nguyên.
-CHU_HONG = ("", "không rõ", "12345678901", "9" * 20)
+#: Chữ ghi ở ``applied_rules`` mà không dẫn tới hàng nào: rỗng, không phải số, lớn hơn mọi mã, dài hơn mọi kiểu số nguyên, số kèm khoảng
+#: trắng Unicode (PostgreSQL không ép ra số được).
+CHU_HONG = ("", "không rõ", "12345678901", "9" * 20, "\u20037", "7\u00a0")
 
 
 async def _neu(c, nam=2026):
@@ -128,6 +129,21 @@ async def test_75_kieu_cu_ghi_duong_xet_khong_doc_duoc(c):
             await qos.major_claims(db, hong),
         )
     assert ra == (1 + len(CHU_HONG), 1, 1, (set(), set()), {}), ra
+
+
+@pytest.mark.parametrize("khuon", ["+%d", " %d ", "\t\r\n%d\v\f", "  +%d\n"], ids=["dau_cong", "khoang_trang", "moi_khoang_trang", "ca_hai"])
+async def test_75_kieu_cu_ghi_so_kem_dau_cong_hay_khoang_trang_van_duoc_dem(c, khuon):
+    """PostgreSQL vẫn ép các chữ này ra đúng số. Em chỉ còn khoá ấy (khách trống ngành): đọc không ra là em rơi khỏi số đã dùng."""
+    nx, x = await _nhom(c, "NX", "X"), c.info["X"]
+    p = await _hs(c, "approved")
+    await _luat_cu(c, p, admission_path_id=khuon % x["path"])
+    async with AsyncSession(bind=c) as db:
+        ra = (
+            (await _dem_nhom(c, nx))["used"],
+            await qos.count_by_path(db, admission_path_id=x["path"]),
+            await qos.count_by_academic_info(db, academic_info_id=x["ai"]),
+        )
+    assert (ra, await _neu(c)) == ((1, 1, 1), {})
 
 
 async def test_75_da_rut_thi_khong_neu(c):

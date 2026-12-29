@@ -215,6 +215,16 @@ def test_chua_kiem_van_neu_nhom_da_vuot_tran():
     assert set(_ma(kq)) == {"run_missing", "group_ceiling_exceeded"}
 
 
+def test_nhom_vuot_tran_thi_huong_dan_dung_ca_khi_bang_chi_tieu_dang_mo():
+    """Bảng đang mở thì nâng trần được ngay: bảo Admin "mở khoá" một bảng đang mở là chỉ sai việc. Một câu dùng cho cả hai tình trạng."""
+    kq = _lan_xet({1: DAT(1)}, quota_table_locked=False, groups={NHOM: P.SeatUse(limit=5, used=6)})
+    assert set(_ma(kq)) == {"quota_table_not_locked", "group_ceiling_exceeded"}
+    (loi_ra,) = {e.next_step for e in O.BLOCKERS if e.code == "group_ceiling_exceeded"}
+    assert loi_ra == (
+        "Bớt số em trúng của nhóm. Không bớt được em nào thì Admin nâng trần ở Bảng chỉ tiêu năm; bảng đang khoá thì mở khoá trước."
+    )
+
+
 def test_duong_xet_da_vuot_tu_truoc_thi_canh_bao_ke_ca_khi_lan_nay_khong_em_nao_trung_o_do():
     kq = _lan_xet({1: DA_LOAI(1)}, paths={DUONG: P.SeatUse(limit=5, used=6)})
     assert dict(_muc(kq, "path_over_quota").counts) == {"used": 6, "admitted": 0, "limit": 5}

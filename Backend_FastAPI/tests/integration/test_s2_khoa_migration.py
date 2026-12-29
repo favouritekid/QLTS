@@ -51,8 +51,11 @@ HAM = sorted(h.split("(")[0] for h in HAM_MOI + HAM_THAY_CHU)
 #: Cột mới mang giá trị khác NULL ở hàng ghi từ trước.
 MAC_DINH = {(DONG, "seat_ties"): {}, (DANH_SACH, "removed_as_mistake"): False}
 BANG_DIEM = "dòng kết quả có số chỗ của nhóm bằng điểm"
-#: Sáu loại dữ liệu mà bản cũ không giữ được, đúng thứ tự trong câu lỗi.
-SAU_LOAI = ("lần xét đang khoá", "lượt đề xuất hoặc lượt khoá", "lựa chọn loại mới", "dòng số trên giấy", "dấu đưa nhầm", BANG_DIEM)
+DAU_MO_KHOA = "lần xét có dấu mở khoá"
+#: Bảy loại dữ liệu mà bản cũ không giữ được, đúng thứ tự trong câu lỗi.
+BAY_LOAI = (
+    "lần xét đang khoá", DAU_MO_KHOA, "lượt đề xuất hoặc lượt khoá", "lựa chọn loại mới", "dòng số trên giấy", "dấu đưa nhầm", BANG_DIEM,
+)
 CHIEU = pytest.mark.parametrize("chieu", ["nang", "ha"])
 
 
@@ -263,6 +266,18 @@ async def _khoa_thang(k, lan_xet, luot, nguoi):
         xong = await k.execute(
             "UPDATE admission_review_session SET status = 'locked', lock_run_id = $2, locked_by_user_id = $3, locked_at = now() WHERE id = $1",
             lan_xet, luot, nguoi,
+        )
+        await k.execute("SET LOCAL session_replication_role = origin")
+    assert xong == "UPDATE 1"
+
+
+async def _dau_mo_khoa_thang(k, lan_xet, nguoi):
+    """Dấu mở khoá mà không có lượt khoá nào: trigger không cho ghi, nên ghi KHÔNG qua trigger (CHECK vẫn chạy)."""
+    async with k.transaction():
+        await k.execute("SET LOCAL session_replication_role = replica")
+        xong = await k.execute(
+            "UPDATE admission_review_session SET unlocked_by_user_id = $2, unlocked_at = now(), unlock_reason = 'Lý do thử' WHERE id = $1",
+            lan_xet, nguoi,
         )
         await k.execute("SET LOCAL session_replication_role = origin")
     assert xong == "UPDATE 1"
@@ -933,7 +948,7 @@ async def test_bang_quyen_trung_ten_dung_len_giua_chung_thi_lui_tron(csdl_truoc_
 
 
 # ── hạ cấp khi còn dữ liệu của bước khoá ─────────────────────────────────────────────────────────────────────────────────
-@pytest.mark.parametrize("loai", SAU_LOAI)
+@pytest.mark.parametrize("loai", BAY_LOAI)
 async def test_ha_cap_con_mot_loai_du_lieu_thi_dung_va_neu_dung_so(k, loai):
     """Mỗi ca CHỈ có một loại ⇒ quên đếm loại nào thì đúng ca ấy đỏ. Dữ liệu mà bản cũ giữ được (lần xét, lượt, lựa chọn, em đã bỏ) không
     tính. Loại cuối chỉ cần bấm "Kiểm hồ sơ" một lần là có."""
@@ -942,6 +957,8 @@ async def test_ha_cap_con_mot_loai_du_lieu_thi_dung_va_neu_dung_so(k, loai):
     d = await _du_lieu(k)
     if loai == "lần xét đang khoá":
         await _khoa_thang(k, d.ds, d.luot, d.u)  # trỏ vào lượt kiểm: có lượt khoá thật thì ca này mang hai loại
+    elif loai == DAU_MO_KHOA:
+        await _dau_mo_khoa_thang(k, d.ds, d.u)
     elif loai == "lượt đề xuất hoặc lượt khoá":
         await _luot(k, d.ds, d.u, [], loai="proposal", dua_vao=d.luot, moc=d.cuoi_em1)
     elif loai == "lựa chọn loại mới":
@@ -953,7 +970,7 @@ async def test_ha_cap_con_mot_loai_du_lieu_thi_dung_va_neu_dung_so(k, loai):
     else:
         await _dua_nham(k, d.da_bo)
     truoc = await _luoc_do(k), await _hang(k, SAU_BANG)
-    assert await _chay(k, mig._downgrade_sql(drop_data=False)) == ("QLC47", "; ".join("%s: %d" % (x, x == loai) for x in SAU_LOAI))
+    assert await _chay(k, mig._downgrade_sql(drop_data=False)) == ("QLC47", "; ".join("%s: %d" % (x, x == loai) for x in BAY_LOAI))
     assert (await _luoc_do(k), await _hang(k, SAU_BANG)) == truoc
 
 
@@ -974,7 +991,7 @@ async def _moi_trigger(k):
 
 
 async def test_ha_cap_co_co_thi_xoa_dung_phan_moi_va_ve_dung_ban_cu(csdl_truoc_s2, k):
-    """Đủ sáu loại dữ liệu. Chuỗi lựa chọn của một em bị cắt từ dòng loại mới đầu tiên trở đi, kể cả dòng loại cũ nối sau nó; chuỗi của em khác
+    """Đủ bảy loại dữ liệu. Chuỗi lựa chọn của một em bị cắt từ dòng loại mới đầu tiên trở đi, kể cả dòng loại cũ nối sau nó; chuỗi của em khác
     và của chính em ấy ở lần xét khác giữ nguyên, dù ghi SAU dòng bị cắt. Lượt kiểm mất số chỗ của nhóm bằng điểm đổi nhãn bộ luật (nâng lại thì
     cột ấy trống, mà bản mới đọc thẳng nó); lượt không có số chỗ nào giữ nguyên nhãn."""
     cu, trigger_cu = await _luoc_do(k), await _moi_trigger(k)
@@ -995,6 +1012,7 @@ async def test_ha_cap_co_co_thi_xoa_dung_phan_moi_va_ve_dung_ban_cu(csdl_truoc_s
     await _so_tren_giay(k, d.ds, d.u, "Ngành giả", 5)
     await _so_tren_giay(k, d.ds2, d.u, "Ngành giả khác", 0)
     await _dua_nham(k, d.da_bo)
+    await _dau_mo_khoa_thang(k, d.ds2, d.u)
     await _so_cho_bang_diem(k, d.luot2, d.em[1])
     moc = await k.fetchval("SELECT max(id) FROM admission_review_selection WHERE session_id = $1", d.ds)
     de_xuat = await _luot(k, d.ds, d.u, [], loai="proposal", dua_vao=d.luot, moc=moc)

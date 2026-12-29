@@ -156,7 +156,7 @@ BLOCKERS: Tuple[BlockerEntry, ...] = (
     ),
     BlockerEntry(
         BLOCK_GROUP_CEILING_EXCEEDED, GROUP_SECRETARY, True, True,
-        "Bớt số em trúng của nhóm. Không bớt được em nào thì Admin mở khoá Bảng chỉ tiêu năm để nâng trần.",
+        "Bớt số em trúng của nhóm. Không bớt được em nào thì Admin nâng trần ở Bảng chỉ tiêu năm; bảng đang khoá thì mở khoá trước.",
     ),
     BlockerEntry(
         BLOCK_OCCUPANTS_MAJOR_UNCLEAR, GROUP_PROFILE_OFFICER, True, True,
@@ -358,14 +358,15 @@ def _verdict(
     answer: Optional[ReadSelection],
     admin_add: Optional[ReadSelection],
 ) -> _Verdict:
-    """Một câu hỏi đã xong chưa. Câu trả lời "chờ" (:data:`_PENDING_KIND`) còn mới thì vướng dù máy có đang hỏi câu ấy hay không: đã có
-    người nói em còn phải chờ thì em chưa trúng được."""
+    """Một câu hỏi đã xong chưa. "Admin cho vào" gỡ câu về chỗ, dù Ban thư ký đã trả lời câu ấy thế nào (kể cả "Xét nguyện vọng kế"). Hai
+    câu kia thì không: câu trả lời "chờ" (:data:`_PENDING_KIND`) còn mới là vướng, dù máy có đang hỏi câu ấy hay không, vì đã có người nói em
+    còn phải chờ."""
+    if question == SELECTION_QUESTION_SEAT and admin_add is not None:
+        return _Verdict(None, admin_add)
     if answer is not None and not answer.is_stale and answer.kind in _PENDING_KIND:
         return _Verdict(_PENDING_KIND[answer.kind], None)
     if not asked:
         return _Verdict(None, None)
-    if question == SELECTION_QUESTION_SEAT and admin_add is not None:
-        return _Verdict(None, admin_add)
     if answer is None:
         return _Verdict(BLOCK_ANSWER_MISSING, None)
     if answer.is_stale:
@@ -598,21 +599,23 @@ def adjustment_refusal(
 def answers_needed_if_added(
     row: OutcomeRow, answers: Mapping[str, ReadSelection], choice_id: int
 ) -> Tuple[str, ...]:
-    """Câu Ban thư ký còn phải trả lời nếu Admin cho em vào nguyện vọng ``choice_id`` — để Admin biết trước khi bấm."""
+    """Câu Ban thư ký còn phải trả lời nếu Admin cho em vào nguyện vọng ``choice_id`` — để Admin biết trước khi bấm. Không có câu về chỗ:
+    "Admin cho vào" gỡ câu ấy."""
     choice = row.choice(choice_id)
-    asked = set(asked_questions(row, choice)) - {SELECTION_QUESTION_SEAT}  # câu về chỗ thì "Admin cho vào" gỡ
+    asked = asked_questions(row, choice)
     return tuple(
         question
         for question in _RESOLVING_KIND
-        if _verdict(question, asked=question in asked, choice=choice, answer=answers.get(question), admin_add=None).blocker
+        if question != SELECTION_QUESTION_SEAT
+        and _verdict(question, asked=question in asked, choice=choice, answer=answers.get(question), admin_add=None).blocker
     )
 
 
 @dataclass(frozen=True)
 class QuestionState:
-    """Một câu hỏi của Ban thư ký trên màn chi tiết của em. ``asked``: máy đang hỏi câu này. ``required``: phải trả lời thì em mới có kết quả;
-    máy có hỏi mà "Admin cho vào" đã gỡ câu ấy, hoặc em chỉ còn chờ Admin, thì không. ``in_advance``: em dưới sàn, trả lời trước phòng khi
-    Admin cho vào. ``kinds``: loại ghi được lúc này. ``answer``: câu trả lời đang có, kể cả đã cũ."""
+    """Một câu hỏi của Ban thư ký trên màn chi tiết của em. ``asked``: máy đang hỏi câu này. ``required``: em chưa có kết quả vì câu này, hoặc sẽ
+    như vậy nếu bỏ câu trả lời đang có (:func:`_blocks_result`). ``in_advance``: em dưới sàn, trả lời trước phòng khi Admin cho vào.
+    ``kinds``: loại ghi được lúc này. ``answer``: câu trả lời đang có, kể cả đã cũ."""
 
     question: str
     asked: bool
@@ -622,22 +625,25 @@ class QuestionState:
     answer: Optional[ReadSelection]
 
 
+def _blocks_result(question: str, row: OutcomeRow, answers: Mapping[str, ReadSelection]) -> bool:
+    """Câu này có đang làm em vướng, hoặc sẽ làm em vướng nếu bỏ câu trả lời đang có. Hỏi thẳng :func:`profile_outcome`: tính riêng ở đây thì
+    sớm muộn màn nói "không cần trả lời" trong khi kết quả của em vướng đúng câu ấy."""
+    without = {q: a for q, a in answers.items() if q != question}
+    return any(question == b.question for given in (answers, without) for b in profile_outcome(row, given).blockers)
+
+
 def question_states(row: OutcomeRow, answers: Mapping[str, ReadSelection]) -> Tuple[QuestionState, ...]:
     """Bốn câu của Ban thư ký, đúng thứ tự. Câu nào máy không hỏi, ``kinds`` rỗng, không có câu trả lời thì màn không cần hiện."""
     standing = _standing(row, answers)
     choice = _asked_choice(row, standing)
     asked: Sequence[str] = () if standing.out is not None else asked_questions(row, choice)
-    # Cùng phép kiểm với ``profile_outcome``: giả sử chưa có câu trả lời nào, câu này có làm em vướng không.
-    blocking = {
-        q for q in asked if _verdict(q, asked=True, choice=choice, answer=None, admin_add=standing.admin_add).blocker is not None
-    }
     advance = row.considered_choice_id is None and standing.admin_add is None
     applicable = applicable_kinds(row, answers)
     return tuple(
         QuestionState(
             question=question,
             asked=question in asked,
-            required=question in blocking and not advance and not standing.only_admin_left,
+            required=_blocks_result(question, row, answers),
             in_advance=question in asked and advance,
             kinds=tuple(k for k in applicable if SELECTION_QUESTION_BY_KIND[k] == question),
             answer=answers.get(question),

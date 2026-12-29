@@ -4,7 +4,7 @@ dán, thêm, bỏ, sửa Quyết định cũ. S2 thêm kết quả cuối của 
 
 Mọi thân request ``extra = "forbid"``. KHÔNG trường nào của phản hồi mang CCCD, điện thoại, địa chỉ. CCCD chỉ đi vào ở thân M4
 (:class:`MemberPreviewIn`): phần tử khai kiểu LỎNG để giá trị sai dạng ra dòng lỗi ``bad_format`` của dịch vụ chứ không ra 422; lỗi 422
-còn lại của route ấy (thiếu trường, quá số phần tử…) không lặp lại giá trị gửi lên (``exception_handlers.NO_ECHO_422_ROUTES``).
+còn lại của route ấy (thiếu trường, quá số phần tử…) không lặp lại giá trị gửi lên (``exception_handlers.NO_ECHO_422_PREFIXES``).
 """
 from __future__ import annotations
 
