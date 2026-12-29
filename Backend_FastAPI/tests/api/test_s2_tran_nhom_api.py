@@ -9,16 +9,22 @@ tới người bấm, không ghi dở gì.
 * 45 — chỗ cuối của nhóm đang được giữ ⇒ Phê duyệt, Phê duyệt hàng loạt, công bố, chuyển chờ đều bị chặn, hồ sơ giữ nguyên. Đối chứng ngay
   trong ca: trả chỗ ấy ra rồi bấm lại ĐÚNG yêu cầu ấy thì qua. Admin xin vượt chỉ tiêu ngành vẫn được như cũ, mà trần nhóm thì không.
 * 46 — hai ngành cùng nhóm, còn một chỗ, hai người bấm Phê duyệt cùng lúc ⇒ một em vào, một em bị chặn.
+* Dòng nào được giữ — nút đưa em vào giữ dòng nhóm khi CHƯA giữ dòng khách; đường trả chỗ không giữ dòng nhóm ⇒ duyệt hàng loạt và hoàn khoản
+  cuối của cùng một khách không chờ vòng nhau.
 """
 import asyncio
+from datetime import date, datetime, timezone
 
 import pytest
 from sqlalchemy import text
 
 import app.database as csdl
+from app.models.finance import Fee, Invoice, Payment, PaymentMethod, RefundRequest
 from app.services import admission_choice_engine_service as engine
 from app.services import quota_occupancy_service as qos
+from app.services.payment_service import RefundService
 from tests.api import test_council_decisions_api as qd
+from tests.api.test_council_bulk_ngu_canh_chi_tieu_api import _thu_khoa
 from tests.api.test_council_decision_hai_phien_api import (
     _boc,
     _cau_hinh_trinh_do,
@@ -212,3 +218,138 @@ async def test_46_hai_nganh_cung_nhom_con_mot_cho_hai_nguoi_bam_cung_luc(client,
     ra = r_a.status_code, r_b.status_code, r_b.json().get("error_code"), (await _ban(a))[0], (await _ban(b))[0]
     assert ra == (200, 400, HET_CHO, "approved", "submitted"), (ra, r_a.text, r_b.text)
     assert do == "chan", "phép đo không hợp lệ: người thứ hai không phải chờ người thứ nhất (%s)" % do
+
+
+# ═══════════════════════════════ dòng nào được giữ ════════════════════════════════════════════
+TIEN = 1_000_000
+
+
+async def _phieu_hoan_cuoi(pid, nguoi):
+    """Em "chờ hoàn để rút" còn đúng một khoản đã thu, phiếu hoàn khoản ấy đã được duyệt ⇒ chi xong là chốt rút. Trả mã phiếu hoàn."""
+    await qd._sql("UPDATE admission_profile SET status = 'withdrawal_pending' WHERE id = :p", p=pid)
+    async with csdl.AsyncSessionLocal() as s, s.begin():
+
+        async def them(hang):
+            s.add(hang)
+            await s.flush()
+            return hang.id
+
+        cach = await them(PaymentMethod(code="gia_tien_mat", name="Tiền mặt", is_online=False, is_active=True))
+        so_tien = {"base_amount": TIEN, "final_amount": TIEN, "paid_amount": TIEN, "status": "paid"}
+        phi = await them(Fee(admission_profile_id=pid, fee_type="tuition", academic_year=2026, semester_no=2, **so_tien))
+        hoa_don = await them(
+            Invoice(fee_id=phi, invoice_number="GIA-HOAN", installment_no=1, amount=TIEN, paid_amount=TIEN, status="paid", due_date=date(2026, 12, 1))
+        )
+        thu = await them(
+            Payment(
+                invoice_id=hoa_don, method_id=cach, amount=TIEN, status="verified", created_by_id=nguoi,
+                payment_date=datetime(2026, 11, 1, tzinfo=timezone.utc),
+            )
+        )
+        return await them(
+            RefundRequest(payment_id=thu, reason="GIA rut ho so", amount=TIEN, status="approved", source="withdrawal", requested_by_id=nguoi)
+        )
+
+
+async def _chi_hoan(phieu, nguoi):
+    async with csdl.AsyncSessionLocal() as s:
+        await RefundService(s).process_approved_refund(phieu, nguoi)
+        await s.commit()
+
+
+async def _ho_so_nam_truoc(pid):
+    """Hồ sơ năm trước, đã nộp, của CÙNG khách với ``pid``: chép hàng rồi đổi năm. Trả (hồ sơ, phiên bản)."""
+    async with csdl.engine.begin() as c:
+        cu = await c.execute(
+            text(
+                "INSERT INTO admission_profile SELECT moi.* FROM admission_profile goc CROSS JOIN LATERAL jsonb_populate_record(goc, "
+                "jsonb_build_object('id', nextval(pg_get_serial_sequence('admission_profile', 'id')), 'academic_year', 2025, "
+                "'status', 'submitted')) moi WHERE goc.id = :p RETURNING id"
+            ),
+            {"p": pid},
+        )
+        cu = cu.scalar_one()
+    return cu, (await _ban(cu))[1]
+
+
+async def _dung_luc_khoa_xong_o(monkeypatch, bam):
+    """Chạy ``bam`` tới khi giao dịch vừa khoá xong ô chỉ tiêu, chưa ghi gì. Trả (việc đang chạy, điểm dừng)."""
+    diem = _Diem()
+    _boc(monkeypatch, qos, "lock_quota_cells", diem)
+    viec = asyncio.create_task(bam())
+    toi = asyncio.create_task(diem.toi.wait())
+    await asyncio.wait({viec, toi}, timeout=30, return_when=asyncio.FIRST_COMPLETED)
+    assert diem.toi.is_set(), "phép đo không hợp lệ: chưa tới bước khoá ô (%s)" % (viec.done() and viec.result(),)
+    return viec, diem
+
+
+@pytest.mark.parametrize("nut", ["phe_duyet", "phe_duyet_hang_loat", "cong_bo", "chuyen_cho", "rut", "tra_ve_nhap", "hoan_khoan_cuoi"])
+async def test_vao_thi_giu_dong_nhom_khi_chua_giu_khach_ra_thi_khong_giu_dong_nhom(client, hs, tk, monkeypatch, nut):  # noqa: F811
+    """Đường VÀO giữ dòng nhóm rồi mới xin dòng khách, nên lúc giữ dòng nhóm nó chưa được giữ dòng khách. Đường hoàn tiền thì ngược lại, tới
+    bước trả chỗ đã giữ dòng khách rồi ⇒ mọi đường TRẢ chỗ không xin dòng nhóm. Hỏi từ kết nối khác, đúng lúc nút vừa khoá xong ô."""
+    monkeypatch.setattr(engine, "_evaluate_single_choice", lambda *a, **kw: ("admitted", None, []))
+    await _dam_bao_sts09()
+    await _cau_hinh_trinh_do()
+    x, _, _ = await _nhom(hs, 9, co_em_giu=False)
+    h, nguoi = await tk("admin"), hs["_danh_muc"]["nguoi"]
+    pid, ver = await _em_da_nop(hs, EM_MOI, x)
+
+    async def dat(trang_thai, nguyen_vong=None):
+        await qd._sql("UPDATE admission_profile SET status = :s WHERE id = :p", s=trang_thai, p=pid)
+        if nguyen_vong:
+            await qd._sql("UPDATE admission_profile_choice SET decision = :d WHERE admission_profile_id = :p", d=nguyen_vong, p=pid)
+
+    vao = nut in ("phe_duyet", "phe_duyet_hang_loat", "cong_bo", "chuyen_cho")
+    if nut == "chuyen_cho":
+        await dat("waitlisted", "waitlisted")
+        nv = await qd._q1("SELECT id FROM admission_profile_choice WHERE admission_profile_id = :p", p=pid)
+    elif nut == "rut":
+        await dat("admitted", "admitted")
+    elif nut == "tra_ve_nhap":
+        await dat("approved")
+    elif nut == "hoan_khoan_cuoi":
+        phieu = await _phieu_hoan_cuoi(pid, nguoi)
+    bam = {
+        "phe_duyet": lambda: _duyet(client, h, pid, ver),
+        "phe_duyet_hang_loat": lambda: _duyet_lo(client, h, (pid, ver, False)),
+        "cong_bo": lambda: _cong_bo(client, h, pid),
+        "chuyen_cho": lambda: client.post(V2 + "/%d/waitlist-promote" % pid, json={"choice_id": nv, "reason": "GIA dua len"}, headers=h),
+        "rut": lambda: client.post("/api/admissions/%d/withdraw" % pid, json={"reason": "GIA xin rut", "version": ver}, headers=h),
+        "tra_ve_nhap": lambda: client.post(V2 + "/%d/admin-rollback" % pid, json={"reason": "GIA tra ve nhap"}, headers=h),
+        "hoan_khoan_cuoi": lambda: _chi_hoan(phieu, nguoi),
+    }[nut]
+    nhom, khach = await qd._q1("SELECT id FROM admission_quota_group"), await qd._q1("SELECT lead_id FROM admission_profile WHERE id = :p", p=pid)
+    viec, diem = await _dung_luc_khoa_xong_o(monkeypatch, bam)
+    giu = {
+        "học vụ": await _thu_khoa("offering_academic_info", x["ai"]),
+        "nhóm": await _thu_khoa("admission_quota_group", nhom),
+        "khách": await _thu_khoa("lead", khach),
+    }
+    diem.di.set()
+    r = await viec
+    mong = {"học vụ": "bi_giu", "nhóm": "bi_giu" if vao else "trong", "khách": "bi_giu" if nut == "hoan_khoan_cuoi" else "trong"}
+    assert giu == mong, "dòng đang giữ (ra, mong): %s" % ((giu, mong),)
+    assert r is None or r.status_code == 200, r.text
+    sau = {"cong_bo": "admitted", "chuyen_cho": "admitted", "rut": "withdrawn", "tra_ve_nhap": "draft", "hoan_khoan_cuoi": "withdrawn"}
+    assert (await _ban(pid))[0] == sau.get(nut, "approved")
+
+
+async def test_duyet_hang_loat_va_hoan_khoan_cuoi_cua_cung_khach_khong_cho_vong(client, hs, tk, monkeypatch):  # noqa: F811
+    """Lô có hồ sơ NĂM TRƯỚC của khách X và hồ sơ năm nay của khách Y; cùng lúc hoàn khoản cuối cho hồ sơ năm nay của X. Hai hồ sơ năm nay ở hai
+    ngành khác nhau, chỉ chung nhóm. Lô giữ dòng nhóm rồi chờ dòng khách X; bên hoàn tiền giữ dòng khách X. Bên hoàn tiền mà cũng xin dòng nhóm
+    thì hai bên chờ vòng và một bên bị huỷ."""
+    await _dam_bao_sts09()
+    x, y, _ = await _nhom(hs, 9, co_em_giu=False)
+    ql, nguoi = await tk("ql_u1"), hs["_danh_muc"]["nguoi"]
+    nay, _ = await _em_da_nop(hs, EM_MOI, x)
+    truoc = await _ho_so_nam_truoc(nay)
+    khac = await _em_da_nop(hs, EM_NGANH_Y, y)
+    phieu = await _phieu_hoan_cuoi(nay, nguoi)
+    lo, diem = await _dung_luc_khoa_xong_o(monkeypatch, lambda: _duyet_lo(client, ql, *((p, v, False) for p, v in (truoc, khac))))
+    hoan = asyncio.create_task(_chi_hoan(phieu, nguoi))
+    do = await _cho_bi_chan_hoac_xong(hoan)
+    diem.di.set()
+    r, loi = await asyncio.gather(lo, hoan, return_exceptions=True)
+    ra = r.status_code, r.json()["success_count"], r.json()["failed_ids"], loi, [(await _ban(p))[0] for p in (truoc[0], khac[0], nay)]
+    assert ra == (200, 2, [], None, ["approved", "approved", "withdrawn"]), (ra, r.text)
+    assert do == "xong", "bên hoàn tiền phải xong mà không chờ lô (%s)" % do

@@ -56,7 +56,8 @@ CSDL) không khớp nơi cần khoá ấy và mỗi lần đếm gặp thì ghi 
 
 Khoá — THỨ TỰ CHUẨN cho cả giao dịch (F259): mọi hồ sơ (id tăng dần) TRƯỚC, rồi mọi dòng chỉ tiêu qua
 :func:`lock_quota_cells` (``offering_academic_info`` id tăng dần MỘT câu, RỒI ``admission_path`` id tăng dần
-MỘT câu, RỒI nhóm ngành của năm có bảng chỉ tiêu đã khoá, id tăng dần MỘT câu). Các hàm đếm KHÔNG khoá. Bốn thao tác Quyết định
+MỘT câu, RỒI nhóm ngành của năm có bảng chỉ tiêu đã khoá, id tăng dần MỘT câu; đường chỉ TRẢ chỗ bỏ bước nhóm). Các hàm đếm KHÔNG
+khoá. Bốn thao tác Quyết định
 (ghi nhận / bổ sung, điều chỉnh, huỷ hiệu lực, huỷ ghi nhận) khoá HỢP mọi ô đổi số — ô chụp của dòng thêm / bật lại, ô hiện tại của
 em quay về Phần A, ô mất chỗ — bằng MỘT lần :func:`lock_quota_cells` (:func:`lock_quota_for_change`); Phê duyệt hàng loạt và công bố
 nhiều nguyện vọng khoá TRƯỚC mọi dòng chỉ tiêu sẽ dùng (cùng hàm) rồi mới xét — giữ nguyên thứ tự xét nguyện vọng nghiệp vụ.
@@ -79,7 +80,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 import structlog
-from sqlalchemy import Integer, String, and_, case, cast, distinct, false, func, or_, select, text, true, tuple_, union_all
+from sqlalchemy import BigInteger, String, and_, case, cast, distinct, false, func, or_, select, text, true, tuple_, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sqlalchemy.orm import Session, aliased
@@ -330,22 +331,28 @@ def _part_a_multi_choice(*conditions, exclude_profile_id: Optional[int]):
     return q
 
 
+def _legacy_rule_id(ap, key: str):
+    """Một khoá số ở ``applied_rules`` của hồ sơ kiểu cũ. Chữ không phải số (kể cả chuỗi rỗng) ⇒ NULL: khoá ấy không đọc được, mà một hồ sơ
+    hỏng thì không được làm hỏng câu đếm của cả trường. Ép sang ``bigint`` nên mã nào của cột ``integer`` cũng đọc được; số lớn hơn thế chỉ
+    là không khớp dòng nào."""
+    raw = ap.applied_rules[key].astext
+    return case((raw.regexp_match("^[0-9]{1,18}$"), raw.cast(BigInteger)))
+
+
 def _legacy_path_id(ap):
-    """``applied_rules->>'admission_path_id'`` ép số nguyên — biểu thức Phần A kiểu cũ, MỘT nguồn cho :func:`_part_a_legacy`
-    (đếm) và :func:`part_a_cells_of_profiles` (ô)."""
-    return ap.applied_rules["admission_path_id"].astext.cast(Integer)
+    """Đường xét của hồ sơ kiểu cũ: biểu thức Phần A kiểu cũ, MỘT nguồn cho :func:`_part_a_legacy` (đếm) và
+    :func:`part_a_cells_of_profiles` (ô)."""
+    return _legacy_rule_id(ap, "admission_path_id")
 
 
 def _legacy_major_id(ap):
-    """``applied_rules->>'academic_info_id'`` của hồ sơ kiểu cũ. Không câu đếm nào dùng, chỉ phép đối soát đọc nó như một lời khai nữa về
-    ngành của em. Chữ không phải số ⇒ NULL (khoá không đọc được), không làm hỏng cả câu."""
-    raw = ap.applied_rules["academic_info_id"].astext
-    return case((raw.regexp_match("^[0-9]{1,9}$"), raw.cast(Integer)))
+    """Học vụ ghi ở hồ sơ kiểu cũ. Không câu đếm nào dùng, chỉ phép đối soát đọc nó như một lời khai nữa về ngành của em."""
+    return _legacy_rule_id(ap, "academic_info_id")
 
 
 def _part_a_legacy(path_condition, exclude_profile_id: Optional[int]):
     """Phần A — hồ sơ một nguyện vọng kiểu cũ (``uses_choice_engine`` = FALSE) theo
-    ``applied_rules->>'admission_path_id'`` (ép kiểu như hôm nay)."""
+    ``applied_rules->>'admission_path_id'`` (:func:`_legacy_path_id`)."""
     ap = models.AdmissionProfile
     q = select(func.count(ap.id)).where(
         ap.uses_choice_engine.is_(False),
@@ -1036,7 +1043,7 @@ def _groups_of_locked_tables(ai_ids: Iterable[int], *columns):
 
 
 async def lock_quota_cells(
-    db: AsyncSession, oai_ids: Iterable[Optional[int]], path_ids: Iterable[Optional[int]]
+    db: AsyncSession, oai_ids: Iterable[Optional[int]], path_ids: Iterable[Optional[int]], *, lock_groups: bool = True
 ) -> None:
     """THỨ TỰ KHOÁ CHUẨN cho MỌI dòng chỉ tiêu một giao dịch sẽ dùng (F259 — Codex lần 15):
     ``offering_academic_info`` id TĂNG DẦN trong MỘT câu, RỒI ``admission_path`` id TĂNG DẦN trong MỘT câu.
@@ -1046,7 +1053,12 @@ async def lock_quota_cells(
 
     CUỐI CÙNG là dòng ``admission_quota_group`` của các học vụ ấy (id TĂNG DẦN, MỘT câu): hai em ở hai ngành KHÁC nhau cùng nhóm không chạm
     chung học vụ hay đường xét nào ⇒ không có khoá này thì cả hai cùng lấy được chỗ cuối của nhóm. Người sửa bảng chỉ tiêu giữ khoá năm ĐỘC
-    QUYỀN, còn nơi gọi hàm này giữ khoá năm chia sẻ ⇒ hai bên không gặp nhau ở dòng nhóm."""
+    QUYỀN, còn nơi gọi hàm này giữ khoá năm chia sẻ ⇒ hai bên không gặp nhau ở dòng nhóm.
+
+    ``lock_groups=False`` CHỈ cho đường TRẢ chỗ (rút, chốt rút sau hoàn tiền, trả về Nháp): số của nhóm chỉ giảm, nên người đang đếm để đưa
+    em khác vào có không thấy cũng chỉ chặn sớm, không bao giờ vượt trần. Không xin dòng nhóm vì đường hoàn tiền tới bước chốt rút khi ĐÃ
+    giữ dòng khách, trong khi đường VÀO giữ dòng nhóm rồi mới xin dòng khách: hai ngành khác nhau cùng nhóm là đủ để hai bên chờ vòng.
+    Đường VÀO không bao giờ được giữ dòng khách trước khi gọi hàm này."""
     oai = sorted({int(x) for x in oai_ids if x is not None})
     if oai:
         t = models.OfferingAcademicInfo
@@ -1056,7 +1068,7 @@ async def lock_quota_cells(
         t = models.AdmissionPath
         await db.execute(select(t.id).where(t.id.in_(paths)).order_by(t.id).with_for_update())
     groups: List[int] = []
-    if oai:
+    if oai and lock_groups:
         groups = list(
             (await db.execute(_groups_of_locked_tables(oai, models.AdmissionQuotaGroup.id).with_for_update())).scalars()
         )
@@ -1355,13 +1367,16 @@ async def lock_quota_for_profiles(
     profile_ids: Iterable[Optional[int]],
     extra_ai_ids: Iterable[Optional[int]] = (),
     extra_path_ids: Iterable[Optional[int]] = (),
+    lock_groups: bool = True,
 ) -> Tuple[Set[int], Set[int]]:
     """F230: khoá MỘT lần (:func:`lock_quota_cells`, F259) mọi ô các hồ sơ có thể chiếm (:func:`profile_quota_cells`) ∪ ô thêm
     của nơi gọi (học vụ cổng chỉ tiêu của Phê duyệt cũ, ô nguyện vọng của công bố…) — THAY lần khoá ô sẵn có của đường ấy (các câu
     ``FOR UPDATE`` theo id về sau chỉ khoá lại dòng đã giữ). Gọi SAU khi khoá hồ sơ, TRƯỚC mọi câu ghi / cổng chỉ tiêu.
 
     ``locked_years`` bắt buộc (= kết quả :func:`lock_years_of_profiles` / :func:`try_lock_years_of_profiles`): năm THẬT dưới khoá
-    hồ sơ ngoài tập đã khoá (hồ sơ vừa đổi năm ở nơi khác) ⇒ 409 "thử lại" — khoá thêm năm sau khi giữ dòng là phá thứ tự."""
+    hồ sơ ngoài tập đã khoá (hồ sơ vừa đổi năm ở nơi khác) ⇒ 409 "thử lại" — khoá thêm năm sau khi giữ dòng là phá thứ tự.
+
+    ``lock_groups=False``: chỉ cho đường TRẢ chỗ, lý do ở :func:`lock_quota_cells`."""
     ids = _ids(profile_ids)
     # Dòng hiệu lực và chỗ đang giữ đọc MỘT lần (dưới khoá hồ sơ) cho cả phép kiểm năm lẫn tập ô.
     seats = await _snapshot_seats_of_profiles(db, ids)
@@ -1372,22 +1387,29 @@ async def lock_quota_for_profiles(
     ai, path = await profile_quota_cells(db, ids, seats=seats)
     ai |= {int(x) for x in extra_ai_ids if x is not None}
     path |= {int(x) for x in extra_path_ids if x is not None}
-    await lock_quota_cells(db, ai, path)
+    await lock_quota_cells(db, ai, path, lock_groups=lock_groups)
     return ai, path
+
+
+def _enters_occupying(old_status: Optional[str], new_status: str) -> bool:
+    """Em từ NGOÀI vào trạng thái chiếm chỗ: chuyển DUY NHẤT làm số của nhóm tăng. MỘT nguồn cho "có đòi khoá dòng nhóm" và "có hỏi trần"."""
+    return old_status not in OCCUPYING_STATUSES and new_status in OCCUPYING_STATUSES
 
 
 async def check_quota_locked_for_transition(db: AsyncSession, profile: Any, old_status: Optional[str], new_status: str) -> None:
     """F230 — CHỐT ở tầng chủ sở hữu trạng thái (``admission_state_service.transition``; owner Q5): chuyển trạng thái làm đổi số
     chỗ — VÀO / RA khỏi :data:`OCCUPYING_STATUSES`, hoặc sang :data:`RELEASED_STATUSES` khi em còn dòng Quyết định hiệu lực (Phần
-    B) hay đang giữ chỗ (Phần C) — mà giao dịch CHƯA khoá năm + ĐỦ ô (:func:`profile_quota_cells`) + nhóm ngành của các ô ấy qua module
-    này ⇒ ``ServiceError`` (500) + log lỗi. Đường mới quên khoá bị chặn ngay ở test thay vì lặng lẽ làm mất cảnh báo của văn bản Hội
-    đồng hay để hai em cùng lấy chỗ cuối của nhóm."""
+    B) hay đang giữ chỗ (Phần C) — mà giao dịch CHƯA khoá năm + ĐỦ ô (:func:`profile_quota_cells`) qua module này ⇒ ``ServiceError``
+    (500) + log lỗi. Em VÀO trạng thái chiếm chỗ thì đòi thêm nhóm ngành của các ô ấy; em RA thì không (lý do ở :func:`lock_quota_cells`).
+    Đường mới quên khoá bị chặn ngay ở test thay vì lặng lẽ làm mất cảnh báo của văn bản Hội đồng hay để hai em cùng lấy chỗ cuối của
+    nhóm."""
     book = _lock_book(db)
     if book is None:
         # Phiên không phải ``Session`` thật (test đơn vị giả lập ``AsyncSession`` bằng MagicMock — không có CSDL để đọc ô) ⇒ không
         # kiểm được. Mọi phiên của ứng dụng là ``AsyncSession`` thật nên đường chạy thật luôn qua chốt.
         return
-    crosses = (old_status in OCCUPYING_STATUSES) != (new_status in OCCUPYING_STATUSES)
+    enters = _enters_occupying(old_status, new_status)
+    crosses = enters or (old_status in OCCUPYING_STATUSES and new_status not in OCCUPYING_STATUSES)
     may_release_snapshot = new_status == RELEASED_STATUSES and old_status != RELEASED_STATUSES
     if not (crosses or may_release_snapshot):
         return
@@ -1403,7 +1425,9 @@ async def check_quota_locked_for_transition(db: AsyncSession, profile: Any, old_
         return
     years = await _years_of_profiles(db, ids, seats=seats)
     ai, path = await profile_quota_cells(db, ids, seats=seats)
-    groups = set((await db.execute(_groups_of_locked_tables(ai, models.AdmissionQuotaGroup.id))).scalars())
+    groups: Set[int] = set()
+    if enters:
+        groups = set((await db.execute(_groups_of_locked_tables(ai, models.AdmissionQuotaGroup.id))).scalars())
     missing = {
         "years": sorted(years - book["years"]),
         "ai": sorted(ai - book["ai"]),
@@ -1432,7 +1456,7 @@ async def check_group_ceiling_for_transition(db: AsyncSession, profile: Any, old
 
     Gọi NGAY SAU :func:`check_quota_locked_for_transition`: chốt ấy đã đẩy thay đổi đang chờ xuống CSDL và chứng minh giao dịch đang giữ dòng
     nhóm, nên không em nào khác vào được nhóm giữa lúc đếm và lúc ghi trạng thái."""
-    if old_status in OCCUPYING_STATUSES or new_status not in OCCUPYING_STATUSES:
+    if not _enters_occupying(old_status, new_status):
         return
     if _lock_book(db) is None or await has_effective_row(db, profile.id):  # phiên giả lập: như chốt khoá ô
         return

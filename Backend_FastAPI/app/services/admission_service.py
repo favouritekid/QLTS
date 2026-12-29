@@ -13338,9 +13338,10 @@ async def _finalize_withdrawn(
 
     F230 (Codex 22-11 A-P4; owner Q4): rút / chốt rút TRẢ chỗ (Phần A của em đang chiếm chỗ; Phần B khi em còn dòng
     Quyết định hiệu lực) ⇒ khoá MỘT lần mọi ô của em (``_qos.lock_quota_for_profiles``) TRƯỚC khi chuyển — chỉ khoá, không
-    cảnh báo. ``locked_years`` (bắt buộc) = khoá năm chia sẻ nơi gọi đã lấy TRƯỚC khi khoá hồ sơ.
+    cảnh báo. ``locked_years`` (bắt buộc) = khoá năm chia sẻ nơi gọi đã lấy TRƯỚC khi khoá hồ sơ. KHÔNG khoá dòng nhóm ngành: đường hoàn
+    tiền tới đây khi đã giữ dòng khách (``_qos.lock_quota_cells``).
     """
-    await _qos.lock_quota_for_profiles(db, locked_years=locked_years, profile_ids=[profile.id])
+    await _qos.lock_quota_for_profiles(db, locked_years=locked_years, profile_ids=[profile.id], lock_groups=False)
     _actor_id: Optional[int] = actor.id if actor else None
     _actor_name: str = (
         (actor.full_name or actor.username) if actor else "Ứng viên (magic-link)"

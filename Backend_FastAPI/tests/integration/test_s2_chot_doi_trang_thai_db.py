@@ -2,7 +2,8 @@
 """S2 — hai chốt ở chỗ đổi trạng thái hồ sơ (``admission_state_service.transition``), đo trên PostgreSQL thật; thiết kế S2 + S3 §14.
 
 * KHOÁ Ô (``check_quota_locked_for_transition``): đổi trạng thái làm đổi số chỗ thì giao dịch phải đang giữ khoá của MỌI ô mà em chiếm hoặc
-  trả (``profile_quota_cells``), kể cả ô của chỗ đang giữ và ô của nguyện vọng thứ nhất, cùng dòng nhóm ngành của các ô ấy.
+  trả (``profile_quota_cells``), kể cả ô của chỗ đang giữ và ô của nguyện vọng thứ nhất. Em VÀO trạng thái chiếm chỗ thì thêm dòng nhóm ngành
+  của các ô ấy; em RA thì không (đường nào giữ dòng nào đo ở ``tests/api/test_s2_tran_nhom_api.py``).
 * TRẦN NHÓM (``check_group_ceiling_for_transition``): em từ ngoài vào trạng thái chiếm chỗ mà nhóm của em hết chỗ thì bị chặn. Ở đây đo
   LUẬT: chuyển nào bị hỏi, hỏi nhóm nào, tính thế nào. Bốn nút thật (Phê duyệt, Phê duyệt hàng loạt, công bố, chuyển chờ), lời xin vượt và
   hai người bấm cùng lúc nằm ở ``tests/api/test_s2_tran_nhom_api.py``.
@@ -82,18 +83,18 @@ async def test_nguyen_vong_thu_nhat_o_nam_khac_thi_khong_co_o_nao(c):
 
 
 # ═══════════════════════════════ chốt khoá ô ════════════════════════════════════════════════
-async def _khoa_nhu_nut_that(db, p):
-    """Khoá năm rồi khoá MỘT lần mọi ô, đúng thứ tự các nút thật."""
+async def _khoa_nhu_nut_that(db, p, *, nhom=True):
+    """Khoá năm rồi khoá MỘT lần mọi ô, đúng thứ tự các nút thật. ``nhom=False``: như các nút trả chỗ, không khoá dòng nhóm."""
     nam = await qos.lock_years_of_profiles(db, [p])
-    await qos.lock_quota_for_profiles(db, locked_years=nam, profile_ids=[p])
+    await qos.lock_quota_for_profiles(db, locked_years=nam, profile_ids=[p], lock_groups=nhom)
 
 
-async def _loi_chot_khoa(c, p, cu, moi, *, da_khoa, roi=None):
-    """Câu lỗi của chốt khoá ô khi hồ sơ chuyển ``cu`` → ``moi``, hoặc ``None``. ``da_khoa``: giao dịch đã khoá như các nút thật. ``roi``: việc
-    xảy ra giữa lúc khoá và lúc chuyển."""
+async def _loi_chot_khoa(c, p, cu, moi, *, da_khoa, nhom=True, roi=None):
+    """Câu lỗi của chốt khoá ô khi hồ sơ chuyển ``cu`` → ``moi``, hoặc ``None``. ``da_khoa``, ``nhom``: giao dịch đã khoá như các nút thật.
+    ``roi``: việc xảy ra giữa lúc khoá và lúc chuyển."""
     async with AsyncSession(bind=c) as db:
         if da_khoa:
-            await _khoa_nhu_nut_that(db, p)
+            await _khoa_nhu_nut_that(db, p, nhom=nhom)
         if roi is not None:
             await roi()
         try:
@@ -111,9 +112,30 @@ async def test_rut_han_em_dang_giu_cho_ma_chua_khoa_o_thi_bi_chan(c):
 
 
 async def test_rut_han_em_dang_giu_cho_da_khoa_du_o_thi_qua(c):
+    """Không đòi dòng nhóm, dù ô em trả thuộc một nhóm đang có hiệu lực."""
+    await _nhom(c, "N", "X")
     p = await _giu_cho(c, "X", "withdrawal_pending")
-    ra = await _loi_chot_khoa(c, p, "withdrawal_pending", "withdrawn", da_khoa=True)
+    ra = await _loi_chot_khoa(c, p, "withdrawal_pending", "withdrawn", da_khoa=True, nhom=False)
     assert ra is None, ra
+
+
+@pytest.mark.parametrize("cu,moi", [("approved", "draft"), ("admitted", "withdrawn")])
+async def test_tra_cho_thi_khong_doi_khoa_dong_nhom_ma_van_doi_khoa_o(c, cu, moi):
+    await _nhom(c, "N", "X")
+    await _khoa_bang(c)
+    p = await _hs(c, cu, o="X", nv="X")
+    ra = [await _loi_chot_khoa(c, p, cu, moi, da_khoa=da_khoa, nhom=False) for da_khoa in (True, False)]
+    assert ra == [None, qos.OCCUPANCY_TRANSITION_UNLOCKED_MESSAGE], ra
+
+
+@pytest.mark.parametrize("cu,moi", [("submitted", "approved"), ("result_published", "admitted"), ("waitlisted", "admitted")])
+async def test_vao_ma_khoa_nhu_nut_tra_cho_thi_bi_chan(c, cu, moi):
+    """Đường vào mà quên dòng nhóm thì hai em ở hai ngành cùng nhóm có thể cùng lấy chỗ cuối ⇒ lỗi hệ thống. Đối chứng: khoá đủ thì qua."""
+    await _nhom(c, "N", "X")
+    await _khoa_bang(c)
+    p = await _hs(c, cu, o="X", nv="X")
+    ra = [await _loi_chot_khoa(c, p, cu, moi, da_khoa=True, nhom=nhom) for nhom in (False, True)]
+    assert ra == [qos.OCCUPANCY_TRANSITION_UNLOCKED_MESSAGE, None], ra
 
 
 async def test_rut_han_em_khong_co_cho_nao_thi_khong_doi_khoa(c):

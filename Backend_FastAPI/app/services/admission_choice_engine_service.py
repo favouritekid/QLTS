@@ -1722,10 +1722,11 @@ async def admin_rollback_profile(
             rejector_id=_rej_id,
         )
 
-    # F230 (Codex 22-11 A-P4; owner Q3, Q4): trả về Nháp em đang chiếm chỗ TRẢ chỗ ⇒ khoá ô của em (chỉ khoá, không cảnh báo).
+    # F230 (Codex 22-11 A-P4; owner Q3, Q4): trả về Nháp em đang chiếm chỗ TRẢ chỗ ⇒ khoá ô của em (chỉ khoá, không cảnh báo; trả chỗ
+    # thì không khoá dòng nhóm ngành, lý do ở ``_qos.lock_quota_cells``).
     # Hồ sơ ĐÃ khoá ở ``deps.py`` ⇒ khoá năm chia sẻ bản KHÔNG CHỜ (cấu hình cùng năm đang chạy ⇒ 409 "thử lại").
     quota_years = await _qos.try_lock_years_of_profiles(db, [profile.id])
-    await _qos.lock_quota_for_profiles(db, locked_years=quota_years, profile_ids=[profile.id])
+    await _qos.lock_quota_for_profiles(db, locked_years=quota_years, profile_ids=[profile.id], lock_groups=False)
 
     # Đổi ngành: mở chu kỳ TRƯỚC transition (đọc status GỐC = rolled_back_from để
     # kiểm pre-decision). Set major_change_requested nếu đủ điều kiện; raise nếu

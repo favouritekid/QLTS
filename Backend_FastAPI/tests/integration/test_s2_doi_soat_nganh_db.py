@@ -27,8 +27,11 @@ from tests.integration.test_quota_occupancy_db import _ghi_nhan, _hs, _x, c  # n
 pytestmark = pytest.mark.integration
 
 KHONG_DEM, MAU_THUAN = "not_counted", "keys_conflict"
-#: Mã của một hàng đã bị xoá.
-DA_XOA = 987654321
+#: Mã của một hàng đã bị xoá. Mười chữ số, vẫn là mã hợp lệ của cột ``integer``: học vụ và đường xét của năm sau lấy mã ngay dưới nó, nên ca
+#: nào dùng hai thứ ấy cũng đo luôn "khoá mười chữ số vẫn đọc được".
+DA_XOA = 2_000_000_000
+#: Chữ ghi ở ``applied_rules`` mà không dẫn tới hàng nào: rỗng, không phải số, lớn hơn mọi mã, dài hơn mọi kiểu số nguyên.
+CHU_HONG = ("", "không rõ", "12345678901", "9" * 20)
 
 
 async def _neu(c, nam=2026):
@@ -103,6 +106,28 @@ async def test_75_kieu_cu_mat_duong_xet_khach_trong_nganh(c):
     await _luat_cu(c, p, admission_path_id=DA_XOA)
     await _luat_cu(c, con_ma, admission_path_id=DA_XOA, academic_info_id=c.info["X"]["ai"])
     _kiem(await _neu(c), {p: KHONG_DEM, con_ma: KHONG_DEM})
+
+
+async def test_75_kieu_cu_ghi_duong_xet_khong_doc_duoc(c):
+    """Nêu đúng từng em hỏng. Một hồ sơ hỏng không được làm hỏng câu hỏi hay câu đếm của cả năm: em lành vẫn được đếm, em hỏng mà khách có
+    ngành thì đếm ở ngành ấy."""
+    nx, x = await _nhom(c, "NX", "X"), c.info["X"]
+    await _hs(c, "approved", kieu_cu="X")
+    hong = [await _hs(c, "approved") for _ in CHU_HONG]
+    con_nganh = [await _hs(c, "approved", o="X") for _ in CHU_HONG]
+    for ds in (hong, con_nganh):
+        for p, chu in zip(ds, CHU_HONG):
+            await _luat_cu(c, p, admission_path_id=chu)
+    _kiem(await _neu(c), {p: KHONG_DEM for p in hong})
+    async with AsyncSession(bind=c) as db:
+        ra = (
+            (await _dem_nhom(c, nx))["used"],
+            await qos.count_by_path(db, admission_path_id=x["path"]),
+            await qos.count_by_academic_info(db, academic_info_id=x["ai"]),
+            await qos.profile_quota_cells(db, hong),
+            await qos.major_claims(db, hong),
+        )
+    assert ra == (1 + len(CHU_HONG), 1, 1, (set(), set()), {}), ra
 
 
 async def test_75_da_rut_thi_khong_neu(c):
@@ -214,7 +239,7 @@ async def test_85_kieu_cu_ma_hoc_vu_khop_hoac_khong_doc_duoc_thi_khong_neu(c):
     x, mat = c.info["X"], {"admission_path_id": DA_XOA}
     await _luat_cu(c, await _hs(c, "approved", o="Y"), admission_path_id=x["path"], academic_info_id=x["ai"])
     await _luat_cu(c, await _hs(c, "approved", o="X"), **mat, academic_info_id=str(x["ai"]))
-    for hong in ("", "không rõ", "12345678901", DA_XOA):
+    for hong in (*CHU_HONG, DA_XOA):
         await _luat_cu(c, await _hs(c, "approved", o="X"), **mat, academic_info_id=hong)
     _kiem(await _neu(c), {})
 
