@@ -43,6 +43,7 @@ from pathlib import Path
 import pytest
 
 from tests.unit.test_deploy_startup_gates import (
+    _BASH,
     _COMPOSE,
     _DEPLOY,
     _MOC_ALEMBIC,
@@ -252,8 +253,32 @@ def test_v3_migration_do_huong_dan_doi_soat_noi_moc_va_duong_tien(tmp_path: Path
     assert "mốc T0 20" in ra, "hướng dẫn không nói mốc T0 của bản sao (ghi SAU mốc ấy sẽ mất nếu phát lại)"
     assert "Ưu tiên ĐI TIẾP" in ra
     assert "ĐỐI SOÁT TRƯỚC" in ra and "TỪNG khoá" in ra
-    assert "dump --clean --if-exists KHÔNG xoá object" in ra
+    assert "phát lại bằng ĐÚNG khối lệnh ở RUNBOOK §8.1 Step 3" in ra
+    assert "tự nói CSDL đã khôi phục xong hay còn nguyên" in ra, "hứa CSDL còn nguyên khi chưa hỏi"
+    assert "khối ấy in KHÔI PHỤC XONG là CSDL đã đúng như bản sao: làm bước 4" in ra, "đòi so lại vân tay thì không bao giờ được mở lại mã cũ"
+    assert "Mốc trong bảng alembic_version phải có trong mã cũ" in ra, "mở lại mã cũ trên mốc nó không biết thì backend chết lặp"
+    assert "lượt này ĐI TIẾP từ" not in ra, "lượt thường mà dặn lấy tệp của lượt khác"
     assert "Database restored" not in ra, "còn lời khẳng định đã khôi phục"
+
+
+@_bo_qua_neu_khong_posix
+def test_v3_migration_do_thi_dan_giu_khoa_truoc_buoc_4_va_5(tmp_path: Path) -> None:
+    """`deploy.sh` thoát là nhả khoá. Mở lại mã cũ hay khôi phục CSDL bằng tay mà không giữ khoá thì một lượt khác chen vào giữa được."""
+    import re
+    import subprocess
+
+    goc = _dung_san_khau(tmp_path)
+    ket, _ = _chay_deploy(goc, STUB_ALEMBIC_RC="1", **_NHANH)
+    ra, khoa = _ra(ket), str(goc / "deploy.lock")
+    lenh = re.search(r"exec 9>>(\S+) && flock -n 9 \|\| \{ .*\}", ra)
+    assert lenh, f"không đưa lệnh lấy khoá:\n{ra[-2500:]}"
+    assert lenh[1] == khoa, f"không phải khoá mà lượt này dùng: {lenh[1]}"
+    assert ra.index("   3. ") < lenh.start() < ra.index("   4. Vân tay KHỚP") < ra.index("   5. Vân tay LỆCH"), "phải dặn trước bước 4"
+    assert "xem lại TỪ BƯỚC 1" in ra and "chạy exec 9>&- trước" in ra, ra[-2500:]
+    thu = [_BASH, "-c", f"{lenh[0]}\necho giu-duoc"]
+    assert subprocess.run(thu, capture_output=True, text=True, timeout=30).stdout == "giu-duoc\n"
+    ban = subprocess.run(["flock", khoa, *thu], capture_output=True, text=True, timeout=30)
+    assert ban.returncode == 1 and "giu-duoc" not in ban.stdout, f"khoá bận mà vẫn đi tiếp: {ban.stdout}"
 
 
 @_bo_qua_neu_khong_posix
@@ -1094,19 +1119,25 @@ def _pha_cua(tep: Path) -> list[str]:
 @_bo_qua_neu_khong_posix
 def test_v4_trap_in_dung_lenh_di_tiep_va_lenh_ay_dua_he_thong_len(tmp_path: Path) -> None:
     import re
+    import shutil
 
     goc = _san_khau_hai_luot(tmp_path)
+    # Hợp đồng menu THẬT của kho: số 0 của sân khấu làm cổng G2 không hỏi gì, và lệnh in ra bị G2 từ chối cũng không ai thấy.
+    shutil.copy(_DEPLOY.parents[1] / "frontend" / "nav-contract.json", goc / "frontend" / "nav-contract.json")
     ra1 = _ra(_luot_do(goc))
-    m = re.search(r"QLTS_DI_TIEP_SAU_MIGRATE_DO=1 QLTS_DI_TIEP_TU=(\S+) bash scripts/deploy\.sh", ra1)
+    m = re.search(r"SHA_MONG_DOI=<40 hex commit sửa> ((?:[A-Z0-9_]+=\S+ )+)bash scripts/deploy\.sh", ra1)
     assert m, f"trap không in lệnh đi tiếp:\n{ra1[-2500:]}"
-    assert m.group(1) == str(_tt(goc, _TS_DO)), f"lệnh in sai tệp trạng thái: {m.group(1)}"
-    # Chạy ĐÚNG đường dẫn trap in ra.
-    ket, n0 = _luot_tiep(goc, QLTS_DI_TIEP_TU=m.group(1))
+    bien = dict(b.split("=", 1) for b in m[1].split())
+    assert bien.get("QLTS_DI_TIEP_TU") == str(_tt(goc, _TS_DO)), f"lệnh in sai tệp trạng thái: {bien}"
+    # Chạy ĐÚNG các biến trap in ra, không thêm biến nào.
+    khong_san = {"QLTS_DI_TIEP_SAU_MIGRATE_DO": None, "QLTS_DI_TIEP_TU": None}
+    ket, n0 = _luot_tiep(goc, **{"SHA_MONG_DOI": "1" * 40, **khong_san, **bien})
     ra = _ra(ket)
     assert ket.returncode == 0, ra[-3000:]
+    assert "[G2] backend KHÔNG chạy — đi tiếp theo cờ" in ra, "lượt này không đi qua cổng G2 thì không canh được cờ của nó"
     assert _pha_cua(_tt(goc, _TS_TIEP)) == ["chua_dong", "da_dong", "dang_migrate", "da_migrate", "buoc8", "xong"]
     tt2 = _tt(goc, _TS_TIEP).read_text(encoding="utf-8")
-    assert f"di_tiep_tu\t{m.group(1)}" in tt2
+    assert f"di_tiep_tu\t{bien['QLTS_DI_TIEP_TU']}" in tt2
     goi = _cac_loi_goi(goc)[n0:]
     assert not any(g["args"][:1] == ["stop"] for g in goi), "đi tiếp mà vẫn `docker stop` — ba service đã dừng từ lượt đỏ"
     assert _lenh_mo_lai_cu(goc, n0) == [], f"đi tiếp mà bật mã CŨ: {_lenh_mo_lai_cu(goc, n0)}"
@@ -1220,6 +1251,18 @@ def test_v4_di_tiep_do_truoc_migrate_thi_khong_mo_ma_cu_va_in_lenh_voi_tep_goc(t
     assert "ĐI TIẾP dừng TRƯỚC migration" in ra, ra[-2500:]
     assert _lenh_mo_lai_cu(goc, n0) == [], f"đi tiếp đỏ trước migrate mà BẬT mã cũ: {_lenh_mo_lai_cu(goc, n0)}"
     assert f"QLTS_DI_TIEP_TU={_tt(goc, _TS_DO)} bash scripts/deploy.sh" in ra, "không in lệnh đi tiếp với tệp GỐC"
+
+
+@_bo_qua_neu_khong_posix
+def test_v4_di_tiep_lai_do_o_migration_thi_dan_lay_tep_cua_luot_do_dau_tien(tmp_path: Path) -> None:
+    """Vân tay, T0, bộ đếm, bản sao của lượt đi tiếp đều chụp SAU khi migration đỏ lần trước đã chạy: khớp với chúng chưa phải là bản cũ."""
+    goc = _san_khau_hai_luot(tmp_path)
+    _luot_do(goc)
+    ket, n0 = _luot_tiep(goc, STUB_ALEMBIC_RC="1")
+    ra = _ra(ket)
+    assert ket.returncode != 0 and _pha_cua(_tt(goc, _TS_TIEP))[-1] == "migrate_do", ra[-2500:]
+    assert f"lượt này ĐI TIẾP từ {_tt(goc, _TS_DO)}: vân tay 4c, T0, bộ đếm và bản sao" in ra, "không dặn lấy tệp của lượt đỏ ĐẦU TIÊN"
+    assert _lenh_mo_lai_cu(goc, n0) == [] and _vi_pham_phat_lai(goc, n0) == []
 
 
 # --- Vòng 4b: hai guard SAU Step 3a (kiểm độc lập của coordinator: X6, X7 sống) ---

@@ -617,7 +617,8 @@ docker exec qlts-postgres-1 psql -U qlts -d qlts_production -c "
 
 Nếu deploy lỗi nghiêm trọng:
 
-MỘT quy trình duy nhất, MỘT nguồn lệnh: **RUNBOOK §8.1**
+Dữ liệu không hỏng, migration của bản mới chỉ THÊM, và bản cũ đã chạy thử trên lược đồ mới kể cả luồng GHI ⇒ RUNBOOK §8.5 (giữ nguyên dữ liệu, gián đoạn khoảng nửa phút).
+Mọi ca khác: MỘT quy trình duy nhất, MỘT nguồn lệnh: **RUNBOOK §8.1**
 (`Documents/ADMISSION_PRODUCTION_REPLACEMENT_RUNBOOK.md`) — lùi bằng ẢNH ĐÃ GHIM (tag Step 3b của
 `scripts/deploy.sh`), không build lại từ một commit cũ. Mục này KHÔNG chép lại khối lệnh: bản
 chép trước đây (lượt L1b, Codex lượt 1 K5) đặt `apply` TRƯỚC bước phát lại CSDL — người trực dán
@@ -627,14 +628,15 @@ cả khối là bật ảnh cũ trên lược đồ MỚI rồi khôi phục CSD
 
 Thứ tự BẮT BUỘC (chạy đúng khối lệnh của RUNBOOK §8.1, không gõ tay theo danh sách này):
 
-0. **Đóng băng ghi** (§8.1 Step 1, theo §6.1b) — chặn ghi suốt khe lùi.
+0. **Giữ khoá deploy** (§8.1 Step 0) — không lượt deploy hay đổi bản nào chen vào được; rồi **đóng băng ghi** (§8.1 Step 1, theo
+   §6.1b) — chặn ghi suốt khe lùi.
 1. **Ảnh + kế hoạch — TRƯỚC khi chạm CSDL** (§8.1 Step 2 / 2b): đặt `QLTS_ROLLBACK_TAG`,
    `scripts/rollback-preflight.sh`, rồi `scripts/rollback-up.sh plan`.
-2. **CSDL — nếu cần lùi lược đồ** (§8.1 Step 3): ĐỐI SOÁT trước, rồi `pg_restore` — khi ảnh MỚI
+2. **CSDL — nếu cần lùi lược đồ** (§8.1 Step 3): ĐỐI SOÁT trước, rồi chạy nguyên khối lệnh ở đó — khi ảnh MỚI
    còn đang chạy ở trạng thái đóng băng, TRƯỚC `apply`. ⚠️ (13-10-2026, F28) Phát lại một bản sao XOÁ mọi ghi đã commit SAU lúc chụp
    nó — kể cả request đã nhận 2xx và phiên `psql`/cron ngoài ứng dụng. Đối soát TỪNG KHOÁ trước
    (bộ đếm T0/T1/T2, bảng có cột thời gian > mốc chụp, phiên đã nối), trích phần sẽ mất ra trước;
-   so vân tay lược đồ trước khi bật mã cũ. `scripts/deploy.sh` KHÔNG còn tự phát lại khi
+   khối lệnh in `KHÔI PHỤC XONG` rồi mới bật mã cũ. `scripts/deploy.sh` KHÔNG còn tự phát lại khi
    migration đỏ — nó in đúng các bước này (mục "PHỤC HỒI CÓ ĐỐI SOÁT").
 3. **Áp ảnh cũ — SAU CSDL, CẢ BỐN dịch vụ ứng dụng** (§8.1 Step 4): `scripts/rollback-up.sh apply`
    (script tự mang hai `-f`, kiểm lại SHA / tag / G4 và đo ảnh container sau `up`). ⚠️ Lệnh ấy TẠO

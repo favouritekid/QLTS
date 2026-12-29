@@ -2769,6 +2769,60 @@ def test_ra_marker_hong_thi_dung_truoc_build(
     assert not _manifest_da_xuat_ban(goc), f"{ten_ca}: đã xuất bản bản kê"
 
 
+def _them_dong(dong: str) -> str:
+    return _noi_dung_marker() + dong + "\n"
+
+
+def _doi(cu: str, moi: str) -> str:
+    assert cu in _noi_dung_marker(), cu
+    return _noi_dung_marker().replace(cu, moi, 1)
+
+
+# Mỗi marker chỉ khác bản tốt ĐÚNG MỘT chỗ. Cột hai: có dùng được không.
+_MARKER_DOI_CHIEU = {
+    "phien-ban-1": (_noi_dung_marker(), True),
+    "phien-ban-2": (_doi("# marker-version\t1", "# marker-version\t2"), True),
+    "co-dong-trong": (_doi("backend\t", "\nbackend\t"), True),
+    "phien-ban-3": (_doi("# marker-version\t1", "# marker-version\t3"), False),
+    "phien-ban-co-CR": (_doi("# marker-version\t1", "# marker-version\t1\r"), False),
+    "thieu-phien-ban": (_doi("# marker-version\t1\n", ""), False),
+    "hai-dong-phien-ban": (_them_dong("# marker-version\t1"), False),
+    "thieu-sha": (_doi(f"# deployed-sha\t{_SHA_CU}\n", ""), False),
+    "hai-dong-sha": (_them_dong(f"# deployed-sha\t{_SHA_CU}"), False),
+    "sha-39-ky-tu": (_noi_dung_marker(sha="a" * 39), False),
+    "sha-41-ky-tu": (_noi_dung_marker(sha="a" * 41), False),
+    "sha-khong-phai-hex": (_noi_dung_marker(sha="g" * 40), False),
+    "sha-chu-hoa": (_noi_dung_marker(sha="A" * 40), False),
+    "ba-dich-vu": (_noi_dung_marker(anh={k: v for k, v in _ANH_GIA.items() if k != "frontend"}), False),
+    "hai-dong-mot-dich-vu": (_them_dong(f"backend\t{_ANH_GIA['backend']}\t{_cid_gia('backend')}"), False),
+    "dich-vu-la": (_them_dong(f"postgres\t{_ANH_GIA['backend']}\t{_cid_gia('backend')}"), False),
+    "dich-vu-khong-co-anh": (_doi(f"backend\t{_ANH_GIA['backend']}", "backend\t"), False),
+    "anh-khong-phai-sha256": (_doi(_ANH_GIA["backend"], "sha512:" + "b" * 64), False),
+    "anh-63-ky-tu": (_doi(_ANH_GIA["backend"], "sha256:" + "b" * 63), False),
+    "anh-khong-phai-hex": (_doi(_ANH_GIA["backend"], "sha256:" + "z" * 64), False),
+    # Dựng lại container bằng chính ảnh ấy (gạt cần đóng băng tuyển sinh): marker giữ mã container cũ mà vẫn đúng bản.
+    "ma-container-khac": (_doi(_cid_gia("backend"), "9" * 64), True),
+}
+
+
+@_bo_qua_neu_khong_posix
+@pytest.mark.parametrize("than_marker, dung_duoc", list(_MARKER_DOI_CHIEU.values()), ids=list(_MARKER_DOI_CHIEU))
+def test_marker_sha_cua_rollback_keep_data_cung_luat_voi_step_3b(tmp_path: Path, than_marker: str, dung_duoc: bool) -> None:
+    """`rollback-keep-data.sh` đọc marker bằng hàm RIÊNG của nó. Dễ hơn Step 3b thì nó báo HOÀN TẤT rồi lượt deploy bản đã sửa lại
+    dừng; chặt hơn thì nó dựng lại một máy đang ở trọn bản, trang web mất vô ích."""
+    goc = _dung_san_khau(tmp_path, marker=than_marker)
+    script = (_DEPLOY.parent / "rollback-keep-data.sh").read_text(encoding="utf-8")
+    ham = re.search(r"^marker_sha\(\) \{\n.*?^\}\n", script, re.M | re.S)
+    assert ham, "rollback-keep-data.sh không còn hàm marker_sha"
+    doc = subprocess.run(
+        [_BASH, "-c", f'APP_SERVICES="{" ".join(_DICH_VU_RA)}"\n{ham[0]}marker_sha "$1"', "_", str(goc / "ops" / "last-deploy.marker")],
+        capture_output=True, text=True, timeout=30)
+    assert (doc.returncode, doc.stdout.strip()) == (0, _SHA_CU if dung_duoc else ""), doc.stderr
+
+    ket, nhat_ky = _chay_deploy(goc)
+    assert (_MOC_BUILD in nhat_ky) == dung_duoc, f"Step 3b nói khác:\n{(ket.stdout + ket.stderr)[-3000:]}"
+
+
 @_bo_qua_neu_khong_posix
 @pytest.mark.parametrize("dich_vu", _DICH_VU_RA)
 def test_ra_marker_lech_mot_service_thi_dung(tmp_path: Path, dich_vu: str) -> None:
