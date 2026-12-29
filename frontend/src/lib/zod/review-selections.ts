@@ -119,14 +119,6 @@ export const selectionSchema = z.object({
 })
 export type Selection = z.infer<typeof selectionSchema>
 
-/** `items`: câu trả lời đang có của từng câu hỏi, mọi hồ sơ (kể cả câu đã cũ). */
-export const selectionListSchema = z.object({
-  session_id: id,
-  latest_run_id: id.nullable(),
-  items: z.array(selectionSchema),
-})
-export type SelectionList = z.infer<typeof selectionListSchema>
-
 /** `effective_selection_id`: dòng CUỐI của em, mọi câu hỏi — gửi lại ở `supersedes_id`. `items`: cả lịch sử, mới trước, gồm lần bỏ lựa chọn. */
 export const selectionHistorySchema = z.object({
   session_id: id,

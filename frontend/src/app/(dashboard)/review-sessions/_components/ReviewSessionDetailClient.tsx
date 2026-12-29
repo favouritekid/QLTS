@@ -371,6 +371,7 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
             sessionId={s.id}
             memberId={openMemberId}
             version={s.version}
+            hasSelections={s.has_selections}
             busy={busy}
             draft={memberDraft}
             onDraftChange={setMemberDraft}
@@ -381,6 +382,7 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
             onOpenChange={changePasteOpen}
             sessionId={s.id}
             busy={busy}
+            hasSelections={s.has_selections}
             text={pasteText}
             onTextChange={setPasteText}
           />

@@ -342,6 +342,8 @@ export const sessionSchema = z.preprocess(fillPreS1Session, z.object({
   unlocked_by_full_name: nullIfAbsent(z.string()),
   unlocked_at: nullIfAbsent(isoTime),
   unlock_reason: nullIfAbsent(z.string()),
+  /** Đang có ít nhất một câu trả lời hoặc điều chỉnh chưa bị bỏ. Máy chủ chưa trả khoá này ⇒ coi như có: nhắc thừa chứ không sót. */
+  has_selections: z.boolean().default(true),
 }).superRefine(checkSessionScope))
 export type ReviewSession = z.infer<typeof sessionSchema>
 

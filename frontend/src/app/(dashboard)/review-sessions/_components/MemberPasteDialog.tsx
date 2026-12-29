@@ -16,7 +16,6 @@ import {
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { previewReviewMembers } from "@/lib/api/review-sessions"
-import { useReviewSelections } from "@/lib/hooks/use-review-selections"
 import { useAddReviewMembers } from "@/lib/hooks/use-review-sessions"
 import {
   ADD_DONE,
@@ -52,13 +51,9 @@ function readAddRowErrors(data: Record<string, unknown> | undefined): AddRowErro
   })
 }
 
-/**
- * S2 — báo trước khi thêm hoặc bỏ em: lần xét đã có lựa chọn thì Ban thư ký phải chọn lại. Chỉ dựng khi phần ấy đang mở ⇒ lúc ấy mới
- * hỏi máy chủ. Không tải được thì vẫn nhắc.
- */
-export function ReselectNotice({ sessionId }: { sessionId: number }) {
-  const q = useReviewSelections(sessionId)
-  if (!q.isError && !q.data?.items.length) return null
+/** S2 — báo trước khi thêm hoặc bỏ em: lần xét đã có lựa chọn (cờ máy chủ `has_selections`) thì Ban thư ký phải chọn lại. */
+export function ReselectNotice({ show }: { show: boolean }) {
+  if (!show) return null
   return (
     <p role="note" className="text-sm text-warning-700 dark:text-warning-400" data-testid="bao-chon-lai">
       {RESELECT_ALL_NOTE}
@@ -72,6 +67,8 @@ interface Props {
   sessionId: number
   /** E3 đang tải lại ⇒ khoá nút xác nhận */
   busy: boolean
+  /** `has_selections` của E3 */
+  hasSelections: boolean
   /**
    * Danh sách đã dán — do màn cha GIỮ trong bộ nhớ (sống qua lúc trang tải lại lỗi); đóng hộp ⇒ cha xoá. KHÔNG đưa vào URL,
    * `localStorage`, bộ đệm React Query hay `console`: chỉ đi trong thân M4.
@@ -98,7 +95,7 @@ export function MemberPasteDialog(props: Props) {
   )
 }
 
-function PasteForm({ onOpenChange, sessionId, busy, text, onTextChange }: Props) {
+function PasteForm({ onOpenChange, sessionId, busy, hasSelections, text, onTextChange }: Props) {
   const [preview, setPreview] = useState<{ forText: string; data: ReviewMemberPreview } | null>(null)
   const [previewing, setPreviewing] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -160,7 +157,7 @@ function PasteForm({ onOpenChange, sessionId, busy, text, onTextChange }: Props)
 
   return (
     <div className="space-y-4">
-      <ReselectNotice sessionId={sessionId} />
+      <ReselectNotice show={hasSelections} />
       <div className="space-y-1">
         <Label htmlFor="dan-ma">Số CCCD (mỗi dòng một số)</Label>
         <Textarea

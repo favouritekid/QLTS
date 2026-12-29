@@ -51,6 +51,8 @@ interface Props {
   memberId: number | null
   /** `version` của E3 mới nhất đang xem — gửi kèm M6 */
   version: number
+  /** `has_selections` của E3 */
+  hasSelections: boolean
   busy: boolean
   draft: MemberDraft | null
   /** nhận cả hàm cập nhật: ghi xong một phần không được đè chữ đang gõ ở phần khác */
@@ -82,7 +84,7 @@ function Issues({ title, items, testId }: { title: string; items: ReviewMemberIs
  * cuối (`decision`, S2), bỏ em có lý do (M6 — chỉ khi máy chủ trả `can_remove`). Không gọi `review-reasons` (Ban thư ký không có quyền): câu lý do của từng
  * nguyện vọng lấy từ bảng câu sẵn có của giao diện.
  */
-export function MemberDetailSheet({ sessionId, memberId, version, busy, draft, onDraftChange, onClose }: Props) {
+export function MemberDetailSheet({ sessionId, memberId, version, hasSelections, busy, draft, onDraftChange, onClose }: Props) {
   const q = useReviewMember(sessionId, memberId)
   const remove = useRemoveReviewMember(sessionId)
   const data = q.isError ? undefined : q.data
@@ -230,7 +232,7 @@ export function MemberDetailSheet({ sessionId, memberId, version, busy, draft, o
                     <p id="bo-dua-nham-giai-thich" className="text-xs text-muted-foreground">
                       {REMOVE_AS_MISTAKE_HINT}
                     </p>
-                    <ReselectNotice sessionId={sessionId} />
+                    <ReselectNotice show={hasSelections} />
                     <div className="flex flex-wrap gap-2">
                       <Button
                         type="button"
