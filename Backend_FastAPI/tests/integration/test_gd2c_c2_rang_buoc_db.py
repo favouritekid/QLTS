@@ -172,13 +172,21 @@ async def test_goc_chuoi_thay_the_duy_nhat(c):
 
 
 async def test_dong_thay_phai_dung_sau_dong_bi_thay(c):
-    """``supersedes_id < id`` — chèn tay với id CHỌN SẴN để dòng thay có id nhỏ hơn dòng bị thay."""
+    """``supersedes_id < id`` — chèn tay với id CHỌN SẴN để dòng thay có id nhỏ hơn dòng bị thay. Trigger chặn trước (số của dòng mới phải lớn
+    hơn mọi dòng đã có của lần xét); CHECK là lớp dưới, đo RIÊNG khi tắt trigger trong một savepoint."""
     nen = await _nen(c)
     cau = CHEN_CHON.replace("(session_id,", "(id, session_id,").replace("VALUES (:s,", "VALUES (:id, :s,")
     await _x(c, cau, id=2_000_000_000, **_ts(c, nen))
-    assert await _loi(c, cau, id=1_999_999_999, **_ts(c, nen, k="consider_next_choice", sp=2_000_000_000)) == (
-        "23514", "ck_admission_review_selection_supersedes_order"
-    )
+    dong_thay = dict(id=1_999_999_999, **_ts(c, nen, k="consider_next_choice", sp=2_000_000_000))
+    assert (await _loi(c, cau, **dong_thay))[0] == "QLC22"
+    sp = await c.begin_nested()
+    try:
+        await _x(c, "ALTER TABLE admission_review_selection DISABLE TRIGGER trg_admission_review_selection_guard")
+        with pytest.raises(DBAPIError) as e:
+            await _x(c, cau, **dong_thay)
+    finally:
+        await sp.rollback()
+    assert db_error_codes(e.value) == ("23514", "ck_admission_review_selection_supersedes_order")
 
 
 # ── CHECK ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
