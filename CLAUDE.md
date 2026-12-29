@@ -110,7 +110,7 @@ cho cả tài liệu vận hành lẫn script chạm production.
   `docker-entrypoint.sh` runs `alembic upgrade head` again whenever the backend
   container is (re)created — a no-op when already at head. The entrypoint pass is
   gated by `RUN_MIGRATIONS_ON_STARTUP` (backend default `true`; `celery-worker` and
-  `celery-beat` set `"false"`). Cold cutover skips Step 6; the operator runs it by hand.
+  `celery-beat` set `"false"`, and so does `docker-compose.rollback.yml` for a rolled-back backend). Cold cutover skips Step 6; the operator runs it by hand.
 
 ---
 
@@ -349,10 +349,12 @@ Bốn service ứng dụng chỉ khai `build:`, **không** khai `image:` — nê
 `export *_IMAGE_TAG` + `down`/`up` **không lùi gì cả**. Dùng:
 
 ```bash
+# Giữ khoá deploy tới hết lượt lùi (RUNBOOK §8.1 Step 0): các script dưới đây không tự giữ khoá nào.
+exec 9>>/run/lock/qlts-deploy.lock && flock -n 9 || { echo "Khoá deploy đang bận — DỪNG"; exit 1; }
 export QLTS_ROLLBACK_TAG=<tag>
 bash scripts/rollback-preflight.sh   # TRƯỚC khi chạm CSDL
 bash scripts/rollback-up.sh plan     # TRƯỚC khi chạm CSDL: danh sách + G4 ⇒ tệp kế hoạch
-# … pg_restore (RUNBOOK §8.1 Step 3) …
+# … để dấu cho §8.5 rồi khôi phục CSDL (RUNBOOK §8.1, từ ngay sau Step 2b) …
 # ⚠️ Lệnh dưới cũng TẠO LẠI celery-worker (đổi ảnh): việc ACK sớm đang chạy lúc đó có thể
 #    MẤT. Nếu còn thời gian, đọc mục 6b của Documents/PRODUCTION_DEPLOY_GUIDE.md và làm
 #    bước 1–2 của nó NGAY TRƯỚC lệnh này.
