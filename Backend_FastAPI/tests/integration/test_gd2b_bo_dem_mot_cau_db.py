@@ -7,9 +7,10 @@ B-P5: phần hồ sơ kiểu cũ (``pub_a2``) từng đặt điều kiện học
 * Mức dữ liệu (số VIẾT TAY): hai học vụ X / Y; hồ sơ kiểu cũ chiếm chỗ CHỈ ở X; hồ sơ bộ máy NV có Quyết định hiệu lực ở X (phần B
   khác 0 — bộ gieo bổ sung a của Codex); hồ sơ "Đã nộp" có Quyết định hiệu lực ở Y. Đối chiếu từng học vụ với
   ``count_by_academic_info`` / ``count_by_offering_year``.
-* Hợp đồng đầu ra (ca 93, thiết kế S2 + S3 §20): đúng bốn cột có nhãn, đúng thứ tự; danh sách rỗng ⇒ không chạy câu nào; học vụ không có ⇒
-  vắng khoá, học vụ đã xoá mềm vẫn đếm; "đã dùng" đếm EM nên có thể NHỎ hơn cách đếm công bố (vốn đếm nguyện vọng). Ca "đã dùng" theo từng
-  tình huống (63, 76) ở ``test_gd2a_count_by_group_db.py``, hỏi cả hai câu SQL.
+* Hợp đồng đầu ra (ca 93, thiết kế S2 + S3 §20): đúng năm cột có nhãn, đúng thứ tự, đọc ra đúng bốn khoá; danh sách rỗng ⇒ không chạy câu
+  nào; học vụ không có ⇒ vắng khoá, học vụ đã xoá mềm vẫn đếm; "đã dùng" đếm EM nên có thể NHỎ hơn cách đếm công bố (vốn đếm nguyện vọng).
+  Ca "đã dùng" theo từng tình huống (63, 76) ở ``test_gd2a_count_by_group_db.py``, ca có em đang giữ chỗ ở ``test_s2_bo_dem_giu_cho_db.py``,
+  đều hỏi cả hai câu SQL.
 """
 import re
 
@@ -47,15 +48,15 @@ async def test_bo_dem_mot_cau_x_y_so_viet_tay_va_bang_ham_goc(c):
             phe_duyet = await qos.count_by_offering_year(db, offering_id=o["off"], academic_year=2026)
             assert (mot_cau[o["ai"]]["publish_count"], mot_cau[o["ai"]]["approved_count"]) == (cong_bo, phe_duyet)
     # X: công bố = A2 (H1) + B (H2) = 2; Phê duyệt cũ = A theo lead (H1) + B theo ngành (H2) = 2; vẫn là hai em ấy ⇒ đã dùng 2.
-    assert mot_cau[x["ai"]] == {"publish_count": 2, "approved_count": 2, "used": 2}, mot_cau
+    assert mot_cau[x["ai"]] == {"publish_count": 2, "approved_count": 2, "used": 2, "held": 0}, mot_cau
     # Y: chỉ phần B của H3 — H1 KHÔNG được đếm vào Y.
-    assert mot_cau[y["ai"]] == {"publish_count": 1, "approved_count": 1, "used": 1}, mot_cau
+    assert mot_cau[y["ai"]] == {"publish_count": 1, "approved_count": 1, "used": 1, "held": 0}, mot_cau
 
 
-def test_93_cau_dem_tra_dung_bon_cot_co_nhan():
+def test_93_cau_dem_tra_dung_nam_cot_co_nhan():
     """Hàm đọc lấy cột theo TÊN ⇒ đổi nhãn, thêm cột hay đổi thứ tự hai cột số phải làm ca này đỏ trước khi ai đọc nhầm số."""
     cot = list(qos.academic_infos_count_statement([1, 2]).selected_columns.keys())
-    assert cot == ["academic_info_id", "publish_count", "approved_count", "used"]
+    assert cot == ["academic_info_id", "publish_count", "approved_count", "used", "held"], "các cột của câu đếm: %s" % cot
 
 
 async def test_93_danh_sach_rong_thi_khong_chay_cau_nao():
@@ -69,7 +70,7 @@ async def test_93_hoc_vu_khong_co_thi_vang_khoa_hoc_vu_xoa_mem_van_dem(c):
     await _x(c, "UPDATE offering_academic_info SET is_deleted = true WHERE id = :i", i=ai)
     async with AsyncSession(bind=c) as db:
         dem = await qos.count_by_academic_infos(db, academic_info_ids=[987654321, ai])
-    assert dem == {ai: {"publish_count": 1, "approved_count": 1, "used": 1}}
+    assert dem == {ai: {"publish_count": 1, "approved_count": 1, "used": 1, "held": 0}}, dem
 
 
 async def test_93_mot_em_hai_nguyen_vong_cung_trung_mot_nganh_thi_dung_mot_cho(c):
@@ -83,4 +84,4 @@ async def test_93_mot_em_hai_nguyen_vong_cung_trung_mot_nganh_thi_dung_mot_cho(c
     await _x(c, "UPDATE admission_profile_choice SET decision = 'admitted' WHERE admission_profile_id = :p", p=pid)
     async with AsyncSession(bind=c) as db:
         dem = await qos.count_by_academic_infos(db, academic_info_ids=[x["ai"]])
-    assert dem == {x["ai"]: {"publish_count": 2, "approved_count": 0, "used": 1}}
+    assert dem == {x["ai"]: {"publish_count": 2, "approved_count": 0, "used": 1, "held": 0}}, dem

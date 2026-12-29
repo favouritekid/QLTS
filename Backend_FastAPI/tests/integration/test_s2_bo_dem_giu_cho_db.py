@@ -8,7 +8,8 @@ là số ca ở thiết kế S2 + S3 §19:
 * 5 — mỗi em đúng MỘT lần. Đo trên hai số đối chiếu, KHÔNG đo trên "đã dùng": số ấy đếm em khác nhau nên đếm đôi vẫn ra 1;
 * 6 — sáu hàm đếm cho cùng số khi có chỗ đang giữ, theo ô CUỐI đã chụp ở dòng khoá, không theo giá trị hiện tại của hồ sơ;
 * 7 — rút hẳn thì trả chỗ, chờ hoàn để rút thì vẫn giữ;
-* 63 — "đã dùng" có nhánh thứ bảy, ở cả câu đếm nhóm lẫn câu đếm mọi ngành.
+* 63 — "đã dùng" có nhánh thứ bảy, ở cả câu đếm nhóm lẫn câu đếm mọi ngành;
+* 93 — hai câu ấy trả thêm ``held``: trong số "đã dùng", bao nhiêu em mới chỉ đang giữ chỗ.
 """
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -41,9 +42,9 @@ def _kiem(ra, mong):
     assert not lech, "hàm đếm lệch (ra, mong): %s" % lech
 
 
-async def _kiem_sau_ham(c, o, nhom, n):
-    """Cả SÁU hàm đếm cùng thấy ``n`` em ở ô ``o``."""
-    khuon = {"publish_count": n, "approved_count": n, "used": n}
+async def _kiem_sau_ham(c, o, nhom, n, giu):
+    """Cả SÁU hàm đếm cùng thấy ``n`` em ở ô ``o``; hai câu đếm đủ khoá nói thêm ``giu`` em trong số ấy đang giữ chỗ."""
+    khuon = {"publish_count": n, "approved_count": n, "used": n, "held": giu}
     _kiem({**await _dem(c, o), **await _hai_cau(c, o, nhom)}, {**_deu(n), "nhom": khuon, "moi_nganh": khuon})
 
 
@@ -55,9 +56,9 @@ async def test_5_moi_em_dung_mot_lan_trong_ba_phan(c):
     b_va_c = await _hs(c, "submitted", o="X", nv="X")
     await _khoa(c, (a_va_c, "X"), (b_va_c, "X"))
     await _x(c, "UPDATE admission_profile SET status = 'approved' WHERE id = :p", p=a_va_c)
-    await _kiem_sau_ham(c, "X", nx, 2)
+    await _kiem_sau_ham(c, "X", nx, 2, giu=2)
     await _ghi_nhan(c, [b_va_c], "X")
-    await _kiem_sau_ham(c, "X", nx, 2)
+    await _kiem_sau_ham(c, "X", nx, 2, giu=1)
 
 
 async def test_6_sau_ham_dem_cung_so_khi_co_cho_dang_giu(c):
@@ -66,11 +67,11 @@ async def test_6_sau_ham_dem_cung_so_khi_co_cho_dang_giu(c):
     await _hs(c, "approved", o="X", nv="X")
     await _ghi_nhan(c, [await _hs(c, "submitted")], "X")
     lx = await _khoa(c, *[(await _hs(c, "submitted"), o) for o in ("X", "X", "Y")])
-    await _kiem_sau_ham(c, "X", nx, 4)
-    await _kiem_sau_ham(c, "Y", ny, 1)
+    await _kiem_sau_ham(c, "X", nx, 4, giu=2)
+    await _kiem_sau_ham(c, "Y", ny, 1, giu=1)
     await mo_khoa(c, lx)
-    await _kiem_sau_ham(c, "X", nx, 2)
-    await _kiem_sau_ham(c, "Y", ny, 0)
+    await _kiem_sau_ham(c, "X", nx, 2, giu=0)
+    await _kiem_sau_ham(c, "Y", ny, 0, giu=0)
 
 
 async def test_6_cho_dang_giu_tinh_theo_o_cuoi_da_chup(c):
@@ -79,8 +80,8 @@ async def test_6_cho_dang_giu_tinh_theo_o_cuoi_da_chup(c):
     p = await _hs(c, "submitted", o="Y", kieu_cu="Y")
     await _khoa(c, (p, "X"))
     await _x(c, "UPDATE admission_profile SET academic_year = 2027 WHERE id = :p", p=p)
-    await _kiem_sau_ham(c, "X", nx, 1)
-    await _kiem_sau_ham(c, "Y", ny, 0)
+    await _kiem_sau_ham(c, "X", nx, 1, giu=1)
+    await _kiem_sau_ham(c, "Y", ny, 0, giu=0)
     async with AsyncSession(bind=c) as db:
         assert await qos.count_by_offering_year(db, offering_id=c.info["X"]["off"], academic_year=2027) == 0
 
@@ -99,7 +100,7 @@ async def test_7_cho_hoan_de_rut_van_giu_rut_han_thi_tra_cho(c, status, con_giu)
     p = await _hs(c, "submitted")
     await _khoa(c, (p, "X"))
     await _x(c, "UPDATE admission_profile SET status = :s WHERE id = :p", s=status, p=p)
-    await _kiem_sau_ham(c, "X", nx, con_giu)
+    await _kiem_sau_ham(c, "X", nx, con_giu, giu=con_giu)
 
 
 async def test_63_em_dang_giu_cho_vao_da_dung_o_ca_hai_cau(c):
@@ -109,8 +110,8 @@ async def test_63_em_dang_giu_cho_vao_da_dung_o_ca_hai_cau(c):
     await _hs(c, "admitted", nv="X")
     await _hs(c, "approved", o="X")
     await _khoa(c, (await _hs(c, "submitted"), "X"), (await _hs(c, "submitted"), "Y"))
-    x = {"publish_count": 2, "approved_count": 2, "used": 3}
-    y = {"publish_count": 1, "approved_count": 1, "used": 1}
+    x = {"publish_count": 2, "approved_count": 2, "used": 3, "held": 1}
+    y = {"publish_count": 1, "approved_count": 1, "used": 1, "held": 1}
     _kiem(await _hai_cau(c, "X", nx), {"nhom": x, "moi_nganh": x})
     _kiem(await _hai_cau(c, "Y", ny), {"nhom": y, "moi_nganh": y})
 
@@ -121,4 +122,5 @@ async def test_63_hai_nganh_cung_nhom_thi_nhom_cong_du_cho_dang_giu(c):
     await _hs(c, "approved", o="Y", nv="X")
     await _khoa(c, *[(await _hs(c, "submitted"), o) for o in ("X", "Y", "Y")])
     async with AsyncSession(bind=c) as db:
-        _kiem(await qos.count_by_group(db, group_id=g), {"publish_count": 4, "approved_count": 4, "used": 4})
+        nhom = await qos.count_by_group(db, group_id=g)
+    _kiem(nhom, {"publish_count": 4, "approved_count": 4, "used": 4, "held": 3})

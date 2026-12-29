@@ -71,7 +71,7 @@ async def _hs_nv(c, status, *nv, o=None, trung=None, nam=2026):
 
 async def _ba_so(c, g, o):
     """(công bố, Phê duyệt cũ, đã dùng) của ô ``o``, ``g`` = nhóm chỉ gồm ô ấy. Câu đếm nhóm và câu đếm mọi ngành là HAI câu SQL ⇒ phải ra
-    cùng ba số."""
+    cùng bốn số (số thứ tư, đang giữ chỗ, ở đây luôn là 0: tệp này không có lần xét nào)."""
     hoc_vu = [c.info[k]["ai"] for k in ("X", "Y")]
     async with AsyncSession(bind=c) as db:
         nhom = await qos.count_by_group(db, group_id=g)
@@ -92,9 +92,9 @@ async def _sigma_mot_o(c, o_list, nam=2026):
 
 async def test_nhom_khong_thanh_vien_bang_0(c):
     g = await _nhom(c, "RONG")
-    assert await _dem_nhom(c, g) == {"publish_count": 0, "approved_count": 0, "used": 0}
-    # Nhóm không có trong CSDL: cũng ba số 0, không lỗi.
-    assert await _dem_nhom(c, 987654321) == {"publish_count": 0, "approved_count": 0, "used": 0}
+    assert await _dem_nhom(c, g) == {"publish_count": 0, "approved_count": 0, "used": 0, "held": 0}
+    # Nhóm không có trong CSDL: cũng bốn số 0, không lỗi.
+    assert await _dem_nhom(c, 987654321) == {"publish_count": 0, "approved_count": 0, "used": 0, "held": 0}
 
 
 async def test_hai_cach_dem_lech_thi_dem_so_em_khac_nhau_va_bang_sigma_tung_o(c):
@@ -107,7 +107,7 @@ async def test_hai_cach_dem_lech_thi_dem_so_em_khac_nhau_va_bang_sigma_tung_o(c)
     p = await _hs(c, "submitted")
     await _ghi_nhan(c, [p], "X")
     dem = await _dem_nhom(c, g)
-    assert dem == {"publish_count": 3, "approved_count": 2, "used": 4}
+    assert dem == {"publish_count": 3, "approved_count": 2, "used": 4, "held": 0}
     assert (dem["publish_count"], dem["approved_count"]) == await _sigma_mot_o(c, ["X"])
 
 
@@ -120,7 +120,7 @@ async def test_nhom_hai_nganh_bang_sigma_tung_o_va_khong_dem_ho_so_rut(c):
     cho = await _hs(c, "withdrawal_pending")
     await _ghi_nhan(c, [rut, cho], "Y")  # rút hẳn trả chỗ; chờ hoàn vẫn giữ
     dem = await _dem_nhom(c, g)
-    assert dem == {"publish_count": 3, "approved_count": 3, "used": 3}
+    assert dem == {"publish_count": 3, "approved_count": 3, "used": 3, "held": 0}
     assert (dem["publish_count"], dem["approved_count"]) == await _sigma_mot_o(c, ["X", "Y"])
 
 
@@ -212,10 +212,10 @@ async def test_93_em_tinh_o_hai_nganh_cung_nhom_thi_nhom_chi_tinh_mot(c):
     async with AsyncSession(bind=c) as db:
         nganh = await qos.count_by_academic_infos(db, academic_info_ids=[c.info["X"]["ai"], c.info["Y"]["ai"]])
     assert nganh == {
-        c.info["X"]["ai"]: {"publish_count": 1, "approved_count": 0, "used": 1},
-        c.info["Y"]["ai"]: {"publish_count": 0, "approved_count": 1, "used": 1},
+        c.info["X"]["ai"]: {"publish_count": 1, "approved_count": 0, "used": 1, "held": 0},
+        c.info["Y"]["ai"]: {"publish_count": 0, "approved_count": 1, "used": 1, "held": 0},
     }
-    assert await _dem_nhom(c, g) == {"publish_count": 1, "approved_count": 1, "used": 1}
+    assert await _dem_nhom(c, g) == {"publish_count": 1, "approved_count": 1, "used": 1, "held": 0}
 
 
 async def test_mot_cau_sql(c):

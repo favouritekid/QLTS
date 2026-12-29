@@ -66,7 +66,7 @@ function bang(fp: string, quota21: number | null) {
         code: "N1",
         name: "Nhóm thử",
         ceiling: 120,
-        usage: { publish_count: 0, approved_count: 0, used: 0 },
+        usage: { publish_count: 0, approved_count: 0, used: 0, held: 0 },
         members: [],
       },
     ],

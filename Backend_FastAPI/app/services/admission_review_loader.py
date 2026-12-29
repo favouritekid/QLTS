@@ -146,7 +146,7 @@ def _profile_check(k: dict, fig: dict, *, duplicate: bool, area: Tuple[Optional[
 
 # ── dữ kiện học vụ / sàn / bảng chỉ tiêu — DÙNG CHUNG cho run (:func:`load_run_facts`) và E10 (:func:`load_floor_candidate_facts`) ──
 #: Bộ đếm rỗng — học vụ không có trong kết quả đếm (và E10, vốn không đếm).
-NO_USAGE: Mapping[str, int] = {"publish_count": 0, "approved_count": 0, "used": 0}
+NO_USAGE: Mapping[str, int] = {"publish_count": 0, "approved_count": 0, "used": 0, "held": 0}
 
 
 async def read_floors(conn: AsyncConnection, session_id: int) -> Dict[int, Decimal]:

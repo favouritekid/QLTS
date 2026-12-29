@@ -35,7 +35,7 @@ function bang(over: Partial<QuotaTableOut> = {}): QuotaTableOut {
         code: "N1",
         name: "Nhóm thử",
         ceiling: 120,
-        usage: { publish_count: 2, approved_count: 3, used: 4 },
+        usage: { publish_count: 2, approved_count: 3, used: 4, held: 1 },
         members: [
           { offering_academic_info_id: 11, offering_id: 1, major_code: "M1", major_name: "Ngành Một", offering_type: null, annual_admission_quota: null },
           { offering_academic_info_id: 12, offering_id: 2, major_code: "M2", major_name: "Ngành Hai", offering_type: null, annual_admission_quota: 0 },

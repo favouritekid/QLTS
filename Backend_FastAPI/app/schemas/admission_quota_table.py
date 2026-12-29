@@ -83,6 +83,7 @@ class GroupUsageOut(BaseModel):
     publish_count: int
     approved_count: int
     used: int
+    held: int = Field(..., description="Số em đang giữ chỗ ở lần xét đã khoá, đã nằm trong used")
 
 
 class QuotaGroupMemberOut(BaseModel):

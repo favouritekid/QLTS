@@ -611,19 +611,25 @@ def _sum_of_groups(grouped) -> Any:
 
 
 def _usage(row) -> Dict[str, int]:
-    """Ba số của một dòng kết quả đếm, đọc cột THEO TÊN và không tính lại — câu SQL thêm cột hay đổi thứ tự cột thì số không lệch."""
-    return {"publish_count": int(row.publish_count), "approved_count": int(row.approved_count), "used": int(row.used)}
+    """Bốn số của một dòng kết quả đếm, đọc cột THEO TÊN và không tính lại — câu SQL thêm cột hay đổi thứ tự cột thì số không lệch."""
+    return {
+        "publish_count": int(row.publish_count),
+        "approved_count": int(row.approved_count),
+        "used": int(row.used),
+        "held": int(row.held),
+    }
 
 
 async def count_by_group(db: AsyncSession, *, group_id: int) -> Dict[str, int]:
     """GĐ2-A (đặc tả GĐ2 bản 3 §6; ca biên B21): số chỗ đã dùng của MỘT nhóm ngành — ``{"publish_count", "approved_count",
-    "used"}``, ba số nguyên không âm. Nhóm không có, hoặc không thành viên ⇒ ba số 0.
+    "used", "held"}``, bốn số nguyên không âm. Nhóm không có, hoặc không thành viên ⇒ bốn số 0.
 
     * ``publish_count`` / ``approved_count`` (để đối chiếu): Σ cách đếm công bố / Σ cách đếm Phê duyệt cũ trên các học vụ thành viên —
       mỗi phần là ĐÚNG phép đếm của :func:`count_by_academic_info` / :func:`count_by_offering_year` cho từng thành viên, cộng lại.
     * ``used``: số EM KHÁC NHAU chiếm chỗ ở nhóm (:func:`_distinct_profiles`) — em tính ở hai ngành cùng nhóm thì nhóm tính MỘT.
+    * ``held``: trong số ấy, bao nhiêu em mới chỉ đang giữ chỗ ở lần xét đã khoá (Phần C). Đã nằm trong ba số kia, đừng cộng thêm.
 
-    MỘT câu SQL (F260): mọi phần của ba số là câu con vô hướng của một câu ngoài ⇒ một ảnh chụp READ COMMITTED; không có ca một em
+    MỘT câu SQL (F260): mọi phần của bốn số là câu con vô hướng của một câu ngoài ⇒ một ảnh chụp READ COMMITTED; không có ca một em
     chuyển giữa ba phần A, B, C xen vào hai câu đếm. Không khoá: nơi gọi khoá nếu cần (chốt trần nhóm khoá dòng nhóm trước khi đếm)."""
     m = models.AdmissionQuotaGroupMember
     oai = models.OfferingAcademicInfo
@@ -665,6 +671,7 @@ async def count_by_group(db: AsyncSession, *, group_id: int) -> Dict[str, int]:
                     ).label("publish_count"),
                     (_sc(branches.approved) + _sc(decided_offering) + _sc(held_offering)).label("approved_count"),
                     _sc(_distinct_profiles(*branches)).label("used"),
+                    _sc(branches.held).label("held"),
                 )
             )
         ).one()
@@ -681,13 +688,13 @@ async def count_by_academic_infos(
     db: AsyncSession, *, academic_info_ids: Sequence[int]
 ) -> Dict[int, Dict[str, int]]:
     """GĐ2-B (đặc tả GĐ2-B bản 4 §7.1, F260): số chỗ đã dùng của TỪNG học vụ trong ``academic_info_ids`` bằng MỘT câu SQL (một
-    ảnh chụp) — ``{id học vụ: {"publish_count", "approved_count", "used"}}``, ba số nguyên không âm.
+    ảnh chụp) — ``{id học vụ: {"publish_count", "approved_count", "used", "held"}}``, bốn số nguyên không âm.
 
     ``publish_count`` / ``approved_count`` của mỗi học vụ là ĐÚNG phép đếm của :func:`count_by_academic_info` (công bố) và
     :func:`count_by_offering_year` (Phê duyệt cũ, theo ngành + năm CỦA học vụ) — cùng các phần ``_part_a_*`` / ``_part_b`` /
     ``_part_c``, ghép như :func:`count_by_group` (câu con vô hướng TƯƠNG QUAN theo dòng ``offering_academic_info``). ``used``: số EM
-    KHÁC NHAU chiếm chỗ ở học vụ (:func:`_distinct_profiles`). Test khoá bằng nhau với hai hàm ấy và với ``count_by_group`` (nhóm một
-    thành viên).
+    KHÁC NHAU chiếm chỗ ở học vụ (:func:`_distinct_profiles`); ``held``: trong số ấy, bao nhiêu em đang giữ chỗ. Test khoá bằng nhau
+    với hai hàm ấy và với ``count_by_group`` (nhóm một thành viên).
 
     Danh sách rỗng ⇒ ``{}``, không chạy câu nào. Học vụ không có trong CSDL ⇒ vắng khoá. Không khoá; không lọc học vụ đã xoá (nơi gọi
     quyết). Câu báo dòng bộ thiếu khoá đếm chạy như hai hàm gốc (lớp phụ, chỉ ghi log)."""
@@ -703,9 +710,9 @@ async def count_by_academic_infos(
 
 def academic_infos_count_statement(academic_info_ids: Sequence[int]):
     """Câu SQL DUY NHẤT của :func:`count_by_academic_infos` (tách để test biên dịch được, không cần CSDL): mỗi học vụ một dòng, xếp
-    theo id, bốn cột có nhãn ``academic_info_id``, ``publish_count``, ``approved_count``, ``used``. Mỗi câu con vô hướng TƯƠNG QUAN ở
-    ĐÚNG cấp của nó với dòng ``offering_academic_info`` ngoài cùng (``correlate(oai)``); ``used`` là hợp của nhiều nhánh nên TỪNG
-    nhánh tự khai (:func:`_distinct_profiles`).
+    theo id, năm cột có nhãn ``academic_info_id``, ``publish_count``, ``approved_count``, ``used``, ``held``. Mỗi câu con vô hướng TƯƠNG
+    QUAN ở ĐÚNG cấp của nó với dòng ``offering_academic_info`` ngoài cùng (``correlate(oai)``); ``used`` là hợp của nhiều nhánh nên
+    TỪNG nhánh tự khai (:func:`_distinct_profiles`).
 
     Codex 22-11 lượt 2 B-P5: bản trước đặt điều kiện học vụ của phần hồ sơ kiểu cũ trong câu con ``IN (SELECT path.id …)`` lồng
     THÊM một cấp ⇒ câu ấy không tương quan, ``FROM admission_path, offering_academic_info`` (tích Descartes) ⇒ một hồ sơ kiểu cũ ở
@@ -732,6 +739,7 @@ def academic_infos_count_statement(academic_info_ids: Sequence[int]):
             ).label("publish_count"),
             (_sc(branches.approved) + _sc(branches.decided_by_offering) + _sc(held_offering)).label("approved_count"),
             _sc(_distinct_profiles(*branches, correlate_to=oai)).label("used"),
+            _sc(branches.held).label("held"),
         )
         .where(oai.id.in_(ids))
         .order_by(oai.id)
