@@ -27,9 +27,11 @@ import {
   CONFIG_CHANGED_BANNER,
   CONFIG_CHANGED_FACT,
   FROZEN_MESSAGE,
+  LOCKED_BANNER,
   NO_DONE_RUN,
   RATE_LIMITED_MESSAGE,
   READ_NETWORK_MESSAGE,
+  REVIEW_DRAFT_NOTE,
   SESSION_NOT_FOUND_MESSAGE,
   WRITE_UNCERTAIN_MESSAGE,
   quotaTableDraftBanner,
@@ -518,5 +520,58 @@ describe("rà F01-4 — lý do huỷ đã gõ không mất khi E3 tải lại l�
     expect(await screen.findByTestId("lan-xet-tieu-de")).toHaveTextContent("Lần xét số 4")
     await moHopHuy()
     expect(screen.getByTestId("huy-ly-do")).toHaveValue("")
+  })
+})
+
+/**
+ * Thanh nút và lần xét đã khoá.
+ * Biến thể phá: thao tác lạ vẽ thành "Kiểm hồ sơ" ⇒ ca thứ nhất ĐỎ; coi mọi trạng thái khác nháp là đã huỷ ⇒ ca thứ hai ĐỎ.
+ */
+describe("M2 — thao tác có nút ở chỗ khác, lần xét đã khoá", () => {
+  it("edit_caps, adjust, select không lên thanh nút và không thành nút 'Kiểm hồ sơ'", async () => {
+    mayChuE3([json(sessionGia({ available_actions: ["edit_caps", "adjust", "select", "cancel"] }))])
+    await moChiTiet()
+    const thanh = await screen.findByTestId("thanh-nut")
+    expect(Array.from(thanh.querySelectorAll("button")).map((b) => b.textContent)).toEqual(["Huỷ lần xét"])
+  })
+
+  it("đã khoá: ai khoá, băng đã khoá; không câu lần xét nháp, không câu đã huỷ; cờ đã đổi chỉ nêu sự thật", async () => {
+    mayChuE3([
+      json(
+        sessionGia({
+          status: "locked",
+          available_actions: [],
+          locked_by_user_id: 1,
+          locked_by_full_name: "<người khoá>",
+          locked_at: "2026-12-29T03:00:00Z",
+          latest_run: runSummaryGia({ config_changed_since_run: true }),
+        }),
+      ),
+    ])
+    await moChiTiet()
+    expect(await screen.findByTestId("lan-xet-khoa")).toHaveTextContent("Khoá bởi <người khoá> lúc")
+    expect(screen.getByTestId("bang-da-khoa")).toHaveTextContent(LOCKED_BANNER)
+    expect(screen.queryByTestId("lan-xet-mo-khoa")).toBeNull()
+    expect(screen.queryByTestId("bang-da-huy")).toBeNull()
+    expect(screen.queryByText(REVIEW_DRAFT_NOTE)).toBeNull()
+    expect(screen.getByTestId("bang-cau-hinh-doi").textContent).toBe(CONFIG_CHANGED_FACT)
+  })
+
+  it("đã từng mở khoá ⇒ ai mở, lý do", async () => {
+    mayChuE3([
+      json(
+        sessionGia({
+          unlocked_by_user_id: 2,
+          unlocked_by_full_name: "<người mở>",
+          unlocked_at: "2026-12-29T04:00:00Z",
+          unlock_reason: "<lý do>",
+        }),
+      ),
+    ])
+    await moChiTiet()
+    const dong = await screen.findByTestId("lan-xet-mo-khoa")
+    expect(dong).toHaveTextContent("Mở khoá bởi <người mở> lúc")
+    expect(dong).toHaveTextContent("lý do: <lý do>")
+    expect(screen.queryByTestId("bang-da-khoa")).toBeNull()
   })
 })

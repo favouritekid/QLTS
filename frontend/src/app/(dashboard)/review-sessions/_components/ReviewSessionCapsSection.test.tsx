@@ -1,0 +1,265 @@
+/**
+ * Thẻ "Số em theo Quyết định" và khối "Em đã bỏ khỏi danh sách", dựng qua ĐÚNG `[sessionId]/page.tsx`, máy chủ giả MSW.
+ *
+ * Biến thể phá: người không phải Admin vẫn gọi `GET caps`; thiếu trình độ cạnh tên ngành; `matches = null` bị coi là lệch; `version`
+ * lấy từ trang thay vì từ bản `caps`; 409 làm mất chữ đã gõ; "Sửa dấu" hiện khi `can_correct_mark` sai.
+ */
+import { fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { http, HttpResponse } from "msw"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+import { MEMBER_STALE } from "@/lib/review-sessions/member-messages"
+import { PAPER_FROM_REMOVED } from "@/lib/review-sessions/outcome-messages"
+import { mocCoMenu } from "@/test/navigation-test-helpers"
+import { server } from "@/test/mocks/server"
+import { chanRequestRo } from "@/test/review-sessions-msw"
+import {
+  RS,
+  capRowGia,
+  capTotalsGia,
+  capsGia,
+  memberPageGia,
+  removedMemberGia,
+  sessionDanhSachGia,
+} from "@/test/mocks/review-sessions-data"
+import { renderApp } from "@/test/review-sessions-render"
+import { resolveServerTree } from "@/test/server-component"
+
+import ReviewSessionDetailPage from "../[sessionId]/page"
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  usePathname: () => "/review-sessions/3",
+  notFound: () => {
+    throw new Error("NEXT_NOT_FOUND")
+  },
+}))
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+
+beforeEach(() => {
+  mocCoMenu()
+})
+afterEach(() => server.resetHandlers())
+
+chanRequestRo()
+
+/** E3, M1, GET caps giả. `trang.loi` đặt `true` ⇒ E3 trả 429. */
+function mayChu(session: Record<string, unknown> = sessionDanhSachGia(), ...chuoiCaps: Record<string, unknown>[]) {
+  const dem = { caps: 0, loi: false }
+  const chuoi = chuoiCaps.length ? chuoiCaps : [capsGia()]
+  server.use(
+    http.get(`${RS}/3`, () => (dem.loi ? HttpResponse.json({}, { status: 429 }) : HttpResponse.json(session))),
+    http.post(`${RS}/3/members/search`, () => HttpResponse.json(memberPageGia())),
+    http.get(`${RS}/3/members`, () => HttpResponse.json(memberPageGia())),
+    http.get(`${RS}/3/caps`, () => {
+      dem.caps += 1
+      return HttpResponse.json(chuoi[Math.min(dem.caps, chuoi.length) - 1])
+    }),
+  )
+  return dem
+}
+
+async function moTrang() {
+  return renderApp(await resolveServerTree(ReviewSessionDetailPage({ params: Promise.resolve({ sessionId: "3" }) })))
+}
+
+/** Bắt thân của `PUT caps`; trả danh sách thân đã gửi. */
+function batPut(traLoi: () => Response = () => HttpResponse.json(capsGia({ session_version: 3 }))): unknown[] {
+  const than: unknown[] = []
+  server.use(
+    http.put(`${RS}/3/caps`, async ({ request }) => {
+      than.push(await request.json())
+      return traLoi()
+    }),
+  )
+  return than
+}
+
+const go = (testId: string, value: string) => fireEvent.change(screen.getByTestId(testId), { target: { value } })
+
+async function moBanSoan() {
+  fireEvent.click(await screen.findByTestId("so-em-sua"))
+  await screen.findByTestId("so-em-soan")
+}
+
+describe("thẻ số em — xem", () => {
+  it("tên thẻ theo Quyết định cũ; ngành kèm trình độ; số trong danh sách; dòng tổng", async () => {
+    mayChu()
+    await moTrang()
+    const dong = await screen.findByTestId("so-em-nganh-41")
+    expect(screen.getByTestId("so-em")).toHaveTextContent("Số em theo Quyết định")
+    expect(dong).toHaveTextContent("<mã> — <tên ngành> (Cao đẳng)")
+    expect(dong).toHaveTextContent("đang có 2 em, đã bỏ 1 em")
+    expect(screen.getByTestId("so-em-tong").textContent).toBe("Cộng 3 em, danh sách có 2 em, đã bỏ có lý do 1 em.")
+    expect(screen.queryByTestId("so-em-lech-tong")).toBeNull()
+  })
+
+  it("chưa nhập khác 0; lệch đánh dấu bằng chữ; có em đưa nhầm; dòng ngành không còn hợp lệ", async () => {
+    mayChu(
+      sessionDanhSachGia(),
+      capsGia({
+        rows: [capRowGia({ max_admissions: null, differs: true }), capRowGia({ offering_academic_info_id: 42, max_admissions: 0 })],
+        paper_only: [{ major_label: "<tên trên giấy>", max_admissions: 4, from_removed_major: true }],
+        other_on_paper: { paper_total: 4, in_list: 1, removed_counted: 0, differs: true },
+        totals: capTotalsGia({ removed_as_mistake: 2, matches: false }),
+      }),
+    )
+    await moTrang()
+    expect(await screen.findByTestId("so-em-nganh-41")).toHaveTextContent("Chưa nhập")
+    expect(screen.getByTestId("so-em-lech-41")).toHaveTextContent("Lệch")
+    expect(within(screen.getByTestId("so-em-nganh-42")).getAllByRole("cell")[1].textContent).toBe("0")
+    expect(screen.getByTestId("so-em-nganh-khac")).toHaveTextContent(PAPER_FROM_REMOVED)
+    expect(screen.getByTestId("so-em-lech-nganh-khac")).toHaveTextContent("Lệch")
+    expect(screen.getByTestId("so-em-tong")).toHaveTextContent("và 2 em đưa nhầm, không tính.")
+    expect(screen.getByTestId("so-em-lech-tong")).toBeInTheDocument()
+  })
+
+  it("không có Quyết định cũ: đổi tên thẻ, ẩn khối ngành khác, không so tổng", async () => {
+    mayChu(
+      sessionDanhSachGia({ old_decision: null }),
+      capsGia({ has_old_decision: false, totals: capTotalsGia({ compared: false, matches: null }) }),
+    )
+    await moTrang()
+    await screen.findByTestId("so-em-bang")
+    expect(screen.getByTestId("so-em")).toHaveTextContent("Số tối đa từng ngành")
+    expect(screen.queryByTestId("so-em-nganh-khac")).toBeNull()
+    expect(screen.queryByTestId("so-em-lech-tong")).toBeNull()
+  })
+
+  it("người không phải Admin (can_view_runs sai) ⇒ không thẻ, không gọi GET caps", async () => {
+    const dem = mayChu(sessionDanhSachGia({ can_view_runs: false, available_actions: [] }))
+    await moTrang()
+    await screen.findByTestId("chot-bang-nganh")
+    expect(screen.queryByTestId("so-em")).toBeNull()
+    expect(dem.caps).toBe(0)
+  })
+
+  it("phản hồi caps không cho edit_caps ⇒ không nút sửa", async () => {
+    mayChu(sessionDanhSachGia(), capsGia({ available_actions: ["edit_members"] }))
+    await moTrang()
+    await screen.findByTestId("so-em-bang")
+    expect(screen.queryByTestId("so-em-sua")).toBeNull()
+  })
+})
+
+describe("thẻ số em — soạn", () => {
+  it("thân gửi đúng từng khoá, version của bản caps (không phải của trang)", async () => {
+    mayChu(sessionDanhSachGia({ version: 2 }), capsGia({ session_version: 7 }))
+    const than = batPut()
+    await moTrang()
+    await moBanSoan()
+    go("so-em-o-41", "5")
+    go("so-em-them-nganh", "57")
+    go("so-em-o-57", "0")
+    fireEvent.click(screen.getByTestId("so-em-them-dong"))
+    go("so-em-ten-0", "  Ngành trên giấy ")
+    go("so-em-so-0", "2")
+    fireEvent.click(screen.getByTestId("so-em-luu"))
+    await waitFor(() => expect(than).toHaveLength(1))
+    expect(than[0]).toEqual({
+      version: 7,
+      caps: [
+        { offering_academic_info_id: 41, max_admissions: 5 },
+        { offering_academic_info_id: 57, max_admissions: 0 },
+      ],
+      paper_only: [{ major_label: "Ngành trên giấy", max_admissions: 2 }],
+    })
+    await waitFor(() => expect(screen.queryByTestId("so-em-soan")).toBeNull())
+  })
+
+  it("chữ không phải số ⇒ báo ngay dưới ô, khoá Lưu", async () => {
+    mayChu()
+    await moTrang()
+    await moBanSoan()
+    go("so-em-o-41", "ba")
+    expect(screen.getByTestId("so-em-o-loi-41")).toBeInTheDocument()
+    expect(screen.getByTestId("so-em-luu")).toBeDisabled()
+  })
+
+  it("409: hiện câu, giữ chữ, ngành người khác vừa thêm hiện ra; chỉ nút đè mới gửi version mới", async () => {
+    const moi = capsGia({ session_version: 3, rows: [capRowGia(), capRowGia({ offering_academic_info_id: 60, max_admissions: 7 })] })
+    mayChu(sessionDanhSachGia(), capsGia(), moi)
+    const than = batPut(() =>
+      HttpResponse.json({ error_code: "REVIEW_SESSION_STALE", reason_code: "review_session_stale", detail: "<câu>" }, { status: 409 }),
+    )
+    await moTrang()
+    await moBanSoan()
+    go("so-em-o-41", "5")
+    fireEvent.click(screen.getByTestId("so-em-luu"))
+    expect(await screen.findByTestId("so-em-loi")).toHaveTextContent(MEMBER_STALE)
+    expect(await screen.findByTestId("so-em-o-60")).toHaveValue("7")
+    expect(screen.getByTestId("so-em-o-41")).toHaveValue("5")
+    expect(than).toHaveLength(1)
+    await waitFor(() => expect(screen.getByTestId("so-em-luu-de")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("so-em-luu-de"))
+    await waitFor(() => expect(than).toHaveLength(2))
+    expect(than[1]).toEqual({
+      version: 3,
+      caps: [
+        { offering_academic_info_id: 41, max_admissions: 5 },
+        { offering_academic_info_id: 60, max_admissions: 7 },
+      ],
+      paper_only: [],
+    })
+  })
+
+  it("trang tải lại lỗi rồi được ⇒ chữ đã gõ còn nguyên", async () => {
+    const dem = mayChu()
+    await moTrang()
+    await moBanSoan()
+    go("so-em-o-41", "5")
+    dem.loi = true
+    fireEvent.click(screen.getByTestId("lan-xet-tai-lai"))
+    await screen.findByTestId("lan-xet-loi")
+    dem.loi = false
+    fireEvent.click(screen.getByTestId("lan-xet-tai-lai"))
+    expect(await screen.findByTestId("so-em-o-41")).toHaveValue("5")
+  })
+})
+
+describe("em đã bỏ khỏi danh sách", () => {
+  it("không em nào ⇒ ẩn khối", async () => {
+    mayChu(sessionDanhSachGia(), capsGia({ removed_members: [] }))
+    await moTrang()
+    await screen.findByTestId("so-em-bang")
+    expect(screen.queryByTestId("em-da-bo")).toBeNull()
+  })
+
+  it("nhãn đưa nhầm; nút Sửa dấu chỉ khi can_correct_mark", async () => {
+    mayChu(
+      sessionDanhSachGia(),
+      capsGia({
+        removed_members: [
+          removedMemberGia(),
+          removedMemberGia({ member_id: 503, profile_id: 133, removed_as_mistake: true, can_correct_mark: false }),
+        ],
+      }),
+    )
+    await moTrang()
+    await screen.findByTestId("em-da-bo")
+    expect(screen.getByTestId("em-da-bo-502")).toHaveTextContent("<lý do>")
+    expect(screen.getByTestId("sua-dau-502")).toBeInTheDocument()
+    expect(screen.queryByTestId("sua-dau-503")).toBeNull()
+    expect(screen.getByTestId("em-da-bo-nham-503")).toHaveTextContent("Đưa nhầm")
+    expect(screen.queryByTestId("em-da-bo-nham-502")).toBeNull()
+  })
+
+  it("chọn đúng dấu đang có ⇒ khoá; thân gửi đúng từng khoá", async () => {
+    mayChu()
+    const than: unknown[] = []
+    server.use(
+      http.post(`${RS}/3/members/502/removal-mark`, async ({ request }) => {
+        than.push(await request.json())
+        return HttpResponse.json(sessionDanhSachGia({ version: 3 }))
+      }),
+    )
+    await moTrang()
+    fireEvent.click(await screen.findByTestId("sua-dau-502"))
+    go("dau-ly-do", " nhập trùng ")
+    expect(screen.getByTestId("dau-xac-nhan")).toBeDisabled()
+    fireEvent.click(screen.getByTestId("dau-nham"))
+    fireEvent.click(screen.getByTestId("dau-xac-nhan"))
+    await waitFor(() => expect(than).toHaveLength(1))
+    expect(than[0]).toEqual({ version: 2, as_mistake: true, reason: "nhập trùng" })
+  })
+})
