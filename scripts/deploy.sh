@@ -857,9 +857,12 @@ _dcg_cid_theo_ten() {
 #
 # Người vận hành gọi trên VPS (deploy.yml không forward hai biến này — cố ý):
 #   cd /opt/qlts && <đưa cây tới commit SỬA> && \
-#   SHA_MONG_DOI=<40 hex commit sửa> QLTS_DI_TIEP_SAU_MIGRATE_DO=1 \
-#   QLTS_DI_TIEP_TU=backups/deploy_<TS>.trang-thai bash scripts/deploy.sh
-# Trap của lượt đỏ in sẵn đúng lệnh này với đường dẫn thật.
+#   SHA_MONG_DOI=<40 hex commit sửa> QLTS_G2_TRIEN_KHAI_NGUOI_ENABLED=true \
+#   QLTS_DI_TIEP_SAU_MIGRATE_DO=1 QLTS_DI_TIEP_TU=backups/deploy_<TS>.trang-thai \
+#   bash scripts/deploy.sh
+# Trap của lượt đỏ in sẵn đúng lệnh này với đường dẫn thật. Cờ G2 là bắt buộc: backend đang dừng nên cổng G2 ở
+# Step 2b không có gì để hỏi, thiếu cờ thì nó từ chối. Backend đang chạy thì cờ không được đọc tới, và G3 vẫn kiểm
+# backend mới.
 _DI_TIEP=0
 _DT_COMPOSE="docker compose -f docker-compose.yml --profile production --env-file .env.production"
 _DT_TT_CU=""
@@ -2694,7 +2697,7 @@ _dcg_huong_dan() {
     esac
     if [ -n "$tt_nguon" ]; then
         warn "   3. Ưu tiên ĐI TIẾP (KHÔNG bật mã cũ, CSDL giữ nguyên, KHÔNG mất ghi nào): sửa nguyên nhân, đưa cây tới commit SỬA, rồi TRÊN VPS chạy đúng lệnh:"
-        warn "      SHA_MONG_DOI=<40 hex commit sửa> QLTS_DI_TIEP_SAU_MIGRATE_DO=1 QLTS_DI_TIEP_TU=$tt_nguon bash scripts/deploy.sh"
+        warn "      SHA_MONG_DOI=<40 hex commit sửa> QLTS_G2_TRIEN_KHAI_NGUOI_ENABLED=true QLTS_DI_TIEP_SAU_MIGRATE_DO=1 QLTS_DI_TIEP_TU=$tt_nguon bash scripts/deploy.sh"
         warn "      Lệnh tự kiểm trước mọi thay đổi và TỪ CHỐI nếu: có container đang chạy, CID ghi nhận mất/không exited/đã chạy lại, one-off alembic còn chạy, pha không phải dừng-sau-migration, nginx khác CID ghi nhận."
     else
         warn "   3. Đường ĐI TIẾP KHÔNG áp dụng ở pha '$_DCG_PHA' (migration chưa chạy): điều tra theo trạng thái đo ở trên."

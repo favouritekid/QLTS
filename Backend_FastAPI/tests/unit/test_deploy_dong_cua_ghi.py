@@ -1119,19 +1119,25 @@ def _pha_cua(tep: Path) -> list[str]:
 @_bo_qua_neu_khong_posix
 def test_v4_trap_in_dung_lenh_di_tiep_va_lenh_ay_dua_he_thong_len(tmp_path: Path) -> None:
     import re
+    import shutil
 
     goc = _san_khau_hai_luot(tmp_path)
+    # Hợp đồng menu THẬT của kho: số 0 của sân khấu làm cổng G2 không hỏi gì, và lệnh in ra bị G2 từ chối cũng không ai thấy.
+    shutil.copy(_DEPLOY.parents[1] / "frontend" / "nav-contract.json", goc / "frontend" / "nav-contract.json")
     ra1 = _ra(_luot_do(goc))
-    m = re.search(r"QLTS_DI_TIEP_SAU_MIGRATE_DO=1 QLTS_DI_TIEP_TU=(\S+) bash scripts/deploy\.sh", ra1)
+    m = re.search(r"SHA_MONG_DOI=<40 hex commit sửa> ((?:[A-Z0-9_]+=\S+ )+)bash scripts/deploy\.sh", ra1)
     assert m, f"trap không in lệnh đi tiếp:\n{ra1[-2500:]}"
-    assert m.group(1) == str(_tt(goc, _TS_DO)), f"lệnh in sai tệp trạng thái: {m.group(1)}"
-    # Chạy ĐÚNG đường dẫn trap in ra.
-    ket, n0 = _luot_tiep(goc, QLTS_DI_TIEP_TU=m.group(1))
+    bien = dict(b.split("=", 1) for b in m[1].split())
+    assert bien.get("QLTS_DI_TIEP_TU") == str(_tt(goc, _TS_DO)), f"lệnh in sai tệp trạng thái: {bien}"
+    # Chạy ĐÚNG các biến trap in ra, không thêm biến nào.
+    khong_san = {"QLTS_DI_TIEP_SAU_MIGRATE_DO": None, "QLTS_DI_TIEP_TU": None}
+    ket, n0 = _luot_tiep(goc, **{"SHA_MONG_DOI": "1" * 40, **khong_san, **bien})
     ra = _ra(ket)
     assert ket.returncode == 0, ra[-3000:]
+    assert "[G2] backend KHÔNG chạy — đi tiếp theo cờ" in ra, "lượt này không đi qua cổng G2 thì không canh được cờ của nó"
     assert _pha_cua(_tt(goc, _TS_TIEP)) == ["chua_dong", "da_dong", "dang_migrate", "da_migrate", "buoc8", "xong"]
     tt2 = _tt(goc, _TS_TIEP).read_text(encoding="utf-8")
-    assert f"di_tiep_tu\t{m.group(1)}" in tt2
+    assert f"di_tiep_tu\t{bien['QLTS_DI_TIEP_TU']}" in tt2
     goi = _cac_loi_goi(goc)[n0:]
     assert not any(g["args"][:1] == ["stop"] for g in goi), "đi tiếp mà vẫn `docker stop` — ba service đã dừng từ lượt đỏ"
     assert _lenh_mo_lai_cu(goc, n0) == [], f"đi tiếp mà bật mã CŨ: {_lenh_mo_lai_cu(goc, n0)}"
