@@ -25,6 +25,7 @@ import {
   SEARCH_FROZEN,
   SEARCH_PERSONAL_NUMBER,
 } from "@/lib/review-sessions/member-messages"
+import { decisionSourceLabel } from "@/lib/review-selections/messages"
 import { describeReviewSessionError } from "@/lib/review-sessions/messages"
 import { downloadBlob } from "@/lib/utils/download-blob"
 import { MEMBER_PAGE_SIZE_DEFAULT, MEMBER_QUERY_MAX_LENGTH, type ReviewMember } from "@/lib/zod/review-sessions"
@@ -56,7 +57,7 @@ function ownerLabels(m: ReviewMember): string[] {
 
 /**
  * S1 — bảng kiểm của lần xét `list` (M1 + tải M3), theo phác thảo owner: số đạt / tổng, bốn ô đếm bấm để lọc, bảng "Hồ sơ · Kết quả ·
- * Còn thiếu gì · Ai xử lý · Chi tiết" (màn hẹp: cột "Ai xử lý" gộp vào "Còn thiếu gì"), tìm, lọc, phân trang.
+ * Kết quả cuối · Còn thiếu gì · Ai xử lý · Chi tiết" (màn hẹp: "Kết quả cuối" gộp vào "Kết quả", "Ai xử lý" vào "Còn thiếu gì"), tìm, lọc, phân trang.
  *
  * Thin client: mọi số (`passed_total`, `counts`, `member_count` của nhóm), câu, băng `notice`, `can_export` là của máy chủ. Tải lỗi
  * ⇒ hiện LỖI, không vẽ số / dòng cũ. Thanh lọc luôn ở trên màn (đổi bộ lọc = đổi khoá truy vấn ⇒ "đang tải" chỉ ở phần dữ liệu).
@@ -143,6 +144,7 @@ export function MemberListSection({
           <TableRow>
             <TableHead>Hồ sơ</TableHead>
             <TableHead>Kết quả</TableHead>
+            <TableHead className="hidden md:table-cell">Kết quả cuối</TableHead>
             <TableHead>Còn thiếu gì</TableHead>
             <TableHead className="hidden md:table-cell">Ai xử lý</TableHead>
             <TableHead>Chi tiết</TableHead>
@@ -151,6 +153,7 @@ export function MemberListSection({
         <TableBody>
           {data.items.map((m) => {
             const owners = ownerLabels(m)
+            const source = decisionSourceLabel(m.decision_source)
             return (
               <TableRow key={m.member_id} data-testid={`em-${m.member_id}`}>
                 <TableCell>
@@ -159,6 +162,14 @@ export function MemberListSection({
                 </TableCell>
                 <TableCell data-testid={`em-${m.member_id}-ket-qua`}>
                   <Badge variant="outline">{m.result_label}</Badge>
+                  <span className="mt-1 block text-xs text-muted-foreground md:hidden">
+                    Kết quả cuối: {m.outcome_label ?? "—"}
+                    {source !== null ? ` · ${source}` : ""}
+                  </span>
+                </TableCell>
+                <TableCell className="hidden md:table-cell" data-testid={`em-${m.member_id}-cuoi`}>
+                  <span className="block">{m.outcome_label ?? "—"}</span>
+                  {source !== null ? <span className="block text-xs text-muted-foreground">{source}</span> : null}
                 </TableCell>
                 <TableCell data-testid={`em-${m.member_id}-thieu`}>
                   {m.issues.length === 0 && m.warnings.length === 0 ? (

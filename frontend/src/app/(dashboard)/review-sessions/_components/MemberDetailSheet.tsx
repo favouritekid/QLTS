@@ -1,16 +1,25 @@
 "use client"
 
+import type { Dispatch, SetStateAction } from "react"
 import Link from "next/link"
+import { useIsMutating } from "@tanstack/react-query"
 import { Loader2 } from "lucide-react"
 import { toast } from "sonner"
 
+import type { AnswerDraft } from "@/components/admission-review/ReviewSelectionPicker"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Textarea } from "@/components/ui/textarea"
 import { formatDateTimeVN } from "@/lib/document-review/messages"
 import { useRemoveReviewMember, useReviewMember } from "@/lib/hooks/use-review-sessions"
-import { REMOVE_DONE, memberWriteErrorMessage } from "@/lib/review-sessions/member-messages"
+import {
+  REMOVE_AS_MISTAKE_HINT,
+  REMOVE_AS_MISTAKE_LABEL,
+  REMOVE_DONE,
+  memberWriteErrorMessage,
+} from "@/lib/review-sessions/member-messages"
 import { describeReviewSessionError } from "@/lib/review-sessions/messages"
 import { perChoiceStatusLabel, reasonLabel, scoreLabel } from "@/lib/review-sessions/row-labels"
 import {
@@ -18,14 +27,23 @@ import {
   codePointLength,
   type ReviewMemberIssue,
 } from "@/lib/zod/review-sessions"
+import type { SecretaryQuestion } from "@/lib/zod/review-selections"
 
+import type { AdjustmentDraft } from "./MemberAdjustmentSection"
+import { MemberDecisionSection } from "./MemberDecisionSection"
+import { ReselectNotice } from "./MemberPasteDialog"
 import { ReviewErrorAlert } from "./ReviewErrorAlert"
 
 /** Bản soạn dở ở khung chi tiết của MỘT em — do màn cha giữ (sống qua lúc trang tải lại lỗi). */
 export interface MemberDraft {
   memberId: number
-  reason: string
+  /** phần "Bỏ khỏi danh sách" đang mở */
+  remove: { reason: string; asMistake: boolean } | null
+  answers: Partial<Record<SecretaryQuestion, AnswerDraft>>
+  adjustment: AdjustmentDraft | null
 }
+
+const emptyDraft = (memberId: number): MemberDraft => ({ memberId, remove: null, answers: {}, adjustment: null })
 
 interface Props {
   sessionId: number
@@ -35,7 +53,8 @@ interface Props {
   version: number
   busy: boolean
   draft: MemberDraft | null
-  onDraftChange: (draft: MemberDraft | null) => void
+  /** nhận cả hàm cập nhật: ghi xong một phần không được đè chữ đang gõ ở phần khác */
+  onDraftChange: Dispatch<SetStateAction<MemberDraft | null>>
   onClose: () => void
 }
 
@@ -59,8 +78,8 @@ function Issues({ title, items, testId }: { title: string; items: ReviewMemberIs
 }
 
 /**
- * S1 — khung chi tiết MỘT em của lần xét `list` (M2): mục cần xử lý, cảnh báo, dòng của lượt kiểm (`row`, `null` khi chưa kiểm), bỏ em
- * có lý do (M6 — chỉ khi máy chủ trả `can_remove`). Không gọi `review-reasons` (Ban thư ký không có quyền): câu lý do của từng
+ * S1 — khung chi tiết MỘT em của lần xét `list` (M2): mục cần xử lý, cảnh báo, dòng của lượt kiểm (`row`, `null` khi chưa kiểm), kết quả
+ * cuối (`decision`, S2), bỏ em có lý do (M6 — chỉ khi máy chủ trả `can_remove`). Không gọi `review-reasons` (Ban thư ký không có quyền): câu lý do của từng
  * nguyện vọng lấy từ bảng câu sẵn có của giao diện.
  */
 export function MemberDetailSheet({ sessionId, memberId, version, busy, draft, onDraftChange, onClose }: Props) {
@@ -69,8 +88,17 @@ export function MemberDetailSheet({ sessionId, memberId, version, busy, draft, o
   const data = q.isError ? undefined : q.data
   const item = data?.item
   const row = data?.row ?? null
-  const removing = draft !== null && draft.memberId === memberId
-  const reason = removing ? draft.reason : ""
+  const own = draft !== null && draft.memberId === memberId ? draft : null
+  const removing = own?.remove ?? null
+  const reason = removing?.reason ?? ""
+  const asMistake = removing?.asMistake ?? false
+  // Đang gửi hoặc đang tải lại ⇒ lần ghi sau phải chờ `version`, `last_selection_id` mới.
+  const sending = useIsMutating() > 0
+  const locked = busy || q.isFetching || sending
+  const change = (patch: (current: MemberDraft) => MemberDraft) => {
+    if (memberId === null) return
+    onDraftChange((previous) => patch(previous?.memberId === memberId ? previous : emptyDraft(memberId)))
+  }
   const length = codePointLength(reason.trim())
   const reasonOk = length >= 1 && length <= MEMBER_REMOVE_REASON_MAX_LENGTH
 
@@ -83,7 +111,7 @@ export function MemberDetailSheet({ sessionId, memberId, version, busy, draft, o
   const submit = () => {
     if (memberId === null || !reasonOk) return
     remove.mutate(
-      { memberId, body: { reason: reason.trim(), version } },
+      { memberId, body: { reason: reason.trim(), version, ...(asMistake ? { as_mistake: true } : {}) } },
       {
         onSuccess: () => {
           toast.success(REMOVE_DONE)
@@ -150,8 +178,29 @@ export function MemberDetailSheet({ sessionId, memberId, version, busy, draft, o
                 </section>
               ) : null}
 
+              {data.decision !== null ? (
+                <MemberDecisionSection
+                  key={item.member_id}
+                  sessionId={sessionId}
+                  detail={data}
+                  decision={data.decision}
+                  busy={locked}
+                  answers={own?.answers ?? {}}
+                  onAnswerChange={(question, answer) =>
+                    change((current) => {
+                      const answers = { ...current.answers }
+                      if (answer === null) delete answers[question]
+                      else answers[question] = answer
+                      return { ...current, answers }
+                    })
+                  }
+                  adjustmentDraft={own?.adjustment ?? null}
+                  onAdjustmentChange={(adjustment) => change((current) => ({ ...current, adjustment }))}
+                />
+              ) : null}
+
               {item.can_remove ? (
-                removing ? (
+                removing !== null ? (
                   <div className="space-y-2">
                     <Label htmlFor="bo-ly-do">Lý do bỏ hồ sơ (bắt buộc)</Label>
                     <Textarea
@@ -159,20 +208,42 @@ export function MemberDetailSheet({ sessionId, memberId, version, busy, draft, o
                       data-testid="bo-ly-do"
                       value={reason}
                       disabled={remove.isPending}
-                      onChange={(e) => onDraftChange({ memberId: item.member_id, reason: e.target.value })}
+                      onChange={(e) => change((current) => ({ ...current, remove: { reason: e.target.value, asMistake } }))}
                     />
                     <p className="text-xs text-muted-foreground">
                       Tối đa {MEMBER_REMOVE_REASON_MAX_LENGTH} ký tự ({length}/{MEMBER_REMOVE_REASON_MAX_LENGTH}).
                     </p>
+                    <div className="flex items-center gap-2">
+                      <Checkbox
+                        id="bo-dua-nham"
+                        data-testid="bo-dua-nham"
+                        checked={asMistake}
+                        disabled={remove.isPending}
+                        aria-describedby="bo-dua-nham-giai-thich"
+                        onCheckedChange={(checked) =>
+                          change((current) => ({ ...current, remove: { reason, asMistake: checked === true } }))
+                        }
+                      />
+                      <Label htmlFor="bo-dua-nham">{REMOVE_AS_MISTAKE_LABEL}</Label>
+                    </div>
+                    <p id="bo-dua-nham-giai-thich" className="text-xs text-muted-foreground">
+                      {REMOVE_AS_MISTAKE_HINT}
+                    </p>
+                    <ReselectNotice sessionId={sessionId} />
                     <div className="flex flex-wrap gap-2">
-                      <Button type="button" variant="outline" onClick={() => onDraftChange(null)} disabled={remove.isPending}>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => change((current) => ({ ...current, remove: null }))}
+                        disabled={remove.isPending}
+                      >
                         Không bỏ
                       </Button>
                       <Button
                         type="button"
                         variant="destructive"
                         onClick={submit}
-                        disabled={!reasonOk || remove.isPending || busy}
+                        disabled={!reasonOk || locked}
                         data-testid="bo-xac-nhan"
                       >
                         {remove.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
@@ -184,7 +255,7 @@ export function MemberDetailSheet({ sessionId, memberId, version, busy, draft, o
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={() => onDraftChange({ memberId: item.member_id, reason: "" })}
+                    onClick={() => change((current) => ({ ...current, remove: { reason: "", asMistake: false } }))}
                     data-testid="bo-mo"
                   >
                     Bỏ khỏi danh sách

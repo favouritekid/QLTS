@@ -16,8 +16,14 @@ import {
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { previewReviewMembers } from "@/lib/api/review-sessions"
+import { useReviewSelections } from "@/lib/hooks/use-review-selections"
 import { useAddReviewMembers } from "@/lib/hooks/use-review-sessions"
-import { ADD_DONE, PREVIEW_STALE, memberWriteErrorMessage } from "@/lib/review-sessions/member-messages"
+import {
+  ADD_DONE,
+  PREVIEW_STALE,
+  RESELECT_ALL_NOTE,
+  memberWriteErrorMessage,
+} from "@/lib/review-sessions/member-messages"
 import { describeReviewSessionError } from "@/lib/review-sessions/messages"
 import { MEMBER_CODES_MAX, type ReviewMemberPreview } from "@/lib/zod/review-sessions"
 
@@ -44,6 +50,20 @@ function readAddRowErrors(data: Record<string, unknown> | undefined): AddRowErro
     const o = r && typeof r === "object" ? (r as Record<string, unknown>) : {}
     return typeof o.line_no === "number" && typeof o.text === "string" ? [{ line_no: o.line_no, text: o.text }] : []
   })
+}
+
+/**
+ * S2 — báo trước khi thêm hoặc bỏ em: lần xét đã có lựa chọn thì Ban thư ký phải chọn lại. Chỉ dựng khi phần ấy đang mở ⇒ lúc ấy mới
+ * hỏi máy chủ. Không tải được thì vẫn nhắc.
+ */
+export function ReselectNotice({ sessionId }: { sessionId: number }) {
+  const q = useReviewSelections(sessionId)
+  if (!q.isError && !q.data?.items.length) return null
+  return (
+    <p role="note" className="text-sm text-warning-700 dark:text-warning-400" data-testid="bao-chon-lai">
+      {RESELECT_ALL_NOTE}
+    </p>
+  )
 }
 
 interface Props {
@@ -140,6 +160,7 @@ function PasteForm({ onOpenChange, sessionId, busy, text, onTextChange }: Props)
 
   return (
     <div className="space-y-4">
+      <ReselectNotice sessionId={sessionId} />
       <div className="space-y-1">
         <Label htmlFor="dan-ma">Số CCCD (mỗi dòng một số)</Label>
         <Textarea

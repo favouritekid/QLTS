@@ -96,6 +96,13 @@ export function decisionWriteErrorMessage(error: ReviewErrorView): string {
   return error.message
 }
 
+/** S2 — bỏ em "đưa nhầm" và câu báo trước khi thêm, bỏ em ở lần xét đã có lựa chọn (hai câu nguyên văn thiết kế). */
+export const REMOVE_AS_MISTAKE_LABEL = "Đưa nhầm"
+export const REMOVE_AS_MISTAKE_HINT =
+  "Đánh dấu nếu em không có tên trên Quyết định; em ấy không tính vào tổng số em"
+export const RESELECT_ALL_NOTE =
+  "Ban thư ký sẽ phải chọn lại cả lần xét. Em có tên trên Quyết định mà không lấy thì dùng 'Loại khỏi lần này'."
+
 export const ADD_DONE = "Đã thêm vào danh sách."
 export const REMOVE_DONE = "Đã bỏ khỏi danh sách."
 export const OLD_DECISION_DONE = "Đã lưu Quyết định cũ."

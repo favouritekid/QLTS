@@ -1,9 +1,7 @@
 /**
  * GĐ2-C C2, S2 — câu tiếng Việt cho lựa chọn của Ban thư ký và điều chỉnh của Admin. Chỉ ÁNH XẠ mã máy chủ → câu; mã lạ ⇒ câu chung, không lộ chuỗi nội bộ.
- * Mã lý do: `app/services/admission_review_selection_service.py` (`reason_code`) + `REVIEW_SESSION_NOT_DRAFT` của GĐ2-B.
  * Câu MỚI — chờ owner duyệt (bàn giao C2 §câu chữ), TRỪ câu nào ghi rõ "owner duyệt nguyên văn" ở dưới.
  */
-import { readApiError } from "@/lib/error-handler"
 import type { DecisionSource, SeatLimit, SeatTie } from "@/lib/zod/review-decision"
 import type { SelectionKindRead, SelectionQuestion, StaleReason } from "@/lib/zod/review-selections"
 
@@ -53,9 +51,12 @@ export function seatTieText(tie: SeatTie): string {
   return `Bằng điểm ở chỗ cuối${name ? ` của ${name}` : ""}: nhóm ${tie.tied} em, còn ${tie.seats} chỗ.`
 }
 
-export const INACTIVE_FLAG_WARNING =
-  "Ngành hoặc loại hình của nguyện vọng này đang ngừng — Ban thư ký phải chọn \"Vẫn giữ\" hoặc \"Loại khỏi lần này\"."
-export const NOTE_REQUIRED_HINT = "Bắt buộc ghi lý do với \"Loại khỏi lần này\" và \"Chờ bổ sung\"."
+/** S2 — câu ở khung chi tiết em. [ĐX] trừ câu "Trả lời trước…" (thiết kế). */
+export const IN_ADVANCE_NOTE = "Trả lời trước, phòng khi Admin cho vào."
+export const ANSWER_REQUIRED_LABEL = "Cần trả lời"
+export const CLEAR_SELECTION_LABEL = "Bỏ lựa chọn"
+export const NO_SECRETARY_QUESTION = "Em này không có câu nào cần Ban thư ký trả lời."
+export const ADJUSTMENT_ANSWERS_NEEDED = "Ban thư ký còn phải trả lời:"
 export const STALE_BADGE = "Đã cũ — kết quả của hồ sơ đã đổi sau lần chọn này"
 /**
  * R40 / Y4: nhãn "đã cũ" khi máy chủ báo lý do `rule_outdated` — kết quả mà lựa chọn dựa vào (hoặc lượt mới nhất)
@@ -71,9 +72,6 @@ export const STALE_SESSION_CANCELLED_BADGE = "Đã cũ — lần xét đã huỷ
 /** S2 — nhãn "đã cũ" khi máy chủ báo lý do `replaced_by_old_rule`. */
 export const STALE_REPLACED_BY_OLD_RULE_BADGE =
   "Đã cũ: sau lần chọn này có lần chọn ghi ở bản phần mềm trước, hãy chọn lại"
-/** S1 — 409 `RUN_INPUT_OUTDATED` (cùng câu máy chủ). */
-export const RUN_INPUT_OUTDATED_MESSAGE = "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi, chạy kiểm lại."
-
 /** Mã lý do của máy chủ → nhãn. Mã lạ (không có ở đây) ⇒ nhãn chung `STALE_BADGE`. */
 const STALE_REASON_BADGE: Record<StaleReason, string> = {
   row_changed: STALE_BADGE,
@@ -103,28 +101,3 @@ export function staleBadges(selection: { is_stale: boolean; stale_reasons: reado
 export const RUN_RULE_OUTDATED_MESSAGE = "Kết quả của lần xét này được tính theo luật xét cũ — chạy kiểm hồ sơ lại rồi mới chọn."
 /** Phần "chỉ nêu sự thật" của câu trên — băng cảnh báo cho người xem không có nút chạy kiểm. [ĐX] */
 export const RUN_RULE_OUTDATED_FACT = "Kết quả của lần xét này được tính theo luật xét cũ."
-
-const REASON_TEXT: Record<string, string> = {
-  selection_reason_required: "Lựa chọn \"Loại khỏi lần này\" và \"Chờ bổ sung\" phải ghi lý do.",
-  selection_kind_not_applicable: "Lựa chọn này không áp dụng cho hồ sơ ở kết quả hiện tại — tải lại kết quả rồi chọn lại.",
-  selection_row_not_found: "Hồ sơ không có trong lượt kiểm hồ sơ mới nhất của lần xét này — tải lại kết quả.",
-  selection_stale: "Kết quả của hồ sơ này đã đổi sau khi bạn mở (có lượt kiểm hồ sơ mới) — tải lại rồi chọn lại.",
-  selection_changed: "Lựa chọn của hồ sơ này vừa được người khác đổi — tải lại rồi chọn lại.",
-  selection_run_rule_outdated: RUN_RULE_OUTDATED_MESSAGE,
-  review_session_not_draft: "Lần xét không còn ở trạng thái nháp — không ghi lựa chọn được nữa.",
-  review_session_not_found: "Không tìm thấy lần xét.",
-  run_input_outdated: RUN_INPUT_OUTDATED_MESSAGE,
-  based_on_run_id_required: "Thiếu mã lượt kiểm đang xem — tải lại kết quả rồi chọn lại.",
-}
-
-export function describeReviewSelectionError(error: unknown): string {
-  const e = readApiError(error)
-  if (!e.hasResponse) return "Không kết nối được máy chủ — chưa rõ đã ghi hay chưa, hãy tải lại kết quả."
-  if (e.frozen) return "Đang đóng băng tuyển sinh — tạm thời chưa ghi lựa chọn được."
-  const reasonCode = typeof e.data?.reason_code === "string" ? e.data.reason_code : undefined
-  if (e.errorCode === "RUN_INPUT_OUTDATED") return RUN_INPUT_OUTDATED_MESSAGE
-  if (reasonCode && REASON_TEXT[reasonCode]) return REASON_TEXT[reasonCode]
-  if (e.status === 404) return "Không tìm thấy (hoặc bạn không còn quyền Thư ký Hội đồng)."
-  if (e.status === 422) return "Thông tin chưa hợp lệ — tải lại kết quả rồi chọn lại."
-  return "Máy chủ gặp lỗi — thử lại sau."
-}
