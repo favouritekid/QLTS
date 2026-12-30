@@ -916,7 +916,8 @@ Estimate recovery: 1-2h
 # Shell này thoát là khoá nhả, lượt khác có thể chen vào. Mở shell mới thì chạy Step 0 trước mọi lệnh khác, đặt lại `DATE` và
 # `export QLTS_ROLLBACK_TAG=<tag>`, rồi hỏi `bash scripts/restore-db.sh status`. Nó in cả giờ bắt đầu của lượt khôi phục gần nhất. Giờ ấy có
 # trước lần lùi này (lượt của một lần lùi cũ), hay nó nói chưa có lượt nào, hay CSDL còn nguyên, thì làm lại từ Step 1. Nó trả lời `xong`,
-# cho đúng bản sao của lần lùi này, thì làm tiếp từ bước dở. Trả lời khác thì làm theo lời nó in.
+# cho đúng bản sao của lần lùi này, thì làm tiếp từ bước dở, đừng dán lại Step 2: dòng cuối ở đó đánh dấu một lượt lùi MỚI, từ đấy `status`
+# thôi nhận lần khôi phục này. Trả lời khác thì làm theo lời nó in.
 { [ /proc/self/fd/9 -ef /run/lock/qlts-deploy.lock ] || exec 9>>/run/lock/qlts-deploy.lock; } && flock -n 9 || { echo "Khoá deploy đang bận: có lượt deploy hoặc đổi bản khác đang chạy. Chờ nó xong — DỪNG"; exit 1; }
 # Khoá rảnh chưa nói được là không còn migration nào chạy: lượt deploy bị giết thì lệnh alembic của nó vẫn chạy tiếp trong container riêng.
 CON_CHAY=$(docker ps --filter label=com.docker.compose.oneoff=True --filter label=com.docker.compose.service=backend --format '{{.Names}}: {{.Command}}, {{.RunningFor}}') \
@@ -1058,10 +1059,11 @@ echo "$(date -u +%Y%m%dT%H%M%SZ) ${QLTS_ROLLBACK_TAG:?}" > /opt/qlts-ops/rollbac
 docker compose -f docker-compose.yml --env-file .env.production --profile production stop -t 60 celery-beat backend celery-worker
 BAN_SAO=prod_${DATE}_pre_cutover.dump   # lượt deploy thường: BAN_SAO=backups/pre_deploy_<giờ của lượt ấy>.sql
 bash scripts/restore-db.sh check "$BAN_SAO"
-# Lệnh ấy chưa đổi gì trong CSDL. Bản sao không ở đúng mốc lược đồ của bản cũ thì nó dừng, không in mã xác nhận: chọn lại bản sao. Đúng mốc
-# thì nó chụp CSDL đang có ra một tệp và kê từng bảng sẽ mất bao nhiêu dòng đã ghi sau bản sao; chính các dòng ấy nằm ở tệp `.lost`. Mốc
-# lược đồ (`alembic_version`), và bảng nào migration có sửa, thì lúc nào cũng có mặt. Trích ra những gì phải nhập lại, RỒI chạy dòng
-# `restore` mà nó in ở cuối. Có ghi mới sau lúc `check` thì `restore` từ chối khi chưa đổi gì: `check` lại.
+# Lệnh ấy chưa đổi gì trong CSDL. Bản sao không ở đúng mốc lược đồ của bản cũ thì nó dừng ngay và nói vì sao. Làm theo câu ấy, đừng lấy đại
+# một tệp cũ hơn vì tệp ấy được nhận: mất thêm mọi thứ nhập giữa hai lần chụp. Đúng mốc thì nó chụp CSDL đang có ra một tệp và kê từng bảng
+# sẽ mất bao nhiêu dòng đã ghi sau bản sao; chính các dòng ấy nằm ở tệp `.lost`. Mốc lược đồ (`alembic_version`), và bảng nào migration có
+# sửa, thì lúc nào cũng có mặt. Trích ra những gì phải nhập lại, RỒI chạy dòng `restore` mà nó in ở cuối. Có ghi mới sau lúc `check` thì
+# `restore` từ chối khi chưa đổi gì: `check` lại.
 # CHỈ đi tiếp khi thấy KHÔI PHỤC XONG. Cửa sổ đóng giữa chừng, hay nó nói chưa biết, thì hỏi lại như ở Step 0.
 
 # Step 4: Deploy old images — MỘT quy trình duy nhất

@@ -6803,7 +6803,7 @@ def test_doi_ban_khoa_do_lenh_khac_giu_thi_chi_bao_cho(tmp_path):
 @_can_khoa_that
 def test_doi_ban_chinh_cua_so_lenh_dang_giu_khoa_thi_noi_cach_nha(tmp_path):
     """Đã gõ dòng giữ khoá của §8.1 rồi đổi ý sang §8.5: bảo chờ thì chờ mãi."""
-    may = _MayGia(tmp_path, khoa_that=True)
+    _MayGia(tmp_path, khoa_that=True)
     kq = subprocess.run(
         [_BASH, "-c", 'exec 9>> khoa && flock -n 9; bash chay.sh to-old; echo "lan-1=$?"; exec 9>&-; bash chay.sh to-old; echo "lan-2=$?"'],
         cwd=str(tmp_path), capture_output=True, text=True, timeout=120, env={**os.environ, "QLTS_ROLLBACK_TAG": _TAG_LUI})
@@ -7491,9 +7491,10 @@ def test_khoi_phuc_check_ke_tung_bang_se_mat_ma_khong_in_dong_nao(tmp_path):
     chup, lost = (tmp_path / "backups" / t.name for t in tep)
     assert _doc_ban_chup(_doc(chup)) == {b: sorted(d) for b, d in _CSDL_MOI.items()}, "tệp chụp phải là trọn CSDL trước lúc khôi phục"
     assert _doc(lost).splitlines() == [
-        "public.alembic_version\tversion_num", "public.fee\tid, lead_id", "public.lead\tid, ten, ghi_chu", "public.lead.gio_hen\tid, gio_hen",
+        "public.alembic_version\tversion_num", "public.fee\tid, lead_id", "public.lead\tid, ten, ghi_chu",
+        "public.lead.gio_hen\tgio_hen, id, ten, ghi_chu",
         "public.alembic_version\tmoc_moi", "public.fee\t7\t1", "public.lead\t2\tBinh\tda gap", "public.lead\t3\tChi\t\\N",
-        "public.lead.gio_hen\t3\t8h"]
+        "public.lead.gio_hen\t8h\t3\tChi\t\\N"]
     if os.name == "posix":
         assert [t.stat().st_mode & 0o77 for t in (chup, lost)] == [0, 0], "tệp có dữ liệu cá nhân mà ai cũng đọc được"
     assert may.csdl() == _doc_ban_chup(_ban_chup(_CSDL_MOI)) and not (tmp_path / "nhan").exists(), "check không được đổi gì trong CSDL"
@@ -7501,11 +7502,13 @@ def test_khoi_phuc_check_ke_tung_bang_se_mat_ma_khong_in_dong_nao(tmp_path):
 
 
 def _kho_hai_ban(goc: Path) -> None:
-    """Kho git của máy ấy: `moc_cu` là mốc cuối của bản cũ, bản mới thêm hai mốc nữa. Tag lùi chỉ vào bản cũ."""
-    for ban, moc in (("cu", {"moc_truoc": "None", "moc_cu_b": '"moc_truoc"', "moc_cu": '(\n    "moc_truoc",\n    "moc_cu_b",\n)'}),
+    """Kho git của máy ấy: `moc_cu` là mốc cuối của bản cũ, bản mới thêm hai mốc nữa. Tag lùi chỉ vào bản cũ. Tệp migration có hai kiểu viết như
+    trong kho thật, kiểu cũ không chú thích kiểu dữ liệu."""
+    kieu_cu, kieu_moi = "revision = '%s'\ndown_revision = %s\n", 'revision: str = "%s"\ndown_revision: Union[str, None] = %s\n'
+    for ban, moc in (("cu", {"moc_goc": "None", "moc_truoc": "'moc_goc'", "moc_cu_b": '"moc_truoc"', "moc_cu": '(\n    "moc_truoc",\n    "moc_cu_b",\n)'}),
                      ("moi", {"moc_do_dang": "'moc_cu'", "moc_moi": '"moc_do_dang"'})):
         for ten, cha in moc.items():
-            _ghi_tep(goc / "Backend_FastAPI/alembic/versions" / f"{ten}.py", f'revision: str = "{ten}"\ndown_revision: Union[str, None] = {cha}\n')
+            _ghi_tep(goc / "Backend_FastAPI/alembic/versions" / f"{ten}.py", (kieu_cu if ten == "moc_truoc" else kieu_moi) % (ten, cha))
         if ban == "cu":
             _git_8_5(goc, "init", "-q")
         _git_8_5(goc, "add", "Backend_FastAPI")
@@ -7515,34 +7518,67 @@ def _kho_hai_ban(goc: Path) -> None:
 
 
 @_can_bash_va_git
-@pytest.mark.parametrize("moc, dung", [
-    pytest.param("moc_cu", True, id="moc-cuoi-cua-ban-cu"),
-    pytest.param("moc_truoc", False, id="chup-tu-truoc-ca-ban-cu"),
-    pytest.param("moc_do_dang", False, id="chup-khi-migration-da-chay-do"),
-    pytest.param("", False, id="khong-co-moc"),
+@pytest.mark.parametrize("moc, loi", [
+    pytest.param(["moc_cu"], "", id="moc-cuoi-cua-ban-cu"),
+    pytest.param(["moc_truoc"], "cũ hơn bản cũ", id="chup-tu-truoc-ca-ban-cu"),
+    pytest.param(["moc_goc"], "cũ hơn bản cũ", id="cha-cua-mot-tep-viet-kieu-cu"),
+    pytest.param(["moc_cu_b"], "cũ hơn bản cũ", id="cha-thu-hai-cua-tep-gop-hai-nhanh"),
+    pytest.param(["moc_do_dang"], "export QLTS_RESTORE_VERSION=moc_do_dang", id="chup-khi-migration-da-chay-do"),
+    pytest.param(["moc_do_dang", "moc_cu"], "export QLTS_RESTORE_VERSION=moc_cu,moc_do_dang", id="hai-moc-chi-moc-dau-dung"),
+    pytest.param([], "không đọc được mốc của bản sao", id="khong-co-moc"),
 ])
-def test_khoi_phuc_check_chi_nhan_ban_sao_o_moc_cuoi_cua_ban_cu(tmp_path, moc, dung):
-    """Lúc lùi, backend không tự migrate. Chọn nhầm bản sao thì `restore` vẫn nói xong, rồi mã cũ chạy trên một lược đồ lạ mà không gì báo."""
+def test_khoi_phuc_check_chi_nhan_ban_sao_o_moc_cuoi_cua_ban_cu(tmp_path, moc, loi):
+    """Lúc lùi, backend không tự migrate. Chọn nhầm bản sao thì `restore` vẫn nói xong, rồi mã cũ chạy trên một lược đồ lạ mà không gì báo. Nhầm thì
+    phải biết ngay, chưa chụp gì: chụp cả CSDL rồi mới từ chối là mất thêm chừng ấy phút giữa lúc ứng dụng đang dừng."""
     may = _MayCsdl(tmp_path)
     _kho_hai_ban(tmp_path)
-    may.dat_ban_sao({**_CSDL_CU, "alembic_version (version_num)": [moc] if moc else []})
+    may.dat_ban_sao({**_CSDL_CU, "alembic_version (version_num)": moc})
     lenh = f"bash scripts/restore-db.sh check {_DUMP}"
     kq = may.go(lenh, QLTS_ROLLBACK_TAG=_TAG_LUI)
-    assert (kq.returncode == 0) == ("Mã xác nhận: " in kq.stdout) == dung, _ra(kq)
-    assert f"\nMốc lược đồ: CSDL đang có moc_moi, bản sao {moc}\n" in kq.stdout, _ra(kq)
+    assert (kq.returncode == 0) == ("Mã xác nhận: " in kq.stdout) == (not loi) and loi in kq.stderr, _ra(kq)
+    assert (tmp_path / "lan-chup").exists() == (not loi), "từ chối bản sao mà vẫn chụp CSDL trước"
     # Cửa sổ chưa đặt tag, như lúc diễn tập ở §5.5, thì không biết bản cũ là bản nào: nói ra là chưa so.
     kq = may.go(lenh)
     assert kq.returncode == 0 and "chưa so mốc của bản sao với bản cũ" in kq.stdout, _ra(kq)
+    assert f"\nMốc lược đồ: CSDL đang có moc_moi, bản sao {','.join(sorted(moc))}\n" in kq.stdout, _ra(kq)
 
 
 @_can_bash_va_git
-def test_khoi_phuc_check_khong_doc_duoc_ban_cu_thi_khong_cho_ma(tmp_path):
-    may = _MayCsdl(tmp_path)
+@pytest.mark.parametrize("cho, duoc", [("kho", True), ("thu-muc-cua-tag", True), ("khong-dau-co", False)])
+def test_khoi_phuc_check_doc_ban_ke_o_ca_hai_cho_no_co_the_nam(tmp_path, cho, duoc):
+    """Lượt deploy để bản kê trong thư mục của tag, chỉ §8.1 Step 2 chép nó về kho. §8.5 và `deploy.sh` dẫn thẳng tới `check`, không qua Step 2: đọc
+    một chỗ thì đúng bản sao cũng bị từ chối mãi."""
+    may, ban_ke = _MayCsdl(tmp_path), f"rollback_manifest_{_TAG_LUI}.txt"
     _kho_hai_ban(tmp_path)
-    (tmp_path / f"rollback_manifest_{_TAG_LUI}.txt").unlink()
+    if cho != "kho":
+        than = _doc(tmp_path / ban_ke)
+        (tmp_path / ban_ke).unlink()
+        _ghi_tep(tmp_path / "ops" / (_TAG_LUI if cho == "thu-muc-cua-tag" else "tag-khac") / ban_ke, than)
     kq = may.go(f"bash scripts/restore-db.sh check {_DUMP}", QLTS_ROLLBACK_TAG=_TAG_LUI)
-    assert kq.returncode == 1 and "Mã xác nhận: " not in kq.stdout, _ra(kq)
-    assert "không đọc được mốc của bản sao, hay các migration của bản cũ" in kq.stderr, _ra(kq)
+    assert (kq.returncode == 0) == ("Mã xác nhận: " in kq.stdout) == duoc, _ra(kq)
+    if not duoc:
+        assert "không đọc được mốc của bản sao, hay các migration của bản cũ" in kq.stderr and f"ops/{_TAG_LUI}/{ban_ke}" in kq.stderr, _ra(kq)
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("luc_check, luc_step_4, len_ma_cu", [
+    pytest.param({}, {}, False, id="quen-dat-tag-luc-check"),
+    pytest.param({"QLTS_RESTORE_VERSION": "moc_do_dang"}, {"QLTS_RESTORE_VERSION": "moc_do_dang"}, True, id="nhan-moc-ay"),
+    pytest.param({"QLTS_RESTORE_VERSION": "moc_do_dang"}, {"QLTS_RESTORE_VERSION": "moc_moi"}, False, id="nhan-moc-khac"),
+])
+def test_khoi_phuc_step_4_cua_8_1_so_lai_moc_cua_ban_sao_voi_ban_cu(tmp_path, luc_check, luc_step_4, len_ma_cu):
+    """Quên đặt tag lúc `check` thì phép so ấy chưa chạy lần nào. Máy đã lùi theo §8.5 rồi mới deploy lượt này thì bản sao đúng lại nằm ở mốc mà bản
+    cũ không có: người trực nhận đích danh mốc ấy, một lần, là đi được tới hết."""
+    may, da_len = _MayCsdl(tmp_path), tmp_path / "da-len"
+    _kho_hai_ban(tmp_path)
+    _ghi_tep(tmp_path / "scripts" / "rollback-up.sh", 'echo "$*" >> da-len\n')
+    may.dat_ban_sao({**_CSDL_CU, "alembic_version (version_num)": ["moc_do_dang"]})
+    kq = may.go(f"bash scripts/restore-db.sh check {_DUMP}", **({"QLTS_ROLLBACK_TAG": _TAG_LUI} if luc_check else {}), **luc_check)
+    assert kq.returncode == 0, _ra(kq)
+    assert _ket_khoi_phuc(may.go(kq.stdout.splitlines()[-1])) == "xong"
+    kq = may.go(_buoc_8_1("4"), QLTS_ROLLBACK_TAG=_TAG_LUI, **luc_step_4)
+    assert (kq.returncode == 0) == da_len.exists() == len_ma_cu, _ra(kq)
+    assert len_ma_cu or "ĐỪNG đưa mã cũ lên" in kq.stderr and "KHÔI PHỤC XONG" not in kq.stdout, _ra(kq)
 
 
 @_can_bash_va_git
@@ -7561,7 +7597,31 @@ def test_khoi_phuc_tep_lost_van_doc_dung_cot_khi_ban_moi_doi_ten_mot_cot(tmp_pat
         else:
             ten_cot[bang] = o[0].split(", ")
     assert doc == [("public.phieu", {"id": "2", "nguoi_thu": "B", "ghi_chu": "sua"}),
-                   ("public.phieu.tong_tien", {"id": "1", "tong_tien": "777"}), ("public.phieu.tong_tien", {"id": "2", "tong_tien": "200"})]
+                   ("public.phieu.tong_tien", {"tong_tien": "200", "id": "2", "nguoi_thu": "B", "ghi_chu": "sua"}),
+                   ("public.phieu.tong_tien", {"tong_tien": "777", "id": "1", "nguoi_thu": "A", "ghi_chu": "\\N"})]
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("ban_sao, dang_co, mat, quay_lai", [
+    # `da_goi` vừa sửa từ f sang t, mà hai dòng giống hệt nhau từng byte: cột hai và cột ba của hai bên là hai cột khác nhau.
+    pytest.param({"lead (id, bo_di, da_goi)": ["1\tt\tf"]}, {"lead (id, da_goi, hen)": ["1\tt\tf"]},
+                 ["public.lead\t1\tt", "public.lead.hen\tf\t1\tt"], {"public.lead": 1, "public.lead.bo_di": 1}, id="bo-mot-cot-them-mot-cot"),
+    # Ô bị xoá trắng khác ô chưa có gì.
+    pytest.param({"lead (id)": ["1", "2"]}, {"lead (id, hen)": ["1\t", "2\t\\N"]}, ["public.lead.hen\t\t1"], {}, id="o-xoa-trang-o-cot-moi"),
+    # Cột mới đứng đầu, khoá ghép hai cột: vẫn phải biết giá trị ấy của dòng nào.
+    pytest.param({"quota (nam, nhom, so)": ["2026\ta\t5"]}, {"quota (moi, nam, nhom, so)": ["x\t2026\ta\t5"]},
+                 ["public.quota.moi\tx\t2026\ta\t5"], {}, id="cot-moi-dung-dau-khoa-ghep"),
+])
+def test_khoi_phuc_bang_khac_cot_van_ke_du_dong_da_sua(tmp_path, ban_sao, dang_co, mat, quay_lai):
+    """Sót một dòng ở bảng kê là mất nó mà không ai biết để nhập lại."""
+    may = _MayCsdl(tmp_path)
+    may.dat_ban_sao(ban_sao)
+    may.dat_csdl(dang_co)
+    kq = may.go(f"bash scripts/restore-db.sh check {_DUMP}")
+    lost = _doc(next((tmp_path / "backups").glob("before_restore_*.lost"))).splitlines()
+    so_bang = len({d.split("\t")[0] for d in mat})
+    assert lost[so_bang:] == mat and [d.split("\t")[0] for d in lost[:so_bang]] == sorted({d.split("\t")[0] for d in mat}), lost
+    assert {bang: int(so) for so, bang in re.findall(r"(?m)^ *(\d+) (public\.\S+)$", kq.stdout.partition("SẼ QUAY LẠI")[2])} == quay_lai, _ra(kq)
 
 
 @_can_bash_va_git
@@ -7905,6 +7965,32 @@ def test_khoi_phuc_step_4_cua_8_1_chi_dua_ma_cu_len_khi_csdl_da_khoi_phuc_xong(t
     assert may.go(_buoc_8_1("4")).returncode == 1 and not da_len.exists()
     assert _ket_khoi_phuc(may.go(lenh)) == "xong"
     assert may.go(_buoc_8_1("4")).returncode == 0 and _doc(da_len) == "apply\n"
+
+
+@_can_bash_va_git
+def test_khoi_phuc_vao_csdl_khac_khong_lam_status_noi_csdl_chinh_da_xong(tmp_path):
+    """Khôi phục bản chụp vào CSDL phụ để tra các dòng sẽ mất, thấy KHÔI PHỤC XONG rồi dán Step 4: mã cũ lên khi CSDL chính chưa hề khôi phục."""
+    may, da_len = _MayCsdl(tmp_path), tmp_path / "da-len"
+    _ghi_tep(tmp_path / "scripts" / "rollback-up.sh", 'echo "$*" >> da-len\n')
+    lenh = may.doi_soat()
+    assert _ket_khoi_phuc(may.go(may.doi_soat("qlts_staging"))) == "xong"
+    assert may.go(_buoc_8_1("4")).returncode == 1 and not da_len.exists()
+    # Hỏi về đúng CSDL phụ thì vẫn hỏi được, và lượt ấy không xoá dấu của CSDL chính.
+    assert _ket_khoi_phuc(may.go("bash scripts/restore-db.sh status qlts_staging")) == "xong"
+    assert _ket_khoi_phuc(may.go(lenh)) == "xong"
+    assert _ket_khoi_phuc(may.go(may.doi_soat("qlts_staging"), hong="tat-truoc-commit", gia_hoi=60)) == "chua-biet"
+    (tmp_path / "tat").unlink()
+    assert may.status() == "xong" and _ket_khoi_phuc(may.go("bash scripts/restore-db.sh status qlts_staging")) == "nguyen"
+
+
+@_can_bash_va_git
+def test_khoi_phuc_go_ro_ten_csdl_chinh_thi_van_la_csdl_chinh(tmp_path):
+    may = _MayCsdl(tmp_path)
+    assert _ket_khoi_phuc(may.go(may.doi_soat("qlts_production"))) == "xong"
+    assert may.status() == "xong" and _ket_khoi_phuc(may.go("bash scripts/restore-db.sh status qlts_production")) == "xong"
+    # Đặt nhầm bản sao vào chỗ tên CSDL: dừng trước khi hỏi gì, đừng lấy nó làm tên tệp.
+    kq = may.go(f"bash scripts/restore-db.sh status {_SQL}")
+    assert kq.returncode == 1 and "tên CSDL chỉ có chữ" in kq.stderr, _ra(kq)
 
 
 @_can_bash_va_git
