@@ -450,7 +450,9 @@ async def test_luot_kiem_cua_ban_phan_mem_cu_van_cho_doc_cau_da_tra_loi(client, 
     da_chon = ok(await chon(client, h, sid, a, CHO))
     vao = ok(await dieu_chinh(client, h, sid, a, "admin_add"))
     async with csdl.engine.begin() as conn:
-        await chep_luot_kiem(conn, da_chon["based_on_run_id"], luat="gd2c-list-2")
+        moi_nhat = await chep_luot_kiem(conn, da_chon["based_on_run_id"], luat="gd2c-list-2")
+    luot = ok(await client.get(f"{P}/{sid}", headers=h))["latest_run"]
+    assert (luot["id"], luot["rule_outdated"], luot["tab_counts"]["needs_decision"]) == (moi_nhat, True, 2)
     khoi = (await em(client, h, sid, a))["decision"]
     assert (khoi["rule_outdated"], khoi["outcome"], khoi["adjustment"]["current"]["id"]) == (True, None, vao["id"])
     assert [(q["question"], q["answer"]["id"], q["options"], q["can_clear"]) for q in khoi["questions"]] == [("seat", da_chon["id"], [], False)]
