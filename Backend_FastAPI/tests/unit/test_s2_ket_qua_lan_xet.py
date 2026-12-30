@@ -215,14 +215,27 @@ def test_chua_kiem_van_neu_nhom_da_vuot_tran():
     assert set(_ma(kq)) == {"run_missing", "group_ceiling_exceeded"}
 
 
-def test_nhom_vuot_tran_thi_huong_dan_dung_ca_khi_bang_chi_tieu_dang_mo():
-    """Bảng đang mở thì nâng trần được ngay: bảo Admin "mở khoá" một bảng đang mở là chỉ sai việc. Một câu dùng cho cả hai tình trạng."""
-    kq = _lan_xet({1: DAT(1)}, quota_table_locked=False, groups={NHOM: P.SeatUse(limit=5, used=6)})
-    assert set(_ma(kq)) == {"quota_table_not_locked", "group_ceiling_exceeded"}
-    (loi_ra,) = {e.next_step for e in O.BLOCKERS if e.code == "group_ceiling_exceeded"}
-    assert loi_ra == (
-        "Bớt số em trúng của nhóm. Không bớt được em nào thì Admin nâng trần ở Bảng chỉ tiêu năm; bảng đang khoá thì mở khoá trước."
-    )
+#: Bảng đang mở thì nâng trần được ngay, nên việc mở khoá đi sau chữ "đang khoá thì": bảo Admin mở khoá một bảng đang mở là chỉ sai việc.
+NANG_TRAN = "Admin nâng trần ở Bảng chỉ tiêu năm. Bảng đang khoá thì mở khoá hết các lần xét đang khoá của năm, rồi mở khoá bảng."
+
+
+@pytest.mark.parametrize("bang_khoa", [True, False], ids=["bang_khoa", "bang_mo"])
+@pytest.mark.parametrize(
+    "da_dung, ai_go, loi_ra",
+    [
+        (3, "secretary", "Bớt số em trúng của nhóm. Không bớt được thì " + NANG_TRAN),
+        (5, "secretary", "Bớt số em trúng của nhóm. Không bớt được thì " + NANG_TRAN),
+        (6, "admin", "Nhóm đã vượt trần từ trước lần này, bớt hết em cũng chưa đủ. " + NANG_TRAN),
+    ],
+    ids=["con_cho", "vua_day", "da_vuot_tu_truoc"],
+)
+def test_nhom_vuot_tran_thi_giao_dung_nguoi_go_duoc(da_dung, ai_go, loi_ra, bang_khoa):
+    """Ban thư ký chỉ bớt được em của lần này. Loại hết em mà vẫn vướng thì không được giao cho Ban thư ký."""
+    nen = dict(quota_table_locked=bang_khoa, groups={NHOM: P.SeatUse(limit=5, used=da_dung)})
+    muc = _muc(_lan_xet({so: DAT(so) for so in (1, 2, 3)}, **nen), "group_ceiling_exceeded")
+    assert (muc.owner_group, muc.next_step) == (ai_go, loi_ra)
+    loai_het = _lan_xet({so: DA_LOAI(so) for so in (1, 2, 3)}, **nen)
+    assert ("group_ceiling_exceeded" in _ma(loai_het)) is (ai_go == "admin")
 
 
 def test_duong_xet_da_vuot_tu_truoc_thi_canh_bao_ke_ca_khi_lan_nay_khong_em_nao_trung_o_do():

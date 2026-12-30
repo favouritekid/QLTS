@@ -119,6 +119,13 @@ class BlockerEntry:
     next_step: str
 
 
+#: Trigger bảng chỉ tiêu không cho mở khoá bảng khi năm ấy còn lần xét đang khoá.
+_RAISE_CEILING = (
+    "Admin nâng trần ở Bảng chỉ tiêu năm. Bảng đang khoá thì mở khoá hết các lần xét đang khoá của năm, rồi mở khoá bảng."
+)
+#: Lối ra khi nhóm đã vượt trần từ trước lần xét này: bớt em không gỡ được, nên người gỡ là Admin chứ không phải Ban thư ký.
+NEXT_STEP_GROUP_ALREADY_OVER = "Nhóm đã vượt trần từ trước lần này, bớt hết em cũng chưa đủ. " + _RAISE_CEILING
+
 #: MỘT bảng cho mọi điều vướng, đúng thứ tự hiển thị. Không mã nào chặn mà thiếu lối ra. ``nobody_admitted`` thôi chặn bước đề xuất khi còn
 #: em dưới sàn (:func:`app.services.admission_review_session_outcome.session_outcome`).
 BLOCKERS: Tuple[BlockerEntry, ...] = (
@@ -156,7 +163,7 @@ BLOCKERS: Tuple[BlockerEntry, ...] = (
     ),
     BlockerEntry(
         BLOCK_GROUP_CEILING_EXCEEDED, GROUP_SECRETARY, True, True,
-        "Bớt số em trúng của nhóm. Không bớt được em nào thì Admin nâng trần ở Bảng chỉ tiêu năm; bảng đang khoá thì mở khoá trước.",
+        "Bớt số em trúng của nhóm. Không bớt được thì " + _RAISE_CEILING,
     ),
     BlockerEntry(
         BLOCK_OCCUPANTS_MAJOR_UNCLEAR, GROUP_PROFILE_OFFICER, True, True,

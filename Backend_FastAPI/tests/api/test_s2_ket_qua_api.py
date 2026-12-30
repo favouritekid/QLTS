@@ -24,6 +24,7 @@ from tests.api.gd2b_lan_xet_tro_giup import NAM, NAM_KHAC, P, nen_lan_xet, sql
 from tests.api.gd2c_thu_ky_tro_giup import gan, thu_hoi
 from tests.api.s1_tro_giup import chay, lan_xet_san, loi, theo_ho_so, them_ok, vet
 from tests.api.s2_tro_giup import (
+    BANG,
     CHO,
     CHO_BO_SUNG,
     GIU,
@@ -58,7 +59,7 @@ from tests.api.s2_tro_giup import (
     sua_dau,
     vuong,
 )
-from tests.fixtures.lan_xet_da_khoa import chep_luot_kiem, khoa_tu_luot_kiem
+from tests.fixtures.lan_xet_da_khoa import chep_luot_kiem, khoa_tu_luot_kiem, mo_khoa
 
 pytestmark = pytest.mark.integration
 
@@ -513,7 +514,7 @@ async def _khoa(client, h, sid):
     luot = (await sql("SELECT max(id) FROM admission_review_run WHERE session_id = :s", s=sid)).scalar_one()
     co_cho = await sql("SELECT profile_id FROM admission_review_row WHERE run_id = :r AND considered_choice_id IS NOT NULL", r=luot)
     async with csdl.engine.begin() as conn:
-        await khoa_tu_luot_kiem(conn, luot, nhan=co_cho.scalars().all())
+        return await khoa_tu_luot_kiem(conn, luot, nhan=co_cho.scalars().all())
 
 
 @pytest.mark.parametrize("dong, trang_thai_moi", [(_huy, "cancelled"), (_khoa, "locked")], ids=["da_huy", "da_khoa"])
@@ -960,6 +961,41 @@ async def test_em_chua_ro_nganh_o_ngoai_danh_sach_thi_noi_ma_ho_so_va_nganh_dang
     assert (muc["cause"], muc["profiles"]) == ("keys_conflict", [
         {"profile_id": pid, "profile_code": "HS-%d-%05d" % (NAM, pid), "note": "Đang ghi ngành %s." % ghi},
     ])
+
+
+async def _nang_tran(client, h, nhom: int, tran: int):
+    """Admin lưu Bảng chỉ tiêu năm như đang thấy, chỉ đổi trần của một nhóm."""
+    man = ok(await client.get(BANG, headers=h))
+    cot = ("offering_academic_info_id", "annual_admission_quota")
+    return await client.put(BANG, headers=h, json={"version": man["version"], "quota_fingerprint": man["quota_fingerprint"], "groups": [
+        {"code": g["code"], "name": g["name"], "ceiling": tran if g["id"] == nhom else g["ceiling"],
+         "members": [{k: m[k] for k in cot} for m in g["members"]]}
+        for g in man["groups"]
+    ]})
+
+
+async def test_nhom_da_vuot_tran_tu_truoc_thi_go_duoc_bang_dung_cac_buoc_cau_dan_neu(client, admin_token_headers, d):
+    """Bảng đang khoá và năm còn một lần xét khác đang khoá: việc của Admin, đủ các bước theo đúng thứ tự là mở khoá lần xét kia, mở khoá
+    bảng, nâng trần."""
+    h = admin_token_headers
+    nhom = d["nhom"]["oto_cd"]
+    await sql("UPDATE admission_quota_group SET ceiling = 0 WHERE id = :g", g=nhom)
+    await _duyet_kieu_cu(d, "oto_cd", "oto_cd")
+    a, b = await gieo(d, SACH, SACH)
+    await khoa_bang(client, h)
+    kia = await _khoa(client, h, await dung(client, h, d, [a]))
+    sid = await dung(client, h, d, [b])
+    (muc,) = [x for x in (await ket_qua(client, h, sid))["blockers"] if x["code"] == "group_ceiling_exceeded"]
+    assert (muc["owner_group_label"], muc["next_step"]) == ("Admin", luat.NEXT_STEP_GROUP_ALREADY_OVER)
+    async with csdl.engine.begin() as conn:
+        await mo_khoa(conn, kia)
+    dang_xem = ok(await client.get(BANG, headers=h))["version"]
+    ok(await client.post(BANG + "/unlock", headers=h, json={"version": dang_xem, "reason": LY_DO}))
+    ok(await _nang_tran(client, h, nhom, 5))
+    await khoa_bang(client, h)
+    await kiem_lai(client, h, sid)
+    sau = vuong(await ket_qua(client, h, sid))
+    assert sau == {}, sau
 
 
 @pytest.mark.parametrize("ma, ham", [(v, h) for v, _c, h in LOI_RA], ids=["%s-%s" % (v, c) for v, c, _h in LOI_RA])

@@ -32,7 +32,6 @@ from app.services.admission_review_outcome import (
     BLOCK_OCCUPANTS_MAJOR_UNCLEAR,
     BLOCK_RUN_MISSING,
     BLOCK_RUN_OUTDATED,
-    BLOCKER_BY_CODE,
     OutcomeRow,
     ProfileOutcome,
 )
@@ -200,7 +199,7 @@ def _blocker_out(
                 for p, name in seats.path_names.items()
             },
         ),
-        "next_step": BLOCKER_BY_CODE[blocker.code].next_step,
+        "next_step": blocker.next_step,
         "profiles": [
             {"profile_id": pid, "profile_code": codes[pid], "note": notes.get(pid)} for pid in blocker.profile_ids
         ],

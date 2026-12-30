@@ -148,7 +148,7 @@ CANH_BAO = [
     ("bang_diem", lambda: _bang_diem(cho=2), (), ["Bằng điểm ở chỗ cuối của chỉ tiêu ngành: nhóm 3 em, còn 2 chỗ."]),
     ("bang_diem_so_toi_da", lambda: _bang_diem(cho=9, toi_da=1), (), ["Bằng điểm ở chỗ cuối của số tối đa: nhóm 3 em, còn 1 chỗ."]),
     ("nhom_het_cho", NHOM_DAY, (),
-     ["Ngành đã hết chỉ tiêu.", "Nhóm ngành đã hết chỗ. Cho vào thì lần xét vượt trần nhóm, phải bớt em khác mới khoá được."]),
+     ["Ngành đã hết chỉ tiêu.", "Nhóm ngành đã hết chỗ. Cho vào thì lần xét vượt trần nhóm, phải bớt em khác hoặc nâng trần nhóm mới khoá được."]),
     ("ban_thu_ky_da_loai", E.SACH, (LOAI,), ['Ban thư ký đã chọn "Loại khỏi lần này".']),
     ("ban_thu_ky_cho_nguyen_vong_ke", E.HET_CHO, ("consider_next_choice",),
      ["Ngành đã hết chỉ tiêu.", 'Ban thư ký đã chọn "Xét nguyện vọng kế".']),
@@ -225,7 +225,7 @@ CAU_VUONG = [
 @pytest.mark.parametrize("ma, them, mong", CAU_VUONG, ids=["%s-%d" % (c[0], i) for i, c in enumerate(CAU_VUONG)])
 def test_cau_cua_tung_dieu_vuong(ma, them, mong):
     muc = O.BLOCKER_BY_CODE[ma]
-    vuong = P.SessionBlocker(ma, muc.owner_group or "accountant", muc.blocks_proposal, muc.blocks_lock, profile_ids=(1, 2), **them)
+    vuong = P._blocker(ma, **{"owner_group": muc.owner_group or "accountant", "profile_ids": (1, 2), **them})
     assert T.blocker_text(vuong, majors=NGANH, group_names={9: "Sức khoẻ"}, path_names={8: "Học bạ"}) == mong
 
 

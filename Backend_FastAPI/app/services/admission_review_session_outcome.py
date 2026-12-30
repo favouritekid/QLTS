@@ -35,6 +35,7 @@ from app.services.admission_review_outcome import (
     BLOCK_SESSION_CAP_TOTAL_MISMATCH,
     BLOCKER_BY_CODE,
     BLOCKER_CODES,
+    NEXT_STEP_GROUP_ALREADY_OVER,
     WARN_BELOW_FLOOR_ANSWERS_OPEN,
     WARN_MAJOR_OVER_QUOTA,
     WARN_MAJOR_OVER_SESSION_CAP,
@@ -44,7 +45,7 @@ from app.services.admission_review_outcome import (
     OutcomeRow,
     ProfileOutcome,
 )
-from app.services.admission_review_reason_catalog import OWNER_GROUPS, reason_entry
+from app.services.admission_review_reason_catalog import GROUP_ADMIN, OWNER_GROUPS, reason_entry
 from app.services.admission_review_rules import SEAT_LIMIT_CODES
 from app.services.quota_occupancy_service import group_over_ceiling
 
@@ -216,12 +217,14 @@ class MajorTally:
 
 @dataclass(frozen=True)
 class SessionBlocker:
-    """Một điều vướng (hoặc cảnh báo) của lần xét. Trường nào không liên quan thì ``None`` / rỗng. ``counts``: các con số để viết câu báo."""
+    """Một điều vướng (hoặc cảnh báo) của lần xét. Trường nào không liên quan thì ``None`` / rỗng. ``owner_group``, ``next_step``: ai gỡ và gỡ
+    cách nào trong đúng tình trạng này. ``counts``: các con số để viết câu báo."""
 
     code: str
     owner_group: str
     blocks_proposal: bool
     blocks_lock: bool
+    next_step: str
     question: Optional[str] = None
     cause: Optional[str] = None
     offering_academic_info_id: Optional[int] = None
@@ -306,15 +309,11 @@ def _tallies(facts: SessionFacts, ties: Mapping[int, int]) -> Tuple[MajorTally, 
     )
 
 
-def _blocker(code: str, *, owner_group: Optional[str] = None, **fields) -> SessionBlocker:
-    entry = BLOCKER_BY_CODE[code]
-    return SessionBlocker(
-        code=code,
-        owner_group=owner_group or entry.owner_group,
-        blocks_proposal=entry.blocks_proposal,
-        blocks_lock=entry.blocks_lock,
-        **fields,
-    )
+def _blocker(code: str, **fields) -> SessionBlocker:
+    """Theo bảng ``BLOCKERS``; ``fields`` ghi đè chỗ nào tình trạng cụ thể khác bảng."""
+    e = BLOCKER_BY_CODE[code]
+    of_table = dict(owner_group=e.owner_group, blocks_proposal=e.blocks_proposal, blocks_lock=e.blocks_lock, next_step=e.next_step)
+    return SessionBlocker(code=code, **{**of_table, **fields})
 
 
 def _profile_blockers(outcomes: Mapping[int, ProfileOutcome]) -> List[SessionBlocker]:
@@ -399,7 +398,9 @@ def _seat_blockers(
         use = facts.groups[group_id]
         if use.limit is not None and group_over_ceiling(use.used, count, use.limit):
             counts = {"used": use.used, "admitted": count, "limit": use.limit}
-            out.append(_blocker(BLOCK_GROUP_CEILING_EXCEEDED, group_id=group_id, counts=counts))
+            already_over = group_over_ceiling(use.used, 0, use.limit)
+            way_out = dict(owner_group=GROUP_ADMIN, next_step=NEXT_STEP_GROUP_ALREADY_OVER) if already_over else {}
+            out.append(_blocker(BLOCK_GROUP_CEILING_EXCEEDED, group_id=group_id, counts=counts, **way_out))
     for major, count in admitted.items():
         use = facts.majors[major]
         if use.limit is not None and use.used + count > use.limit:
@@ -472,9 +473,8 @@ def session_outcome(facts: SessionFacts) -> SessionOutcome:
                 _blocker(BLOCK_PROFILE_INELIGIBLE, owner_group=owner, reason_codes=(MEMBER_WITHOUT_ROW,), profile_ids=lost)
             )
         if not admitted:
-            entry = BLOCKER_BY_CODE[BLOCK_NOBODY_ADMITTED]
             waiting = any(b.code == BLOCK_BELOW_FLOOR for r in outcomes.values() for b in r.blockers)
-            blockers.append(SessionBlocker(BLOCK_NOBODY_ADMITTED, entry.owner_group, not waiting, entry.blocks_lock))
+            blockers.append(_blocker(BLOCK_NOBODY_ADMITTED, blocks_proposal=not waiting))
     blockers += _paper_blockers(facts)
     blockers += _seat_blockers(facts, admitted, groups, paths, ties)
     causes: Dict[str, List[int]] = defaultdict(list)
