@@ -6084,8 +6084,10 @@ def test_so_van_hanh_gat_can_bang_dung_mot_lenh():
         assert "docker" not in buoc and "nginx-apply" not in buoc, f"{gio}: còn chép khối lệnh cũ\n{buoc}"
     for ten, chu in muc.items():
         assert not re.search(r"ADMISSION_FROZEN=(true|false)", chu), f"§{ten} còn bảo sửa tay cờ đóng băng"
-    khoa = _dong_lay_khoa(so) + _dong_lay_khoa(_doc(_GAT_CAN))
-    assert len(khoa) == 2 and len(set(khoa)) == 1, f"T+3:15 phải lấy khoá bằng đúng dòng của script: {khoa}"
+    o_7_2, cua_script = _dong_lay_khoa(muc["7.2"]), _dong_lay_khoa(_doc(_GAT_CAN))
+    assert len(o_7_2) == len(cua_script) == 1, f"T+3:15 và script, mỗi nơi lấy khoá đúng một lần: {o_7_2} {cua_script}"
+    khac = set(_dong_lay_khoa(so)) - set(cua_script)
+    assert not khac, f"mọi nơi trong sổ phải lấy khoá bằng đúng dòng của script: {khac}"
 
 
 def test_muc_6_1b_nhac_dung_loi_script_in_ra():
