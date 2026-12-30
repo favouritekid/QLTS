@@ -8462,7 +8462,7 @@ _CHUA_KHOI_PHUC = "không đọc được mốc lược đồ của CSDL, hoặc
                  ["to-old"], {}, id="ban-ke-khong-co-ung-dung"),
     pytest.param(lambda m: _ghi_tep(m.env, "RUN_MIGRATIONS_ON_STARTUP=true\n"), "thiếu DOMAIN", ["to-old"], {},
                  id="tep-env-thieu-domain"),
-    pytest.param(lambda m: m.hong("anh-nen", "do"), "giả: anh-nen đỏ", ["to-old"], {}, id="khong-keo-duoc-anh-nen"),
+    pytest.param(lambda m: m.hong("keo-nen-cu", "do"), "giả: keo-nen-cu đỏ", ["to-old"], {}, id="khong-keo-duoc-anh-nen"),
     *(pytest.param(lambda m, c=cho: m.hong(c, "do"), "không dựng được cây riêng", ["to-old"], {}, id=f"git-khong-ra-duoc-{cho}")
       for cho in ("lay-nginx", "lay-compose")),
     *(pytest.param(lambda m, s=s: m.hong(f"bat-{s}", "do"), f"không bật lại được container {s}", ["to-old"], {}, id=f"csdl-khong-len-{s}")
