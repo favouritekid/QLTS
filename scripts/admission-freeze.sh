@@ -189,6 +189,9 @@ created=$("${COMPOSE[@]}" ps -aq --status created backend nginx) || stop "không
 # shellcheck disable=SC2086
 [ -z "$created" ] || docker rm $created > /dev/null || stop "không bỏ được container tạo dở, xem lỗi Docker ở trên"
 step "${COMPOSE[@]}" up -d --no-deps --no-build --wait backend || stop "dựng lại backend đỏ, nginx chưa đụng tới"
+# Tag có thể bị đổi ngay sau phép so ở trên, nên hỏi lại chính container vừa dựng.
+[ "$(image_of backend)" = "$BACKEND_IMAGE" ] \
+    || stop "backend vừa dựng lại KHÔNG mang ảnh lúc đầu lượt (tag qlts-backend:latest vừa bị đổi), hoặc không đọc được ảnh của nó. nginx chưa đụng tới. $ELSE"
 # Ảnh nền có thể đã bị dọn, mà thiếu nó thì nginx-apply.sh từ chối, chạy lại bao nhiêu lần cũng thế.
 step bash scripts/nginx-anh-nen.sh chuan-bi && QLTS_NGINX_ANH_GHIM="$NGINX_IMAGE" step bash scripts/nginx-apply.sh "$DOMAIN" \
     || stop "nginx không áp được cần gạt, lý do ở trên. Nó nói candidate KHÔNG mang cấu hình của cây nguồn hiện tại thì có một lượt deploy dở: đừng dựng lại ảnh như nó bảo, báo owner"

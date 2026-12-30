@@ -5803,6 +5803,7 @@ case "$ten $*" in
         case "$UP" in
             do-chua-thay) echo "lỗi dựng backend" >&2; exit 1 ;;
             khong-doi) exit 0 ;;
+            doi-tag) TAG=sha256:nguoi-khac ;;
             giet-*) echo "backend $TAG created $(co ADMISSION_FROZEN)" > ct/backend-nua
                 case "$UP" in *-da-dung) sed -i 's/ running / exited /' ct/backend-cu ;; *-da-go) rm ct/backend-cu ;; esac
                 kill -9 "$QLTS_FREEZE_RUN"; exit 137 ;;
@@ -6025,6 +6026,17 @@ def test_can_gat_dut_giua_chung_thi_noi_dang_o_dau_va_chay_lai_la_xong(tmp_path,
     cau = kq.stderr.splitlines()[-1]
     assert f": backend {backend}, nginx {nginx}. " in cau and cau.endswith(f": bash scripts/admission-freeze.sh {lenh}"), kq.stderr
     may.dat(may.gat(lenh), lenh)
+
+
+@_bo_qua_neu_khong_chay_duoc_bash
+@pytest.mark.parametrize("lenh", ["on", "off"])
+def test_can_gat_tag_anh_bi_doi_ngay_truoc_luc_dung_lai_thi_khong_bao_dat(tmp_path, lenh):
+    """Phép so tag đứng trước lệnh dựng. Ai đổi tag vào giữa hai lệnh ấy thì backend lên bằng ảnh chưa ai duyệt, mà cả sáu đầu dò vẫn đạt."""
+    may = _MayCanGat(tmp_path, "true" if lenh == "off" else "false")
+    kq = may.gat(lenh, UP="doi-tag")
+    assert kq.returncode == 1 and "ĐẠT" not in kq.stdout and "KHÔNG mang ảnh lúc đầu lượt" in kq.stderr, kq.stdout + kq.stderr
+    assert not [d for d in may.goi if " nginx-a" in d], may.goi
+    may.dat(may.gat(lenh, TAG="sha256:nguoi-khac"), lenh)
 
 
 @_bo_qua_neu_khong_chay_duoc_bash
