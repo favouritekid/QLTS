@@ -8823,6 +8823,18 @@ def test_doi_ban_ung_dung_chua_toi_duoc_phan_nao_thi_chua_bao_xong(tmp_path, cho
 
 
 @_can_bash_va_git
+@pytest.mark.parametrize("lenh", ["to-old", "to-new"])
+def test_doi_ban_mat_redis_keo_celery_beat_chet_theo_thi_van_noi_la_redis(tmp_path, lenh):
+    """Mất redis thì celery-beat tự chết rồi được Docker dựng lên. Gọi tên nó là chỉ người trực xem sai chỗ: ứng dụng đã đáp redis `down`."""
+    may = _may_con_phai_doi_ban(tmp_path, lenh, STEADY=5)
+    may.hong("mat-mang-redis")
+    may.hong("doi-luc-hoi-ung-dung", "celery-beat running\n")
+    kq = may.chay(lenh)
+    assert kq.returncode != 0 and "HOÀN TẤT" not in kq.stdout and "không chạy liền được" not in kq.stderr, _ra(kq)
+    assert re.search(r'DỪNG: ứng dụng chưa tới được đủ .*"redis_cache":\{"status":"down"\}', kq.stderr), _ra(kq)
+
+
+@_can_bash_va_git
 def test_doi_ban_celery_worker_tra_loi_cham_vai_lan_thi_hoi_lai_chu_khong_bao_do(tmp_path):
     """Ứng dụng chỉ đợi celery-worker một giây, mà nó đang bận thì trả lời chậm hơn thế: báo đỏ ngay là đỏ oan giữa lúc lùi bản."""
     may = _may_con_phai_doi_ban(tmp_path, "to-old", READY_LIMIT=60)

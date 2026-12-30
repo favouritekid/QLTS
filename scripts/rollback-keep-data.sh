@@ -336,12 +336,12 @@ databases_answer() {
 
 # Ứng dụng có tới được postgres, redis và celery-worker không. Phải hỏi chính nó: redis đứt khỏi mạng của cụm thì hỏi trong container của
 # nó vẫn ra PONG, còn `/health` và `/login` không hỏi tới nó. `/health/detailed` chỉ ra 200 khi cả ba trả lời, và bản nào lùi về được cũng
-# có đường ấy. Nó đợi celery-worker đúng một giây, nên trượt một lần chưa nói lên gì: hỏi lại, có hạn. Trượt vì một dịch vụ vừa chết thì
-# thôi hỏi: hỏi nữa cũng thế, mà câu báo phải nói tên dịch vụ ấy.
+# có đường ấy. Nó đợi celery-worker đúng một giây, nên trượt một lần chưa nói lên gì: hỏi lại, có hạn. Lời đáp có `down` thì đã nói phần nào
+# hỏng. Không có thì xem dịch vụ nào vừa chết, thường là nginx hay backend: hỏi nữa cũng thế, mà câu báo phải nói tên nó.
 app_ready() {
     local answer deadline=$((SECONDS + READY_LIMIT))
     until answer=$(curl -s -m 20 -w '%{http_code}' --resolve "$DOMAIN:443:127.0.0.1" "https://$DOMAIN/health/detailed") && [ "${answer: -3}" = 200 ]; do
-        steady_now || return 1
+        [[ $answer = *'"down"'* ]] || steady_now || return 1
         WHY="ứng dụng chưa tới được đủ postgres, redis và celery-worker: /health/detailed ra ${answer:0:300}"
         [ "$SECONDS" -lt "$deadline" ] || return 1
         sleep 2
