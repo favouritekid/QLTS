@@ -374,42 +374,9 @@ Nếu restore fail bất kỳ step → **KHÔNG cutover**. Investigate root caus
 
 ### 6.1. Khóa Admission intake
 
-⚠️ **Pydantic BaseSettings load env 1 lần module-level → BẮT BUỘC DỰNG LẠI container** (`up -d`, KHÔNG phải `restart` — `restart` không đọc lại `env_file`) để pickup `ADMISSION_FROZEN=true`. KHÔNG có hot-reload runtime mechanism mặc định. Nếu cần zero-downtime reload, T0-2 phải implement Redis-backed config + cache invalidate (không khuyến nghị cho cutover scope).
+⚠️ **Pydantic BaseSettings load env 1 lần module-level → BẮT BUỘC DỰNG LẠI container** (`up -d`, KHÔNG phải `restart` — `restart` không đọc lại `env_file`) để nhận cờ mới. KHÔNG có hot-reload runtime mechanism mặc định. Nếu cần zero-downtime reload, T0-2 phải implement Redis-backed config + cache invalidate (không khuyến nghị cho cutover scope).
 
-```bash
-# Backend env — BẮT BUỘC dựng lại container sau khi set (KHÔNG phải `restart`:
-# `env_file` chỉ được đọc lúc container được TẠO — xem §6.1b, đã đo hai chiều).
-# Edit .env.production:
-#   ADMISSION_FROZEN=true
-# Đổi ENV, KHÔNG đổi ẢNH: `--no-build` + so TAG Compose với ảnh backend ĐANG chạy TRƯỚC `up`
-# (owner Q2, 07-12 — lý do ở §6.1b "Vì sao `--no-build` + so TAG"). Lệch ⇒ DỪNG, không dựng lại.
-# Chép NGUYÊN khối, từ `(` tới `)`: nó giữ khoá deploy, để không lượt deploy nào chen vào giữa phép so TAG và lệnh `up`.
-(
-{ [ /proc/self/fd/9 -ef /run/lock/qlts-deploy.lock ] || exec 9>>/run/lock/qlts-deploy.lock; } && flock -n 9 || { echo "Khoá deploy đang bận: có lượt deploy hoặc đổi bản khác đang chạy. Chờ nó xong — DỪNG"; exit 1; }
-TRUOC_BE=$(docker inspect -f '{{.Image}}' qlts-backend-1) \
-    || { echo "DUNG LAI: không đọc được ảnh của backend đang chạy."; exit 1; }
-TAG_BE=$(docker image inspect -f '{{.Id}}' qlts-backend:latest) \
-    || { echo "DUNG LAI: không đọc được tag qlts-backend:latest."; exit 1; }
-[ -n "$TRUOC_BE" ] && [ "$TAG_BE" = "$TRUOC_BE" ] \
-    || { echo "DUNG LAI: tag qlts-backend:latest LỆCH ảnh backend đang chạy (ảnh ứng viên của một lượt deploy dở?) — dựng lại sẽ ĐỔI ẢNH. KHÔNG dựng lại; báo owner."; exit 1; }
-docker compose -f docker-compose.yml --env-file .env.production --profile production up -d --no-deps --no-build --wait backend \
-    || { echo "DUNG LAI: dựng lại backend ĐỎ, tầng chặn trong backend có thể CHƯA đóng."; exit 1; }
-docker compose -f docker-compose.yml --env-file .env.production --profile production ps backend
-)
-
-# Verify middleware active — PHẢI đủ bốn loại; v1 KHÔNG đại diện cho v2:
-#   cần gạt từng hở đúng ở v2 trong khi v1 vẫn chặn đúng, nên một cặp v1 xanh
-#   chứng minh được rất ít.
-curl -X POST http://localhost:8000/api/admissions/test-endpoint            # 503  (v1 ghi)
-curl -X POST http://localhost:8000/api/v2/admissions/1/choices             # 503  (v2 ghi)
-curl -X POST http://localhost:8000/api/v2/admin/rounds/1/extend            # 503  (v2, path KHÔNG chứa "admission")
-curl -X GET  http://localhost:8000/api/admissions/                         # KHÁC 503 (đọc vẫn đi)
-curl -X POST http://localhost:8000/api/v2/admin/casbin/reload              # KHÁC 503 (ngoài miền, không được khoá)
-
-# Nginx env (T0-3): xem §6.1b "Cần gạt đóng băng — quy trình DUY NHẤT" ngay
-# dưới đây. TUYỆT ĐỐI không dùng `nginx -s reload` hay `docker compose restart
-# nginx`: cả hai đều KHÔNG bật được cần gạt, mà vẫn in ra ba dòng xanh.
-```
+Đóng, mở và chứng minh cả hai tầng (backend, nginx) bằng đúng một lệnh ở §6.1b.
 
 **Quan trọng**: dựng lại backend mất ~10-30s, có downtime ngắn. Nếu cần zero-downtime → escalate scope T0-2 implement Redis-backed config (out of scope runbook hiện tại).
 

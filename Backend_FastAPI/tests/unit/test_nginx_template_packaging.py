@@ -6074,7 +6074,7 @@ def _dong_lay_khoa(van_ban: str) -> list[str]:
 def test_so_van_hanh_gat_can_bang_dung_mot_lenh():
     """Khối lệnh dài chép vào cửa sổ là chỗ lỗi cứ mọc lại: biến chỉ sống trong cửa sổ ấy, và tệp cờ bị sửa tay ngoài khoá."""
     so = _doc(_RUNBOOK)
-    muc = {ten: so.split(f"\n### {ten}. ", 1)[1].split("\n### ", 1)[0] for ten in ("6.1b", "7.2")}
+    muc = {ten: so.split(f"\n### {ten}. ", 1)[1].split("\n### ", 1)[0] for ten in ("6.1", "6.1b", "7.2")}
     lenh = {ten: [d for _, _, d in _lenh_trong_khoi(chu) if "admission-freeze.sh" in d] for ten, chu in muc.items()}
     ghi_chu = {d.split(" #")[0].strip() for d in lenh["6.1b"]}
     assert ghi_chu == {"bash scripts/admission-freeze.sh on", "bash scripts/admission-freeze.sh off"}, lenh["6.1b"]
@@ -6085,7 +6085,7 @@ def test_so_van_hanh_gat_can_bang_dung_mot_lenh():
     for ten, chu in muc.items():
         assert not re.search(r"ADMISSION_FROZEN=(true|false)", chu), f"§{ten} còn bảo sửa tay cờ đóng băng"
     khoa = _dong_lay_khoa(so) + _dong_lay_khoa(_doc(_GAT_CAN))
-    assert len(khoa) == 3 and len(set(khoa)) == 1, f"§6.1 và T+3:15 phải lấy khoá bằng đúng dòng của script: {khoa}"
+    assert len(khoa) == 2 and len(set(khoa)) == 1, f"T+3:15 phải lấy khoá bằng đúng dòng của script: {khoa}"
 
 
 def test_muc_6_1b_nhac_dung_loi_script_in_ra():
