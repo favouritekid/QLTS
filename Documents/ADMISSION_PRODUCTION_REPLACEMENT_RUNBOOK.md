@@ -415,11 +415,32 @@ curl -X POST http://localhost:8000/api/v2/admin/casbin/reload              # KH�
 
 ### 6.1b. Cần gạt đóng băng — quy trình DUY NHẤT
 
-> **Đây là nơi duy nhất mô tả cách bật/tắt cần gạt.** §7.2 T+0:15 và §8 Step 1 /
-> Step 6 đều trỏ về đây. Trước 13-08-2026 mỗi chỗ tự chép một biến thể, và cả
-> ba biến thể đều đã CHẾT mà vẫn in ra màu xanh.
+> **Đây là nơi duy nhất mô tả cách bật/tắt cần gạt**, các mục khác trỏ về đây. Trước đây mỗi chỗ tự chép một biến thể,
+> và cả ba biến thể đều đã CHẾT mà vẫn in ra màu xanh.
 
-**Vì sao ba lệnh quen thuộc đều không dùng được:**
+```bash
+bash scripts/admission-freeze.sh on    # đóng
+bash scripts/admission-freeze.sh off   # mở
+```
+
+ĐỪNG sửa tay hai cờ trong `.env.production`: script tự sửa cả hai, sau khi đã giữ khoá deploy. Sửa tay đúng lúc một lượt
+deploy đang chạy thì backend theo cờ mới, còn nginx theo cờ cũ mà lượt ấy đã nạp.
+
+**Đọc kết quả:**
+
+- Chỉ dòng `ĐẠT: cả backend lẫn nginx đều đang đóng` (hay `mở`) mới là xong. Trước nó là mười hai dòng đo bằng lời gọi thật,
+  từng tầng một.
+- `CHƯA đổi gì`: sửa đúng điều dòng `DỪNG` nói rồi chạy lại.
+- `CHƯA XONG`: câu ấy nói hai cờ trong tệp đang là gì, từng tầng đang ra sao. Chạy lại đúng lệnh ấy là đi tiếp.
+- nginx từ chối vì `candidate KHÔNG mang cấu hình của cây nguồn hiện tại`: có một lượt deploy dở, `nginx/` của cây khác bản đang
+  chạy. Báo owner. Đang đóng băng thì lúc đó backend đã đóng (tầng chặn chính), chỉ nginx là chưa; vẫn phải đóng cả nginx ngay
+  thì đi đường §8.1 Step 1 (có `build nginx`): ảnh nginx sẽ đổi mã nên lượt `deploy.sh` sau dừng ở Step 3b.
+- Cây bẩn mà owner vẫn quyết gạt thì đặt `QLTS_BUILD_NGINX_CAY_BAN=toi-chap-nhan-anh-khong-khop-commit` ngay trên dòng lệnh, gõ
+  tay từng lần, không `export`.
+- Mỗi lần gạt để lại một tag cứu hộ `qlts-nginx:truoc-ghim-<giờ>`. Lúc bình thường nó trỏ đúng ảnh đang chạy nên không tốn thêm
+  đĩa, bỏ bằng `docker image rm <tag>`.
+
+**Vì sao các lệnh quen thuộc đều không dùng được:**
 
 | Lệnh | Kết quả thật |
 |---|---|
@@ -428,182 +449,18 @@ curl -X POST http://localhost:8000/api/v2/admin/casbin/reload              # KH�
 | `docker compose restart nginx` | `restart` tái dùng biến môi trường đã nướng vào container, **không đọc lại** `.env.production` |
 | `docker compose restart backend` | **Cùng một lỗi, ở tầng backend.** `ADMISSION_FROZEN` vào container qua `env_file`, mà `env_file` chỉ được đọc lúc container được TẠO. Đã đo hai chiều trên một stack tối giản: sửa tệp env rồi `restart` ⇒ container y nguyên, biến vẫn `false`; `up -d` ⇒ container MỚI, biến thành `true`. Nên cả hai tầng của cần gạt (nginx và backend) đều câm nếu dùng `restart`. |
 
-Vì `up -d` chỉ dựng lại khi cấu hình đã đổi thật, nó **không** phải `--force-recreate`: đổi
-`.env.production` thì nó recreate, không đổi gì thì nó là no-op. `--wait` để lệnh chỉ trả về
-khi container mới đã `healthy`.
+**Vì sao `--no-build` + so TAG trước `up`.** Gạt cần, hay đổi bất cứ biến nào khác, là đổi ENV, không được đổi ẢNH. `up` lấy
+ảnh theo tag `qlts-<dịch vụ>:latest`, không theo container đang chạy, mà một lượt `deploy.sh` dừng sau bước build để lại tag ấy
+trỏ một ảnh chưa ai duyệt; backend lên là tự `alembic upgrade head`. Nên mọi lệnh `up` gõ tay trong sổ này đều có `--no-build`
+và đứng sau phép so tag với ảnh đang chạy: lệch ⇒ DỪNG, báo owner. Sau khi lùi (§8.1) phép so ấy đỏ là đúng, vì `:latest` vẫn là
+ảnh MỚI: mở băng lúc đó là §8.1 Step 7. Khoá tĩnh: `test_b27_xv_up_ung_dung_go_tay_phai_no_build_va_so_tag`.
 
-**Vì sao `--no-build` + so TAG trước `up`** (owner Q2, 07-12-2026). Cần gạt chỉ đổi ENV, không
-được đổi ẢNH. `up` thiếu `--no-build` có thể DỰNG ảnh mới từ cây làm việc. Có `--no-build` thì
-Compose tạo container từ TAG `qlts-backend:latest`, KHÔNG từ ảnh của container đang chạy: bốn
-dịch vụ ứng dụng chỉ khai `build:`, không `image:` (`docker-compose.yml:156`/`:217`/`:283`/`:322`) nên ảnh mang tên
-`<project>-<service>` (`docker-compose.rollback.yml:24-25`, `:42`/`:46`/`:50`/`:54`), và
-`scripts/deploy.sh:1484` gọi `qlts-<svc>:latest` là "tag DI ĐỘNG". Một lượt `deploy.sh` dừng sau
-Step 4 (build) để lại tag trỏ ẢNH ỨNG VIÊN chưa qua G3 trong khi container vẫn chạy ảnh cũ — gạt
-cần đúng lúc ấy là đưa ảnh ứng viên lên (backend tự `alembic upgrade head` khi tạo container), không
-log nào báo. Nên TRƯỚC `up`: image ID của tag PHẢI bằng image ID của container đang chạy, lệch ⇒
-DỪNG, không dựng lại, báo owner. Sau khi lùi (§8.1) container chạy ảnh CŨ còn `:latest` vẫn là ảnh
-MỚI ⇒ phép so ĐỎ đúng lúc: mở băng sau lùi là `rollback-up.sh apply --no-deps` (§8.1 Step 7).
-Khoá tĩnh: `test_b27_xv_up_ung_dung_go_tay_phai_no_build_va_so_tag`
-(`Backend_FastAPI/tests/unit/test_rollback_asset_contract.py`) — mọi `up` gõ tay chạm backend /
-celery / frontend trong tài liệu vận hành phải có `--no-build` VÀ phép so chặn này, cùng khối.
-[PHẢI-ĐO trên VPS]: Compose làm gì khi tag THIẾU (`--no-build` + ảnh vắng: đổ, hay tự `pull`?) và
-khi tag LỆCH ảnh container (dựng lại theo tag) — hiện SUY theo tài liệu Compose, chưa đo; `.Id`
-của tag và `.Image` của container cùng định dạng `sha256:…` (cùng [PHẢI-ĐO] với GUIDE MFA pha B).
+> 🔴 **`-f docker-compose.yml` là BẮT BUỘC ở mọi lệnh production.** Thiếu nó, Compose tự nạp `docker-compose.override.yml` của
+> DEV. Trên máy có `Backend_FastAPI/.env`, nó **dựng cấu hình development trên production** mà không báo gì.
+> `test_lenh_compose_phai_ghim_docker_compose_yml` khoá bất biến này.
 
-Cờ được `envsubst` bake vào bản render lúc container **khởi động**, không đọc lúc chạy. Nên cách duy nhất là để Compose **tạo container mới** với biến mới.
-
-> 🔴 **`-f docker-compose.yml` là BẮT BUỘC ở mọi lệnh production.** Thiếu nó, Compose tự nạp
-> `docker-compose.override.yml` — tệp override của DEV. Đã đo trong worktree này: cùng một
-> lệnh `--env-file .env.production --profile production config`, bản thiếu `-f` cho backend
-> `command = uvicorn app.main:app --reload` và `APP_ENV = development`, kèm `env_file:
-> ./Backend_FastAPI/.env` và bind-mount mã nguồn; bản có `-f` cho `command = None`,
-> `APP_ENV = None`. Trên máy chưa có `Backend_FastAPI/.env` thì lệnh đổ — ồn ào nhưng vô
-> hại. Trên máy CÓ tệp đó, nó **dựng cấu hình development trên production** và không báo gì.
-> `test_lenh_compose_phai_ghim_docker_compose_yml` khoá bất biến này cho cả runbook,
-> `PRODUCTION_DEPLOY_GUIDE.md` và các script chạm production.
-
-```bash
-# 1. Sửa .env.production:
-#      ADMISSION_FROZEN=true
-#      NGINX_ADMISSION_FROZEN=true
-#    Chỉ đúng chuỗi thường `true` mới bật. Guard entrypoint
-#    (nginx/docker-entrypoint.d/10-qlts-kiem-bien.sh) TỪ CHỐI mọi giá trị khác,
-#    nên một cú gõ nhầm (TRUE, 1, "true ") thành container không lên — thấy
-#    ngay — thay vì một cần gạt câm mà ai cũng tưởng đã đóng.
-
-# 2. Áp và chứng minh, trong MỘT lần giữ khoá deploy. Chép NGUYÊN khối, từ dấu
-#    `(` tới dấu `)`. Khối chạy trong một shell con: xong hay dừng giữa chừng
-#    thì khoá tự nhả, cửa sổ lệnh vẫn còn. Không giữ khoá thì một lượt deploy
-#    xong đúng giữa khối này, và khối áp lại ảnh nginx nó đã đọc từ trước:
-#    marker lượt ấy vừa ghi thành lệch.
-#
-#    `nginx-apply.sh` dựng một container candidate, đo hành vi thật của nó
-#    (TLS + SNI thật, route backend, route frontend), CHỈ KHI ĐẠT mới thay
-#    container đang phục vụ. Cấu hình hỏng ⇒ dừng lại, last-good vẫn chạy.
-#
-#    KHÔNG `build nginx` ở đây: cần gạt đổi ENV, không được đổi ẢNH. Đo trên
-#    Docker thật (Compose 5.3.1 và 5.8.1): 8/8 lần gạt, `build nginx` làm ảnh
-#    nginx ĐỔI MÃ dù `nginx/` không đổi một byte ⇒ marker của lượt deploy gần
-#    nhất lệch và lượt `deploy.sh` kế tiếp tự dừng ở Step 3b (`LỆCH marker ở
-#    'nginx'`). Nên áp bằng ĐÚNG ảnh container nginx đang chạy
-#    (`QLTS_NGINX_ANH_GHIM`); vẫn đủ candidate → G1 → `nginx-verify.sh` → G2.
-#    Biến đặt bằng TIỀN TỐ trên chính lời gọi, KHÔNG `export`: `export` nằm lại
-#    trong cửa sổ lệnh, lượt `deploy.sh` / `nginx-apply.sh` kế tiếp ở đó sẽ áp
-#    ảnh CŨ. Cũng đừng `export X=$(…)`: `export` trả 0 nên nuốt lỗi bên trong.
-#
-#    🔴 G1 từ chối ("candidate KHÔNG mang cấu hình của cây nguồn hiện tại") =
-#    `nginx/` của cây khác bản đang chạy, tức có một lượt deploy dở. Backend lúc
-#    đó đã đóng băng (tầng chặn chính), chỉ nginx là chưa. ĐỪNG làm theo câu
-#    "dựng lại ảnh" script in ra: báo owner. Vẫn phải đóng cả tầng nginx ngay thì
-#    đi đường §8.1 Step 1 (có `build nginx`): ảnh nginx sẽ đổi mã nên lượt
-#    `deploy.sh` sau dừng ở Step 3b. Script hỏng vì lý do khác và in lệnh chạy
-#    lại: chạy lại khối này (giữ tiền tố), đừng chạy lời gọi trần nó in.
-#
-#    Mỗi lần gạt để lại một tag cứu hộ `qlts-nginx:truoc-ghim-<giờ>`; lúc bình
-#    thường nó trỏ đúng ảnh đang chạy nên không tốn thêm đĩa, bỏ bằng
-#    `docker image rm <tag>` (chỉ bỏ tag).
-#
-#    Nên cổng dưới đây là LỆNH CHẶN, không phải lời nhắc "soi git status".
-#    `git status` chỉ IN ra; người trực lúc 2 giờ sáng đọc lướt nó đúng như đọc
-#    lướt mọi dòng log khác, và một cổng nối bằng `&&` thì cũng chỉ in ra.
-#
-#    HAI phép kiểm, không phải một, vì chúng thấy hai thứ KHÁC nhau:
-#      * `git diff --quiet HEAD` thấy tệp ĐƯỢC THEO DÕI bị sửa/xoá (so với HEAD
-#        chứ không phải `git diff` trần: bản trần bỏ qua phần đã `git add`);
-#      * `git ls-files --others` thấy tệp UNTRACKED — thứ `git diff` KHÔNG BAO
-#        GIỜ thấy mà `COPY templates/` trong `nginx/Dockerfile` thì CÓ. Đây
-#        đúng là đường một tệp render tay lọt được vào image production.
-#    CỐ Ý không dùng `--exclude-standard`: `.gitignore` có `nginx-test.env` và
-#    `nginx-test-certs/` không neo đường dẫn, nên chúng khớp cả dưới `nginx/` —
-#    một tệp như thế vừa vô hình với `git diff`, vừa vô hình với
-#    `--exclude-standard`, mà `COPY` vẫn nhặt. Đo trên cây sạch: cả hai biến thể
-#    đều trả về RỖNG, nên bản ngặt hơn không ồn thêm.
-#    Giữ cổng dù không build: `up` đọc `docker-compose.yml` từ cây làm việc và
-#    G1 so ảnh với `nginx/` của cây. Dừng ở cổng này thì chưa đổi gì; để tới G1
-#    mới dừng thì backend đã được dựng lại rồi.
-#
-#    Break-glass — thao tác owner CÓ CHỦ ĐÍCH, không phải lối thoát mặc định:
-#    biến RIÊNG `QLTS_BUILD_NGINX_CAY_BAN`, gõ tay từng lần, KHÔNG đặt trong
-#    script và không export vào hồ sơ shell. Nó in một khối cảnh báo lớn kèm
-#    đúng những gì đang bẩn, để dòng ấy nằm lại trong log ca trực.
-(
-{ [ /proc/self/fd/9 -ef /run/lock/qlts-deploy.lock ] || exec 9>>/run/lock/qlts-deploy.lock; } && flock -n 9 || { echo "Khoá deploy đang bận: có lượt deploy hoặc đổi bản khác đang chạy. Chờ nó xong — DỪNG"; exit 1; }
-if [ "${QLTS_BUILD_NGINX_CAY_BAN:-}" = "toi-chap-nhan-anh-khong-khop-commit" ]; then
-    echo "=============================================================="
-    echo "== BREAK-GLASS: cổng cây sạch ĐÃ BỊ BỎ QUA. nginx/ hoặc"
-    echo "== docker-compose.yml KHÔNG tương ứng commit nào. Ghi ai bật và vì sao."
-    echo "=============================================================="
-    git status --porcelain -- nginx/ docker-compose.yml
-else
-    git diff --quiet HEAD -- nginx/ docker-compose.yml || { echo "CÂY BẨN ở nginx/ hoặc docker-compose.yml — DỪNG trước khi đổi gì."; git status --porcelain -- nginx/ docker-compose.yml; exit 1; }
-    [ -z "$(git ls-files --others -- nginx/)" ] || { echo "nginx/ còn tệp UNTRACKED — git diff không thấy chúng. DỪNG."; git ls-files --others -- nginx/; exit 1; }
-fi
-set -a && source .env.production && set +a
-#    Hai cờ nói chiều của lượt này. Một cờ đổi, một cờ quên là chỉ có một tầng đóng.
-case "${ADMISSION_FROZEN:-false} ${NGINX_ADMISSION_FROZEN:-false}" in
-    "true true") PHAI=đóng ;;
-    "false false") PHAI=mở ;;
-    *) echo "DUNG LAI: hai cờ đóng băng trong .env.production phải cùng là true hoặc cùng là false. Chưa đổi gì."; exit 1 ;;
-esac
-#    Ảnh nginx ĐANG chạy: đọc TRƯỚC khi đổi gì, đọc hỏng thì dừng ở đây.
-ANH_NGINX=$(docker inspect -f '{{.Image}}' qlts-nginx-1) \
-    || { echo "DUNG LAI: không đọc được ảnh của nginx đang chạy."; exit 1; }
-[ -n "$ANH_NGINX" ] \
-    || { echo "DUNG LAI: ảnh của nginx đang chạy đọc ra rỗng."; exit 1; }
-#    Backend: đổi ENV, KHÔNG đổi ẢNH — `--no-build` + so TAG Compose với ảnh đang chạy TRƯỚC
-#    `up` (xem "Vì sao `--no-build` + so TAG" ở trên). Lệch ⇒ DỪNG, không dựng lại.
-TRUOC_BE=$(docker inspect -f '{{.Image}}' qlts-backend-1) \
-    || { echo "DUNG LAI: không đọc được ảnh của backend đang chạy."; exit 1; }
-TAG_BE=$(docker image inspect -f '{{.Id}}' qlts-backend:latest) \
-    || { echo "DUNG LAI: không đọc được tag qlts-backend:latest."; exit 1; }
-[ -n "$TRUOC_BE" ] && [ "$TAG_BE" = "$TRUOC_BE" ] \
-    || { echo "DUNG LAI: tag qlts-backend:latest LỆCH ảnh backend đang chạy (ảnh ứng viên của một lượt deploy dở?) — dựng lại sẽ ĐỔI ẢNH. KHÔNG dựng lại; báo owner."; exit 1; }
-#    tang <backend|nginx> <phương thức> <đường dẫn>: tầng ấy đang đóng hay mở với lời gọi này. Phải hỏi RIÊNG từng tầng
-#    và nhìn mã trong thân: hai tầng cùng trả 503, nên chỉ nhìn 503 từ ngoài thì một tầng đóng làm tầng kia trông như
-#    đã đóng. Backend hỏi thẳng trong container của nó, vì nginx đã đóng thì từ ngoài không tới được nó. Trả lời khác
-#    hẳn (502, không nối được) thì là không rõ, không tính là mở.
-tang() {
-    local ma dap
-    case "$1" in
-        backend) ma=ADMISSION_FROZEN; dap=$(docker compose -f docker-compose.yml --env-file .env.production --profile production exec -T backend \
-            curl -s -m 20 -w '%{http_code}' -X "$2" "http://localhost:8000$3" < /dev/null) ;;
-        nginx) ma=NGINX_ADMISSION_FROZEN; dap=$(curl -s -m 20 -w '%{http_code}' -X "$2" "https://$DOMAIN$3") ;;
-    esac
-    case "$dap" in
-        *"\"code\":\"$ma\""*503) echo đóng ;;
-        *'"code":"ADMISSION_FROZEN"'*503 | *[234][0-9][0-9]) echo mở ;;
-        *) echo "không rõ (HTTP ${dap: -3})" ;;
-    esac
-}
-docker compose -f docker-compose.yml --env-file .env.production --profile production up -d --no-deps --no-build --wait backend \
-    || { echo "DUNG LAI: dựng lại backend ĐỎ, nginx chưa đụng tới. Đo lúc này: backend $(tang backend POST /api/admissions/), nginx $(tang nginx POST /api/admissions/)."; exit 1; }
-QLTS_NGINX_ANH_GHIM="$ANH_NGINX" bash scripts/nginx-apply.sh "$DOMAIN" \
-    || { echo "DUNG LAI: nginx không áp được cần gạt, lý do ở trên. Đo lúc này: backend $(tang backend POST /api/admissions/), nginx $(tang nginx POST /api/admissions/)."; exit 1; }
-
-# 3. CHỨNG MINH bằng request thật, từng tầng một. Không dòng log nào được tính là bằng chứng.
-SAI=0
-xem() {
-    local cua thay
-    for cua in backend nginx; do
-        thay=$(tang "$cua" "$2" "$3")
-        [ "$thay" = "$1" ] || SAI=1
-        echo "$cua: $2 $3 -> $thay, phải $1"
-    done
-}
-xem "$PHAI" POST /api/admissions/
-xem "$PHAI" POST /api/v2/admissions/1/choices     # v1 đạt KHÔNG chứng minh v2 đạt: đây đúng chỗ từng hở ở CẢ HAI tầng
-xem "$PHAI" POST /api/v2/admin/rounds/1/extend    # tiền tố không mang chữ "admission"
-xem mở POST /api/v2/admin/casbin/reload           # ngoài miền tuyển sinh, cửa sổ đóng băng không được khoá
-xem mở GET /api/admissions/                       # đọc vẫn phải mở để còn soi dữ liệu
-xem mở POST /api/payments/                        # ngoài phạm vi đóng băng
-[ "$SAI" = 0 ] || { echo "DUNG LAI: có dòng khác với điều phải có. Chạy lại khối này, vẫn vậy thì báo owner."; exit 1; }
-echo "ĐẠT: cả backend lẫn nginx đều đang $PHAI"
-)
-```
-
-**Mở băng** = đặt hai cờ về `false` rồi chạy lại đúng khối trên. Khối đọc hai cờ nên tự biết lần này phải thấy cả hai tầng mở: `POST /api/admissions/` tới được backend (401, 403 hay 422 đều được), không tầng nào còn chặn.
-
-Cặp 200 ↔ 503 này có ca chạy thật trong `tests-e2e/nginx-packaging/` (mục "Cần gạt đóng băng"), chạy trên stack cô lập nên diễn tập được mà không đụng prod.
+Cặp 200 ↔ 503 của nginx có ca chạy thật trong `tests-e2e/nginx-packaging/` (mục "Cần gạt đóng băng"), chạy trên stack cô lập nên
+diễn tập được mà không đụng prod.
 
 ### 6.1c. Khoá nginx–máy chủ của kết nối tức thời (`SOCKET_PROXY_KEY`, gói S-IP)
 
@@ -685,10 +542,9 @@ lùi: vô hại (ảnh cũ bỏ qua biến lạ, nginx cũ không dùng nó).
    docker compose -f docker-compose.yml --env-file .env.production --profile production run --rm --no-deps --entrypoint python backend -m scripts.preflight_config
    ```
 
-4. Ghi lại ID container backend TRƯỚC (`docker inspect -f '{{.Id}}' qlts-backend-1`), rồi chạy NGUYÊN khối "2. Áp"
-   của §6.1b (cổng cây sạch → đọc ảnh nginx đang chạy → so TAG → dựng lại backend `--no-build --no-deps` → `nginx-apply.sh` với ảnh ghim) —
-   KHÔNG sửa gì trong khối ấy: đổi khoá là đổi ENV, đúng loại thay đổi khối ấy được viết cho. KHÔNG dùng lệnh "khởi
-   động lại" container (env chỉ đọc lúc TẠO).
+4. Ghi lại ID container backend TRƯỚC (`docker inspect -f '{{.Id}}' qlts-backend-1`), rồi chạy
+   `bash scripts/admission-freeze.sh off` (§6.1b), hay `on` nếu đang đóng băng: nó dựng lại cả hai tầng bằng đúng ảnh đang
+   chạy. KHÔNG dùng lệnh "khởi động lại" container (env chỉ đọc lúc TẠO).
 5. Đo ID container backend SAU: PHẢI KHÁC trước. Bằng nhau ⇒ backend chưa nạp khoá mới ⇒ DỪNG, báo owner.
 6. Quãng giữa lúc backend và nginx nhận khoá mới: khoá lệch ⇒ bộ đếm chung (như trước gói), không mở lỗ. Hậu kiểm sau
    bước 4 hơn 60 giây. Không làm "nhận hai khoá cùng lúc": quãng lệch chỉ vài phút.
@@ -843,77 +699,10 @@ KHÔNG khóa: Lead module (CRUD), Finance (payment view), Dashboard, KPI reports
 
 ```
 T+0:00   Communicate freeze (email + Slack + in-app banner)
-T+0:15   Edit .env.production: ADMISSION_FROZEN=true + NGINX_ADMISSION_FROZEN=true
-         Apply + Verify: theo §6.1b "Cần gạt đóng băng — quy trình DUY NHẤT"
-           (
-           { [ /proc/self/fd/9 -ef /run/lock/qlts-deploy.lock ] || exec 9>>/run/lock/qlts-deploy.lock; } && flock -n 9 || { echo "Khoá deploy đang bận: có lượt deploy hoặc đổi bản khác đang chạy. Chờ nó xong — DỪNG"; exit 1; }
-           git diff --quiet HEAD -- nginx/ docker-compose.yml || { echo "CÂY BẨN ở nginx/ hoặc docker-compose.yml — DỪNG trước khi đổi gì."; git status --porcelain -- nginx/ docker-compose.yml; exit 1; }
-           [ -z "$(git ls-files --others -- nginx/)" ] || { echo "nginx/ còn tệp UNTRACKED — git diff không thấy chúng. DỪNG."; git ls-files --others -- nginx/; exit 1; }
-           set -a && source .env.production && set +a
-           case "${ADMISSION_FROZEN:-false} ${NGINX_ADMISSION_FROZEN:-false}" in
-               "true true") PHAI=đóng ;;
-               "false false") PHAI=mở ;;
-               *) echo "DUNG LAI: hai cờ đóng băng trong .env.production phải cùng là true hoặc cùng là false. Chưa đổi gì."; exit 1 ;;
-           esac
-           ANH_NGINX=$(docker inspect -f '{{.Image}}' qlts-nginx-1) \
-               || { echo "DUNG LAI: không đọc được ảnh của nginx đang chạy."; exit 1; }
-           [ -n "$ANH_NGINX" ] \
-               || { echo "DUNG LAI: ảnh của nginx đang chạy đọc ra rỗng."; exit 1; }
-           TRUOC_BE=$(docker inspect -f '{{.Image}}' qlts-backend-1) \
-               || { echo "DUNG LAI: không đọc được ảnh của backend đang chạy."; exit 1; }
-           TAG_BE=$(docker image inspect -f '{{.Id}}' qlts-backend:latest) \
-               || { echo "DUNG LAI: không đọc được tag qlts-backend:latest."; exit 1; }
-           [ -n "$TRUOC_BE" ] && [ "$TAG_BE" = "$TRUOC_BE" ] \
-               || { echo "DUNG LAI: tag qlts-backend:latest LỆCH ảnh backend đang chạy (ảnh ứng viên của một lượt deploy dở?) — dựng lại sẽ ĐỔI ẢNH. KHÔNG dựng lại; báo owner."; exit 1; }
-           tang() {
-               local ma dap
-               case "$1" in
-                   backend) ma=ADMISSION_FROZEN; dap=$(docker compose -f docker-compose.yml --env-file .env.production --profile production exec -T backend \
-                       curl -s -m 20 -w '%{http_code}' -X "$2" "http://localhost:8000$3" < /dev/null) ;;
-                   nginx) ma=NGINX_ADMISSION_FROZEN; dap=$(curl -s -m 20 -w '%{http_code}' -X "$2" "https://$DOMAIN$3") ;;
-               esac
-               case "$dap" in
-                   *"\"code\":\"$ma\""*503) echo đóng ;;
-                   *'"code":"ADMISSION_FROZEN"'*503 | *[234][0-9][0-9]) echo mở ;;
-                   *) echo "không rõ (HTTP ${dap: -3})" ;;
-               esac
-           }
-           docker compose -f docker-compose.yml --env-file .env.production --profile production up -d --no-deps --no-build --wait backend \
-               || { echo "DUNG LAI: dựng lại backend ĐỎ, nginx chưa đụng tới. Đo lúc này: backend $(tang backend POST /api/admissions/), nginx $(tang nginx POST /api/admissions/)."; exit 1; }
-           QLTS_NGINX_ANH_GHIM="$ANH_NGINX" bash scripts/nginx-apply.sh "$DOMAIN" \
-               || { echo "DUNG LAI: nginx không áp được cần gạt, lý do ở trên. Đo lúc này: backend $(tang backend POST /api/admissions/), nginx $(tang nginx POST /api/admissions/)."; exit 1; }
-           SAI=0
-           xem() {
-               local cua thay
-               for cua in backend nginx; do
-                   thay=$(tang "$cua" "$2" "$3")
-                   [ "$thay" = "$1" ] || SAI=1
-                   echo "$cua: $2 $3 -> $thay, phải $1"
-               done
-           }
-           xem "$PHAI" POST /api/admissions/
-           xem "$PHAI" POST /api/v2/admissions/1/choices
-           xem "$PHAI" POST /api/v2/admin/rounds/1/extend
-           xem mở POST /api/v2/admin/casbin/reload
-           xem mở GET /api/admissions/
-           xem mở POST /api/payments/
-           [ "$SAI" = 0 ] || { echo "DUNG LAI: có dòng khác với điều phải có. Chạy lại khối này, vẫn vậy thì báo owner."; exit 1; }
-           echo "ĐẠT: cả backend lẫn nginx đều đang $PHAI"
-           )
-         # TRUOC_BE / TAG_BE / phép so + `--no-build`: cần gạt đổi ENV, KHÔNG đổi ẢNH
-         # (§6.1b "Vì sao `--no-build` + so TAG"). Ảnh MỚI chỉ lên ở T+1:00 qua
-         # deploy.sh; lỡ build sẵn ảnh mới trước T+0:15 thì tag đã trỏ ảnh ấy ⇒
-         # phép so DỪNG — đúng: đóng băng không được kéo ảnh mới lên trước migration.
-         # Hai dòng `git` là CỔNG CHẶN của §6.1b, không phải lời nhắc: `up` đọc
-         # docker-compose.yml từ cây và G1 so ảnh nginx với `nginx/` của cây; dừng
-         # ở đây thì chưa đổi gì. `git status` chỉ IN ra nên không dùng được làm
-         # cổng; break-glass có chủ đích thì xem §6.1b.
-         # KHÔNG `build nginx` ở đây: ảnh đổi mã thì `deploy.sh` ở T+1:00 dừng ở
-         # Step 3b (`LỆCH marker ở 'nginx'`). Áp bằng ảnh nginx ĐANG chạy, biến đặt
-         # bằng tiền tố, KHÔNG `export`; G1 từ chối ⇒ làm theo §6.1b.
-         # KHÔNG dùng envsubst trên host / nginx -s reload / restart nginx —
-         # cả ba đều KHÔNG bật được cần gạt mà vẫn in ra màu xanh (§6.1b).
-         Khối in "ĐẠT: cả backend lẫn nginx đều đang đóng" mới sang bước sau.
+T+0:15   Đóng băng tuyển sinh (§6.1b), không sửa tay `.env.production`:
+           bash scripts/admission-freeze.sh on
+         In "ĐẠT: cả backend lẫn nginx đều đang đóng" mới sang bước sau. Ảnh MỚI chỉ được build ở T+1:00: lỡ
+         build trước lúc này thì lệnh ấy DỪNG, vì dựng lại backend sẽ kéo ảnh mới lên trước migration.
 T+0:30   Final pg_dump + uploads tar + config backup → upload S3 + integrity verify
 T+1:00   Deploy backend image MỚI với 3 env flag = false:
            RUN_MIGRATIONS_ON_STARTUP=false
@@ -978,8 +767,9 @@ T+3:45   Deploy frontend image MỚI (Next.js standalone container restart)
 T+4:00   Deploy celery worker + celery beat images (new schedule với dispatch_pending_outbox 30s)
          Verify: celery beat schedule includes new task; worker registered.
 T+4:15   Smoke tests (Phần 7.3)
-T+4:45   Set ADMISSION_FROZEN=false + NGINX_ADMISSION_FROZEN=false, áp theo §6.1b (dựng lại container, KHÔNG nạp lại tại chỗ):
-         chạy lại đúng khối ở T+0:15, khối in "ĐẠT: cả backend lẫn nginx đều đang mở" mới báo mở lại.
+T+4:45   Mở lại (§6.1b):
+           bash scripts/admission-freeze.sh off
+         In "ĐẠT: cả backend lẫn nginx đều đang mở" mới báo mở lại.
 T+5:00   Communicate unlock (email + Slack + in-app banner)
 T+5:15   Monitor handoff to oncall (Phần 9)
 T+24h    Switch backend env back CẢ 3 flag về true (hoặc unset) cho future routine deploy:
@@ -1018,10 +808,10 @@ Estimate recovery: 1-2h
 ```bash
 # Step 1: Re-freeze admission (block writes during rollback window)
 # Edit .env.production: ADMISSION_FROZEN=true + NGINX_ADMISSION_FROZEN=true
-# Rồi theo §6.1b — quy trình DUY NHẤT. Đây là thời điểm TỆ NHẤT để cần gạt câm:
+# Rồi chạy các lệnh dưới đây. Đây là thời điểm TỆ NHẤT để cần gạt câm:
 # đang trong cửa sổ rollback, ai cũng tin ghi đã bị chặn.
 #
-# ⚠️ KHÁC khối "2. Áp" của §6.1b: ở đây VẪN `build nginx`, không ghim ảnh đang
+# ⚠️ KHÁC lệnh của §6.1b: ở đây VẪN `build nginx`, không ghim ảnh đang
 # chạy. Cây đã là bản MỚI mà container nginx có thể còn là bản CŨ (deploy hỏng
 # trước Step 8b): ghim thì G1 từ chối đúng lúc cần đóng băng nhất.
 # `nginx-apply.sh` không tự build. Hệ quả: ảnh nginx ĐỔI MÃ (kể cả khi `nginx/`
