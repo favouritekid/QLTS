@@ -94,18 +94,11 @@ writers_stopped() {
     [ -z "$running" ] || stop "còn container ghi vào CSDL đang chạy:$running. Dừng backend, celery-worker và celery-beat bằng lệnh ở RUNBOOK §8.1 Step 3 rồi chạy lại; container chạy một lần thì có thể là migration, chờ nó xong, đừng giết. Đã dừng rồi mà nay lại chạy là có người vừa mở lại ứng dụng"
 }
 
-# plain <bản sao>: nội dung SQL của nó. Tệp .sql bị cụt vẫn chạy được như một tệp SQL, nên phải thấy dòng cuối của pg_dump.
-plain() {
-    case "$1" in
-        *.dump) LIMIT=$DUMP_LIMIT in_postgres pg_restore -f - --no-owner --no-acl < "$1" ;;
-        *.sql) { [[ "$(tail -n 10 -- "$1")" == *"PostgreSQL database dump complete"* ]] || { echo "$1 bị cụt" >&2; false; }; } && cat -- "$1" ;;
-        *) echo "chỉ nhận bản sao .dump hay .sql: $1" >&2; false ;;
-    esac
-}
-
-# rows <tên>: đọc SQL, ghi ra $WORK/<tên>.rows mọi dòng dữ liệu "bảng<TAB>dòng ấy", đã sắp xếp, và ra $WORK/<tên>.columns các cột
-# của từng bảng. Không so cả tệp SQL được: đầu tệp có một mã ngẫu nhiên, còn thứ tự dòng thì pg_dump không hứa.
+# rows <tên> <tệp SQL> <tên tệp để báo>: ghi ra $WORK/<tên>.rows mọi dòng dữ liệu "bảng<TAB>dòng ấy", đã sắp xếp, và ra
+# $WORK/<tên>.columns các cột của từng bảng. Không so cả tệp SQL được: đầu tệp có một mã ngẫu nhiên, còn thứ tự dòng thì pg_dump không hứa.
+# Tệp bị cụt vẫn chạy được như một tệp SQL, nên phải thấy dòng cuối của pg_dump; pg_restore cũng ghi dòng ấy.
 rows() {
+    [[ "$(tail -n 10 -- "$2")" == *"PostgreSQL database dump complete"* ]] || { echo "$3 bị cụt" >&2; return 1; }
     : > "$WORK/$1.columns"
     awk -v columns="$WORK/$1.columns" '
         data && $0 == "\\." { data = 0; next }
@@ -113,20 +106,24 @@ rows() {
         /^COPY .* FROM stdin;$/ {
             data = 1; table = $2
             sub(/^[^(]*\(/, ""); sub(/\) FROM stdin;$/, ""); print table "\t" $0 > columns
-        }' | sort -S 256M -T "$WORK" > "$WORK/$1.rows" && sort -o "$WORK/$1.columns" "$WORK/$1.columns"
+        }' < "$2" | sort -S 256M -T "$WORK" > "$WORK/$1.rows" && sort -o "$WORK/$1.columns" "$WORK/$1.columns"
 }
 
-# read_backup: đọc bản sao ĐÚNG MỘT LẦN, ra $WORK/old.sql. Mã xác nhận tính từ tệp ấy, và chính nó được nạp: đọc lại bản sao lúc nạp thì
-# nó bị thay ở giữa là CSDL nhận một thứ chưa ai đối soát.
+# read_backup: mở bản sao ĐÚNG MỘT LẦN, chép nội dung SQL của nó ra $WORK/old.sql. Xem có bị cụt không, tính mã xác nhận, rồi nạp đều từ tệp
+# ấy: mở lại bản sao ở bước nào là nó có thể đã bị thay, và CSDL nhận một thứ chưa ai đối soát.
 read_backup() {
-    plain "$BACKUP" > "$WORK/old.sql" && rows old < "$WORK/old.sql" || return 1
+    case "$BACKUP" in
+        *.dump) LIMIT=$DUMP_LIMIT in_postgres pg_restore -f - --no-owner --no-acl < "$BACKUP" ;;
+        *.sql) cat -- "$BACKUP" ;;
+        *) echo "chỉ nhận bản sao .dump hay .sql: $BACKUP" >&2; false ;;
+    esac > "$WORK/old.sql" && rows old "$WORK/old.sql" "$BACKUP" || return 1
     [ -s "$WORK/old.columns" ] || { echo "không thấy bảng nào trong $BACKUP" >&2; return 1; }
 }
 
 # measure <tệp>: chụp CSDL đang có ra tệp ấy, rồi tính CODE từ mọi dòng của nó và của bản sao mà read_backup vừa đọc: bên nào đổi
 # một ô cũng ra mã khác.
 measure() {
-    LIMIT=$DUMP_LIMIT in_postgres pg_dump --clean --if-exists < /dev/null > "$1" && plain "$1" | rows now || return 1
+    LIMIT=$DUMP_LIMIT in_postgres pg_dump --clean --if-exists < /dev/null > "$1" && rows now "$1" "$1" || return 1
     CODE=$({ echo "$DB"; cat "$WORK"/{now,old}.{columns,rows}; } | sha256sum | cut -c1-12)
 }
 

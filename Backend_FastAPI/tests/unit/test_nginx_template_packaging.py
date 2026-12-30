@@ -7758,6 +7758,21 @@ def test_khoi_phuc_ban_sao_bi_thay_sau_luc_doc_thi_van_nap_dung_thu_da_doi_soat(
 
 
 @_can_bash_va_git
+def test_khoi_phuc_ban_sao_bi_thay_bang_tep_cut_ngay_truoc_luc_chep_thi_tu_choi(tmp_path):
+    """Xem dòng cuối ở một lần mở tệp, chép nội dung ở lần mở sau, thì ở giữa nó bị thay bằng một tệp cụt là nạp đủ dòng, khớp mã, mà thiếu
+    khoá ngoại và chỉ mục."""
+    may = _MayCsdl(tmp_path, _SQL)
+    lenh = may.doi_soat()
+    _ghi_tep(tmp_path / "ban-sao-cut", _ban_chup(_CSDL_CU).partition("--\n-- PostgreSQL database dump complete")[0])
+    cat = tmp_path / "bin" / "cat"
+    _ghi_tep(cat, '#!/usr/bin/env bash\n[[ "$*" != "-- "*"/pre_deploy_"* ]] || [ ! -e "$MAY/ban-sao-cut" ] || mv "$MAY/ban-sao-cut" "$2"\ncommand -p cat "$@"\n')
+    cat.chmod(0o755)
+    kq = may.go(lenh)
+    assert not (tmp_path / "ban-sao-cut").exists(), "tiền đề sai: chưa ai thay bản sao"
+    assert _ket_khoi_phuc(kq) == "chua-doi-gi" and "bị cụt" in kq.stderr and may.csdl() == _doc_ban_chup(_ban_chup(_CSDL_MOI)), _ra(kq)
+
+
+@_can_bash_va_git
 def test_khoi_phuc_bang_vua_duoc_tao_luc_dang_do_thi_khong_go_no(tmp_path):
     """Khoá chỉ giữ được bảng đã có. Bảng một phiên khác vừa tạo không có trong lần đo nên mã vẫn khớp, mà gỡ lược đồ là gỡ cả nó."""
     may = _MayCsdl(tmp_path)
