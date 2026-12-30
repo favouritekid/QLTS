@@ -41,6 +41,7 @@ import {
   FROZEN_MESSAGE,
   NETWORK_DOWN,
   SESSION_NOT_FOUND_MESSAGE,
+  UNAUTHORIZED_MESSAGE,
   readFailedMessage,
 } from "@/lib/review-sessions/messages"
 import { mocCoMenu } from "@/test/navigation-test-helpers"
@@ -561,13 +562,12 @@ describe("S1 — máy chủ từ chối khi ghi", () => {
     expect(await screen.findByTestId("dan-loi")).toHaveTextContent(FROZEN_MESSAGE)
   })
 
+  /** Phiên hết hạn mà chưa làm mới được (máy chủ bận) ⇒ ứng dụng giữ trang, trả đúng lỗi 401 cho màn. */
+  const KHONG_LAM_MOI_DUOC_PHIEN = http.post(`${API}/api/auth/refresh`, () => HttpResponse.json({ detail: "x" }, { status: 429 }))
+
   /** Lượt đọc trang kế tiếp trả `tra`, bấm Tải lại, chờ trang vẽ câu lỗi. Trang đọc lại được sau đó thì gọi `dungLai()`. */
   async function trangDocHong(tra: () => Response) {
-    server.use(
-      http.get(`${RS}/3`, tra),
-      // Phiên hết hạn mà chưa làm mới được (máy chủ bận) ⇒ ứng dụng giữ trang, trả đúng lỗi 401 cho màn.
-      http.post(`${API}/api/auth/refresh`, () => HttpResponse.json({ detail: "x" }, { status: 429 })),
-    )
+    server.use(http.get(`${RS}/3`, tra), KHONG_LAM_MOI_DUOC_PHIEN)
     await waitFor(() => expect(screen.getByTestId("lan-xet-tai-lai")).toBeEnabled())
     fireEvent.click(screen.getByTestId("lan-xet-tai-lai"))
     await screen.findByTestId("lan-xet-loi")
@@ -628,6 +628,7 @@ describe("S1 — máy chủ từ chối khi ghi", () => {
     ],
     ["hết quyền", () => HttpResponse.json({ detail: "x" }, { status: 403 }), FORBIDDEN_MESSAGE],
     ["không còn thấy lần xét", () => HttpResponse.json({ detail: "x" }, { status: 404 }), SESSION_NOT_FOUND_MESSAGE],
+    ["phiên đăng nhập hết hạn", () => HttpResponse.json({ detail: "x" }, { status: 401 }), UNAUTHORIZED_MESSAGE],
   ]
 
   /** Hộp đã đóng, câu của máy chủ nằm ở thông báo nổi, trang tự đọc lại; mở hộp lại thì ô dán trống. */
@@ -656,13 +657,13 @@ describe("S1 — máy chủ từ chối khi ghi", () => {
   it.each(HET_QUYEN)("xem trước bị từ chối vì %s ⇒ đóng hộp, xoá số CCCD đã dán, trang đọc lại", async (_ten, tra, cau) => {
     await danVaXemTruoc()
     const doc = demDocTrang()
-    server.use(http.post(`${RS}/3/members/preview`, tra))
+    server.use(http.post(`${RS}/3/members/preview`, tra), KHONG_LAM_MOI_DUOC_PHIEN)
     fireEvent.click(screen.getByTestId("dan-xem-truoc-nut"))
     await hopDongVaXoaSach(cau, doc, 0)
   })
 
   it.each(HET_QUYEN)("xác nhận thêm bị từ chối vì %s ⇒ đóng hộp, xoá số CCCD đã dán, trang đọc lại", async (_ten, tra, cau) => {
-    server.use(http.post(`${RS}/3/members`, tra))
+    server.use(http.post(`${RS}/3/members`, tra), KHONG_LAM_MOI_DUOC_PHIEN)
     await danVaXemTruoc()
     const doc = demDocTrang()
     fireEvent.click(screen.getByTestId("dan-xac-nhan"))

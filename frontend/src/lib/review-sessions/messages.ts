@@ -667,6 +667,12 @@ export interface ReviewErrorView {
   validation: { loc: string[]; msg: string }[]
 }
 
+const ACCESS_LOST_KINDS: ReadonlySet<ReviewErrorKind> = new Set(["unauthorized", "forbidden", "not_found"])
+/** Máy chủ từ chối chính người đang xem: hết phiên, hết quyền, không còn thấy lần xét. Mạng, 429, 5xx là trục trặc lúc gọi, không tính. */
+export function isAccessLost(view: ReviewErrorView): boolean {
+  return ACCESS_LOST_KINDS.has(view.kind)
+}
+
 /**
  * Thiết kế §5 — MỘT hàm đọc lỗi cho mọi màn lần xét, dựa trên `readApiError` (một bộ đọc thân lỗi, R11). Rẽ nhánh CHỈ theo
  * `error_code` / `reason_code` / `code` / mã HTTP — KHÔNG theo chữ `detail`. `op`: thao tác đọc hay ghi (mất kết nối ở route

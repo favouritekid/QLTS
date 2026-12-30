@@ -25,7 +25,7 @@ import {
   writeError,
   type WriteError,
 } from "@/lib/review-sessions/member-messages"
-import { describeReviewSessionError, type ReviewErrorView } from "@/lib/review-sessions/messages"
+import { describeReviewSessionError, isAccessLost, type ReviewErrorView } from "@/lib/review-sessions/messages"
 import { MEMBER_CODES_MAX, type ReviewMemberPreview } from "@/lib/zod/review-sessions"
 
 import { ReviewErrorAlert } from "./ReviewErrorAlert"
@@ -73,9 +73,9 @@ export interface PasteDraft {
   error: PasteError | null
 }
 
-/** Máy chủ thôi cho thêm em ⇒ không còn việc gì cho danh sách đã dán. */
+/** Máy chủ thôi cho thêm em ⇒ không còn việc gì cho danh sách đã dán. Cùng luật với lúc trang bị từ chối đọc (màn cha). */
 function endsPaste(view: ReviewErrorView): boolean {
-  return view.errorCode === "REVIEW_SESSION_NOT_DRAFT" || view.kind === "forbidden" || view.kind === "not_found"
+  return view.errorCode === "REVIEW_SESSION_NOT_DRAFT" || isAccessLost(view)
 }
 
 const PREVIEW_BUTTON = "Xem trước"
