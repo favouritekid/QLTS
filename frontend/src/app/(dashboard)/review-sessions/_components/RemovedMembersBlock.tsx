@@ -26,7 +26,6 @@ import { newDraftId, onlyDraft } from "@/lib/review-sessions/draft-id"
 import {
   MEMBER_STALE_FACT,
   NOT_WRITTEN,
-  RELOAD_BUTTON,
   detachedWriteErrorMessage,
   isStaleWrite,
   memberWriteErrorMessage,
@@ -35,6 +34,7 @@ import {
   type ReadState,
   type WriteError,
 } from "@/lib/review-sessions/member-messages"
+import { RELOAD_BUTTON } from "@/lib/review-sessions/messages"
 import {
   MARK_BUTTON,
   MARK_CONFIRM,

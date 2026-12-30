@@ -28,13 +28,14 @@ import {
   FLOORS_NOT_EDITABLE,
   FLOORS_SAVED,
   FROZEN_MESSAGE,
+  NETWORK_DOWN,
   RATE_LIMITED_MESSAGE,
-  READ_NETWORK_MESSAGE,
-  WRITE_UNCERTAIN_MESSAGE,
   floorDroppedNote,
   floorsLastSaved,
   floorsSaveLabel,
   floorsTooMany,
+  readFailedMessage,
+  writeUncertainMessage,
 } from "@/lib/review-sessions/messages"
 import { mocCoMenu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
@@ -514,7 +515,7 @@ describe("M3 — lỗi E4", () => {
 
   it.each([
     { ten: "503 đóng băng", tra: json({ detail: "Admission frozen", code: "ADMISSION_FROZEN", frozen_prefix: "/api/admission-config" }, 503), cau: FROZEN_MESSAGE },
-    { ten: "mất kết nối (chưa rõ đã ghi)", tra: (() => HttpResponse.error()) as Tra, cau: WRITE_UNCERTAIN_MESSAGE },
+    { ten: "mất kết nối (chưa rõ đã ghi)", tra: (() => HttpResponse.error()) as Tra, cau: writeUncertainMessage(NETWORK_DOWN) },
   ])("$ten ⇒ câu §5, GIỮ bản soạn, vẫn ở chế độ soạn; E3 + E10 tải lại", async ({ tra, cau }) => {
     const e3 = mayChuE3([json(sessionGia())])
     const e10 = mayChuE10([json(floorCandidatesGia())])
@@ -582,7 +583,7 @@ describe("M3 — bản soạn điểm sàn sống qua lỗi / tải lại (khuô
     // Tải lại ⇒ lỗi mạng (vẫn nhánh lỗi).
     await waitFor(() => expect(screen.getByTestId("lan-xet-tai-lai")).toBeEnabled())
     fireEvent.click(screen.getByTestId("lan-xet-tai-lai"))
-    await waitFor(() => expect(screen.getByTestId("lan-xet-loi")).toHaveTextContent(READ_NETWORK_MESSAGE))
+    await waitFor(() => expect(screen.getByTestId("lan-xet-loi")).toHaveTextContent(readFailedMessage(NETWORK_DOWN)))
     expect(e3.lan).toBe(3)
 
     // Tải lại ⇒ thành công ⇒ bộ soạn hiện lại (máy chủ vẫn trả edit_floors) với NGUYÊN ô đã gõ + bảng so.

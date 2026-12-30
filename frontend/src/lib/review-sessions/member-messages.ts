@@ -3,7 +3,7 @@
  * bước tiếp theo, băng `notice`, lý do không tải được: do MÁY CHỦ viết — tệp này không chép, không suy. Không `console.*`.
  */
 import { formatIsoDateVN } from "@/lib/document-review/cross-queue"
-import { describeReviewSessionError, type ReviewErrorView } from "./messages"
+import { WRITE_UNCERTAIN_FACT, describeReviewSessionError, type ReviewErrorView } from "./messages"
 import type { ReviewOldDecision, ReviewScopeKind } from "@/lib/zod/review-sessions"
 
 // ───────────────────────────── bốn câu cố định (hợp đồng §7; câu "Chốt …" theo bổ sung 3 §1) ─────────────────────────────
@@ -66,6 +66,9 @@ export const SEARCH_PERSONAL_NUMBER =
 /** Route tìm là POST nên bị chặn khi đóng băng tuyển sinh; bảng không tìm vẫn đọc được. [ĐX] */
 export const SEARCH_FROZEN =
   "Đang đóng băng tuyển sinh nên ô tìm tạm không dùng được. Xoá chữ tìm rồi bấm “Tìm” để xem cả danh sách."
+/** Chữ trên hai nút tải: câu lỗi gọi đúng tên nút vừa bấm. */
+export const EXPORT_ALL = "Tải Excel toàn bộ"
+export const EXPORT_FILTERED = "Tải Excel theo bộ lọc"
 /** [ĐX] */
 export const EXPORT_IGNORES_SEARCH = "Tệp Excel không theo ô tìm, chỉ theo hai ô lọc “Kết quả” và “Ai xử lý”."
 
@@ -74,7 +77,7 @@ export const EXPORT_IGNORES_SEARCH = "Tệp Excel không theo ô tìm, chỉ the
 export const NOT_WRITTEN = "Thao tác vừa rồi chưa được ghi."
 /** Lựa chọn đầu tiên vừa có, người bấm chưa thấy câu `RESELECT_ALL_NOTE`. [ĐX] */
 export const RESELECT_FACT = "Lần xét vừa có lựa chọn của Ban thư ký."
-export const RESELECT_UNSEEN = `${NOT_WRITTEN} ${RESELECT_FACT} Xem câu nhắc ở trên, rồi bấm lần nữa nếu vẫn muốn làm.`
+export const RESELECT_UNSEEN = `${NOT_WRITTEN} ${RESELECT_FACT} Vẫn làm thì Ban thư ký phải chọn lại cả lần xét. Bấm lần nữa nếu đồng ý.`
 /** Lượt đọc lại ngay trước khi ghi bị hỏng. [ĐX] */
 export const RECHECK_FACT = "Chưa đọc lại được lần xét."
 export const RECHECK_FAILED = `${NOT_WRITTEN} ${RECHECK_FACT} Bấm lần nữa để thử lại.`
@@ -123,7 +126,6 @@ export const MEMBER_STALE_FACT = "Lần xét vừa được sửa ở nơi khác
 export const OLD_DECISION_FACT = "Quyết định cũ vừa được sửa ở nơi khác."
 export const RELOAD_LOADING = "Đang tải bản mới…"
 export const RELOAD_FAILED = "Chưa tải được bản mới."
-export const RELOAD_BUTTON = "Tải lại"
 const CHOOSE_AGAIN = "Đã tải bản mới, xem lại rồi chọn lần nữa."
 const PRESS_AGAIN = "Đã tải bản mới, xem lại rồi bấm lần nữa."
 const SAVE_AGAIN = "Đã tải bản mới ở dòng “Hiện có”. Xem lại rồi bấm Lưu lần nữa nếu vẫn muốn đổi."
@@ -152,12 +154,14 @@ function withReload(fact: string, state: ReloadState, loaded: string): string {
 
 /**
  * Câu từ chối khi KHÔNG còn nút để bấm lại: chỗ soạn không được vẽ (trang, thẻ hoặc khung tải lỗi; máy chủ thôi cho sửa), hoặc còn vẽ mà đã
- * khoá. Chỉ nói điều đã xảy ra. Mọi nơi hiện câu từ chối phải hỏi "nút ấy còn không" trước khi dùng hai hàm dưới.
+ * khoá. Chỉ nói điều đã xảy ra: câu của máy chủ hay kèm lời dặn (kiểm lại, chọn lại, chờ rồi bấm lại) nên không dùng ở đây. Mọi nơi hiện
+ * câu từ chối phải hỏi "nút ấy còn không" trước khi dùng hai hàm dưới.
  */
 export function detachedWriteErrorMessage(error: ReviewErrorView, state: ReloadState): string {
   const stale = STALE_FACTS.get(error.errorCode)
   if (stale !== undefined) return withReload(stale, state, `${NOT_WRITTEN} ${stale}`)
-  return error.fact === undefined ? error.message : `${NOT_WRITTEN} ${error.fact}`
+  if (error.outcomeUnknown) return withReload(WRITE_UNCERTAIN_FACT, state, WRITE_UNCERTAIN_FACT)
+  return error.fact === undefined ? NOT_WRITTEN : `${NOT_WRITTEN} ${error.fact}`
 }
 
 /** Câu lỗi của một thao tác ghi trên danh sách (M6, M7, số em, sửa dấu); mã khác giữ câu của máy chủ. */

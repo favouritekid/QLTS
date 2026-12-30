@@ -10,7 +10,14 @@ import { describe, expect, it } from "vitest"
 
 import { z } from "zod"
 
-import { reloadState, type ReadState } from "@/lib/review-sessions/member-messages"
+import {
+  NOT_WRITTEN,
+  detachedWriteErrorMessage,
+  reloadState,
+  writeError,
+  type ReadState,
+  type ReloadState,
+} from "@/lib/review-sessions/member-messages"
 import { E4_BAD_MEMBER_BODY } from "@/test/mocks/review-sessions-data"
 
 import {
@@ -19,19 +26,21 @@ import {
   RUN_CONFIG_CHANGED_BANNER,
   RUN_CONFIG_CHANGED_FACT,
   configChangedNotice,
-  BAD_RESPONSE_MESSAGE,
+  BAD_RESPONSE,
   FORBIDDEN_MESSAGE,
   FROZEN_MESSAGE,
   INVALID_MESSAGE,
   MEMBER_NOT_FOUND_MESSAGE,
+  NETWORK_DOWN,
   RATE_LIMITED_MESSAGE,
-  READ_NETWORK_MESSAGE,
+  REVIEW_KNOWN_ERROR_CODES,
+  REVIEW_KNOWN_REASON_CODES,
   ROW_NOT_FOUND_MESSAGE,
   RUN_NOT_FOUND_MESSAGE,
-  SERVER_ERROR_MESSAGE,
+  RUN_NOT_STARTED,
+  SERVER_FAILED,
   SESSION_NOT_FOUND_MESSAGE,
   UNAUTHORIZED_MESSAGE,
-  WRITE_UNCERTAIN_MESSAGE,
   describeReviewSessionError,
   durationLabel,
   feeGateModeLabel,
@@ -41,10 +50,12 @@ import {
   roundStateLabel,
   runFailedMessage,
   runRunningFor,
+  runSubmitErrorMessage,
   runWarningLabel,
   sessionStatusLabel,
   tabCountEntries,
   userRef,
+  writeUncertainMessage,
   type ReviewErrorKind,
 } from "./messages"
 
@@ -252,7 +263,13 @@ const BANG_HD4_5: Dong[] = [
     ten: "500 INTERNAL_ERROR",
     loi: loi(500, { detail: "Internal server error", error_code: "INTERNAL_ERROR" }),
     kind: "server",
-    message: SERVER_ERROR_MESSAGE,
+    message: writeUncertainMessage(SERVER_FAILED),
+  },
+  {
+    ten: "503 không mã nào đã biết",
+    loi: loi(503, "<html>unavailable</html>"),
+    kind: "server",
+    message: writeUncertainMessage(SERVER_FAILED),
   },
 ]
 
@@ -301,31 +318,78 @@ describe("thiết kế §5 — bảng lỗi chung, mỗi dòng HĐ4 §5 một ca
   })
 })
 
-describe("thiết kế §5 — mất kết nối / 502 / 504: route GHI ⇒ 'chưa rõ đã ghi', route ĐỌC ⇒ câu đọc", () => {
-  it.each([
-    ["mất kết nối", matKetNoi()],
-    ["502", loi(502, "<html>bad gateway</html>")],
-    ["504", loi(504, "<html>timeout</html>")],
-  ])("%s ở route ghi ⇒ uncertain", (_ten, e) => {
+/** Hỏng mà không có câu nào của máy chủ: [tên, lỗi, loại khi đọc, loại khi ghi, điều đã hỏng]. */
+const HONG: [string, unknown, ReviewErrorKind, ReviewErrorKind, string][] = [
+  ["mất kết nối", matKetNoi(), "network", "uncertain", NETWORK_DOWN],
+  ["502", loi(502, "<html>bad gateway</html>"), "network", "uncertain", NETWORK_DOWN],
+  ["504", loi(504, "<html>timeout</html>"), "network", "uncertain", NETWORK_DOWN],
+  ["500", loi(500, { error_code: "INTERNAL_ERROR" }), "server", "server", SERVER_FAILED],
+  ["503 không mã", loi(503, ""), "server", "server", SERVER_FAILED],
+  // Phản hồi 2xx sai hợp đồng: không nhận nhầm là mất kết nối.
+  ["không phải lỗi HTTP (Zod)", z.object({ a: z.string() }).safeParse({ a: 1 }).error, "bad_response", "bad_response", BAD_RESPONSE],
+]
+
+describe("thiết kế §5 — hỏng mà không rõ máy chủ làm tới đâu", () => {
+  it.each(HONG)("%s ở route GHI ⇒ chưa rõ đã ghi, xem lại số liệu trước khi bấm", (_ten, e, _doc, kind, what) => {
     const v = describeReviewSessionError(e, "write")
-    expect(v.kind).toBe("uncertain")
-    expect(v.message).toBe(WRITE_UNCERTAIN_MESSAGE)
+    expect([v.kind, v.outcomeUnknown, v.fact]).toEqual([kind, true, "Chưa rõ thao tác vừa rồi đã ghi hay chưa."])
+    expect(v.message).toBe(
+      `${what}. Chưa rõ thao tác vừa rồi đã ghi hay chưa. Trang tự tải lại số liệu, xem lại trước khi bấm lần nữa.`,
+    )
   })
 
-  it.each([
-    ["mất kết nối", matKetNoi()],
-    ["504", loi(504, "")],
-  ])("%s ở route đọc ⇒ network", (_ten, e) => {
+  it.each(HONG)("%s ở route ĐỌC ⇒ bảo bấm đúng nút đọc lại của chỗ ấy", (_ten, e, kind, _ghi, what) => {
+    const last = what === BAD_RESPONSE ? "; nếu vẫn lỗi, báo quản trị hệ thống" : ""
     const v = describeReviewSessionError(e, "read")
-    expect(v.kind).toBe("network")
-    expect(v.message).toBe(READ_NETWORK_MESSAGE)
+    expect([v.kind, v.outcomeUnknown, v.fact]).toEqual([kind, undefined, `${what}.`])
+    expect(v.message).toBe(`${what} — bấm "Tải lại" để thử lại${last}.`)
+    expect(describeReviewSessionError(e, "read", "Xem trước").message).toBe(`${what} — bấm "Xem trước" để thử lại${last}.`)
+  })
+})
+
+describe("câu từ chối khi không còn nút để bấm lại", () => {
+  /** câu của máy chủ, cố ý mang đủ kiểu lời dặn */
+  const DAN = "Câu máy chủ — tải lại, kiểm lại, chọn lại rồi bấm lại."
+  const LOI: [string, unknown][] = [
+    ...[...REVIEW_KNOWN_ERROR_CODES, "REVIEW_MA_MOI", "MA_LA"].map((ma): [string, unknown] => [ma, loi(409, { error_code: ma, detail: DAN })]),
+    ...[...REVIEW_KNOWN_REASON_CODES, "ma_la"].flatMap((ma): [string, unknown][] => [
+      [`400 ${ma}`, loi(400, { error_code: "VALIDATION_ERROR", reason_code: ma, detail: DAN })],
+      [`404 ${ma}`, loi(404, { error_code: "RESOURCE_NOT_FOUND", reason_code: ma, detail: DAN })],
+    ]),
+    ["503 câu cho người dùng", loi(503, { error_code: "AUDIT_TRAIL_UNAVAILABLE", detail: DAN })],
+    ["đóng băng", loi(503, { code: "ADMISSION_FROZEN", detail: DAN })],
+    ...[401, 403, 404, 422, 429].map((ma): [string, unknown] => [String(ma), loi(ma, { detail: DAN })]),
+    ["404 em không có trong lượt kiểm", loi(404, { reason_code: "selection_row_not_found", detail: DAN })],
+    ...HONG.map(([ten, e]): [string, unknown] => [ten, e]),
+  ]
+
+  it.each(LOI)("%s ⇒ chỉ nêu điều đã xảy ra", (_ten, e) => {
+    const { view } = writeError(e)
+    for (const state of ["loading", "loaded", "failed"] satisfies ReloadState[]) {
+      const cau = detachedWriteErrorMessage(view, state)
+      expect(cau).not.toMatch(/máy chủ —|tải lại|kiểm lại|chọn lại|bấm|thử lại|đăng nhập lại|xem lại|chọn lần nữa/i)
+      if (view.outcomeUnknown) expect(cau).not.toContain(NOT_WRITTEN)
+    }
+    // Đã tải bản mới: phải nói thẳng đã ghi hay chưa.
+    const xong = detachedWriteErrorMessage(view, "loaded")
+    expect(xong.startsWith(view.outcomeUnknown ? "Chưa rõ thao tác vừa rồi đã ghi hay chưa." : NOT_WRITTEN)).toBe(true)
   })
 
-  it("lỗi KHÔNG phải HTTP (phản hồi 2xx sai hợp đồng — Zod) ⇒ câu riêng, không nhận nhầm là mất kết nối", () => {
-    const zodErr = z.object({ a: z.string() }).safeParse({ a: 1 }).error
-    const v = describeReviewSessionError(zodErr, "write")
-    expect(v.kind).toBe("bad_response")
-    expect(v.message).toBe(BAD_RESPONSE_MESSAGE)
+  it("lý do do giao diện viết thì vẫn nói ra", () => {
+    const cau = (e: unknown) => detachedWriteErrorMessage(writeError(e).view, "loaded")
+    expect(cau(loi(403, {}))).toBe(`${NOT_WRITTEN} ${FORBIDDEN_MESSAGE}`)
+    expect(cau(loi(429, {}))).toBe(`${NOT_WRITTEN} Thao tác quá nhiều trong thời gian ngắn.`)
+    expect(cau(loi(401, {}))).toBe(`${NOT_WRITTEN} Phiên đăng nhập đã hết hạn.`)
+    expect(cau(loi(404, { reason_code: "selection_row_not_found" }))).toBe(
+      `${NOT_WRITTEN} Hồ sơ không có trong lượt kiểm hồ sơ mới nhất của lần xét này.`,
+    )
+    expect(cau(loi(409, { error_code: "RUN_INPUT_OUTDATED", detail: DAN }))).toBe(NOT_WRITTEN)
+  })
+
+  it("lần bấm kiểm hồ sơ: chưa rõ kết quả thì không được nói là không chạy được", () => {
+    const cau = (e: unknown) => runSubmitErrorMessage(describeReviewSessionError(e, "write"), null)
+    expect(cau(loi(500, {}))).toBe("Chưa rõ thao tác vừa rồi đã ghi hay chưa.")
+    expect(cau(loi(409, { error_code: "REVIEW_QUOTA_TABLE_MISSING", detail: DAN }))).toBe(RUN_NOT_STARTED)
   })
 })
 

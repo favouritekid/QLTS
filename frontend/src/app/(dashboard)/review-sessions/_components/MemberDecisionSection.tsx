@@ -24,6 +24,8 @@ interface Props {
   sessionId: number
   detail: ReviewMemberDetail
   decision: MemberDecision
+  /** người xem bấm được nút chạy kiểm ở trang; không thì chỉ nêu sự thật (Ban thư ký chọn được mà không chạy kiểm được) */
+  canRecheck: boolean
   busy: boolean
   answers: Partial<Record<SecretaryQuestion, AnswerDraft>>
   onAnswerChange: (question: SecretaryQuestion, draft: AnswerDraft | null) => void
@@ -40,6 +42,7 @@ export function MemberDecisionSection({
   sessionId,
   detail,
   decision,
+  canRecheck,
   busy,
   answers,
   onAnswerChange,
@@ -77,7 +80,7 @@ export function MemberDecisionSection({
 
       {decision.rule_outdated ? (
         <p className="text-sm text-muted-foreground" data-testid="cau-hoi-luat-cu">
-          {decision.can_answer ? RUN_RULE_OUTDATED_MESSAGE : RUN_RULE_OUTDATED_FACT}
+          {canRecheck ? RUN_RULE_OUTDATED_MESSAGE : RUN_RULE_OUTDATED_FACT}
         </p>
       ) : null}
       {decision.questions.map((q) => (

@@ -15,7 +15,14 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { http, HttpResponse } from "msw"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { CREATE_UNCERTAIN, FORBIDDEN_MESSAGE, FROZEN_MESSAGE } from "@/lib/review-sessions/messages"
+import {
+  CREATE_UNCERTAIN,
+  FORBIDDEN_MESSAGE,
+  FROZEN_MESSAGE,
+  NETWORK_DOWN,
+  RELOAD_BUTTON,
+  readFailedMessage,
+} from "@/lib/review-sessions/messages"
 import { useAuthStore } from "@/lib/stores/auth.store"
 import { mocCoMenu, nguoiThu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
@@ -282,6 +289,22 @@ describe("M1 — tạo lần xét (E1)", () => {
     await moHop()
     expect(await screen.findByTestId("tao-dot-loi")).toHaveTextContent(FORBIDDEN_MESSAGE)
     expect(screen.getByTestId("tao-xac-nhan")).toBeDisabled()
+  })
+
+  it("đợt tải hỏng ⇒ câu lỗi bảo bấm nút nào thì hộp có đúng nút ấy; bấm thì tải lại đợt và chọn được", async () => {
+    let hong = true
+    const dem = mayChu(
+      () => HttpResponse.json({}, { status: 201 }),
+      () => (hong ? HttpResponse.error() : HttpResponse.json({ total: 3, items: DOT_2026 })),
+    )
+    const hop = await moHop()
+    expect(await screen.findByTestId("tao-dot-loi")).toHaveTextContent(readFailedMessage(NETWORK_DOWN))
+    hong = false
+    fireEvent.click(within(hop).getByRole("button", { name: RELOAD_BUTTON }))
+    fireEvent.change(await screen.findByTestId("tao-dot"), { target: { value: "7" } })
+    await waitFor(() => expect(screen.getByTestId("tao-xac-nhan")).toBeEnabled())
+    expect(dem.dot[2026]).toBe(2)
+    expect(screen.queryByTestId("tao-dot-loi")).toBeNull()
   })
 
   it("đổi năm trong hộp ⇒ tải đợt của năm mới, bỏ đợt đã chọn", async () => {

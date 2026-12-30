@@ -150,6 +150,8 @@ export function ReviewSelectionPicker({
   const asking = confirm !== null && question.can_clear && sameAnchor(confirm, basedOn)
   // Không có lựa chọn nào (lượt kiểm theo luật cũ) ⇒ chỉ xem câu đã trả lời.
   const answerable = canAnswer && question.options.length > 0
+  /** còn lựa chọn nào bấm được: phần chọn vẫn hiện khi mọi lựa chọn đang tắt, vì mỗi dòng ghi lý do bị tắt */
+  const usable = canAnswer && question.options.some((o) => o.enabled)
   const compose = (patch: Partial<AnswerDraft>) =>
     onDraftChange({ kind: draft?.kind ?? null, note, anchor: draft?.anchor ?? basedOn, ...patch })
 
@@ -282,7 +284,7 @@ export function ReviewSelectionPicker({
       {error !== null ? (
         <WriteErrorNotice
           testId={`loi-${question.question}`}
-          message={(answerable ? decisionWriteErrorMessage : detachedWriteErrorMessage)(error.view, reloadState(read, error.at))}
+          message={(usable ? decisionWriteErrorMessage : detachedWriteErrorMessage)(error.view, reloadState(read, error.at))}
           onReload={isStaleWrite(error.view) && reloadState(read, error.at) === "failed" ? onReload : null}
         />
       ) : null}

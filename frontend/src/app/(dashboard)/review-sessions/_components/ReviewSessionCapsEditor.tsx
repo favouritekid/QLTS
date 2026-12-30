@@ -27,17 +27,19 @@ import {
 } from "@/lib/review-sessions/cap-draft"
 import { onlyDraft } from "@/lib/review-sessions/draft-id"
 import {
-  RELOAD_BUTTON,
   detachedWriteErrorMessage,
   isStaleWrite,
   memberWriteErrorMessage,
   reloadState,
   writeError,
   type ReadState,
+  type WriteError,
 } from "@/lib/review-sessions/member-messages"
+import { RELOAD_BUTTON } from "@/lib/review-sessions/messages"
 import {
   CAPS_ADD_LINE,
   CAPS_ADD_MAJOR,
+  CAPS_BAD_MEMBER_HINT,
   CAPS_COL_MINE,
   CAPS_COL_SAVED,
   CAPS_DISCARD,
@@ -65,6 +67,13 @@ import type { ReviewCaps } from "@/lib/zod/review-outcome"
 
 import { ReviewErrorAlert } from "./ReviewErrorAlert"
 
+/** Ngành vừa bị xoá hay dời năm: bản soạn tự chuyển số xuống phần ghi theo tên khi `caps` tải lại, dặn nhập lại là thành hai số. */
+function capsError(error: unknown): WriteError {
+  const { view, at } = writeError(error)
+  if (view.reasonCode !== "review_cap_bad_member") return { view, at }
+  return { view: { ...view, message: `${view.message} ${CAPS_BAD_MEMBER_HINT}` }, at }
+}
+
 interface Props {
   sessionId: number
   /** bản `caps` mới nhất */
@@ -86,7 +95,7 @@ export function ReviewSessionCapsEditor({ sessionId, caps, busy, draft, onDraftC
       toast.success(CAPS_SAVED)
     },
     onError: (e, draftId) => {
-      const failed = writeError(e)
+      const failed = capsError(e)
       if (failed.view.errorCode === "REVIEW_SESSION_NOT_DRAFT") {
         onDraftChange(onlyDraft<CapDraft>(draftId, () => null))
         toast.error(failed.view.message)

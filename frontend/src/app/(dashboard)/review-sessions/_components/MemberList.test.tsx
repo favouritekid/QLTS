@@ -9,9 +9,12 @@
  */
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react"
 import { delay, http, HttpResponse } from "msw"
+import { toast } from "sonner"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
+  EXPORT_ALL,
+  EXPORT_FILTERED,
   EXPORT_IGNORES_SEARCH,
   LIST_FREEZE_FIRST_NOTE,
   LIST_MEMBERS_EMPTY,
@@ -33,11 +36,18 @@ import {
 } from "@/lib/review-sessions/member-messages"
 import { reviewSessionKeys } from "@/lib/hooks/use-review-sessions"
 import { RUN_RULE_OUTDATED_FACT } from "@/lib/review-selections/messages"
-import { FROZEN_MESSAGE } from "@/lib/review-sessions/messages"
+import {
+  FORBIDDEN_MESSAGE,
+  FROZEN_MESSAGE,
+  NETWORK_DOWN,
+  SESSION_NOT_FOUND_MESSAGE,
+  readFailedMessage,
+} from "@/lib/review-sessions/messages"
 import { mocCoMenu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
 import {
+  API,
   RS,
   memberDetailGia,
   memberGia,
@@ -68,6 +78,7 @@ beforeEach(() => {
   mocCoMenu()
   downloadBlob.mockClear()
   push.mockClear()
+  vi.mocked(toast.error).mockClear()
 })
 afterEach(() => server.resetHandlers())
 
@@ -492,8 +503,7 @@ describe("S1 — máy chủ từ chối khi ghi", () => {
     )
     fireEvent.click(screen.getByTestId("dan-xac-nhan"))
     await screen.findByTestId("lan-xet-loi")
-    expect(screen.getByTestId("dan-loi")).toHaveTextContent(`${NOT_WRITTEN} ${RESELECT_FACT}`)
-    expect(screen.getByTestId("dan-loi")).not.toHaveTextContent("bấm lần nữa")
+    expect(screen.getByTestId("dan-loi").textContent).toBe(`${NOT_WRITTEN} ${RESELECT_FACT}`)
     mayChu(sessionDanhSachGia({ has_selections: true }))
     fireEvent.click(screen.getByTestId("lan-xet-tai-lai"))
     expect(await screen.findByTestId("bao-chon-lai")).toBeInTheDocument()
@@ -549,6 +559,124 @@ describe("S1 — máy chủ từ chối khi ghi", () => {
     expect(screen.getByTestId("dan-ma")).toBeDisabled()
     await tuChoi()
     expect(await screen.findByTestId("dan-loi")).toHaveTextContent(FROZEN_MESSAGE)
+  })
+
+  /** Lượt đọc trang kế tiếp trả `tra`, bấm Tải lại, chờ trang vẽ câu lỗi. Trang đọc lại được sau đó thì gọi `dungLai()`. */
+  async function trangDocHong(tra: () => Response) {
+    server.use(
+      http.get(`${RS}/3`, tra),
+      // Phiên hết hạn mà chưa làm mới được (máy chủ bận) ⇒ ứng dụng giữ trang, trả đúng lỗi 401 cho màn.
+      http.post(`${API}/api/auth/refresh`, () => HttpResponse.json({ detail: "x" }, { status: 429 })),
+    )
+    await waitFor(() => expect(screen.getByTestId("lan-xet-tai-lai")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("lan-xet-tai-lai"))
+    await screen.findByTestId("lan-xet-loi")
+    return async () => {
+      mayChu(sessionDanhSachGia())
+      await waitFor(() => expect(screen.getByTestId("lan-xet-tai-lai")).toBeEnabled())
+      fireEvent.click(screen.getByTestId("lan-xet-tai-lai"))
+      await screen.findByTestId("so-dat")
+    }
+  }
+
+  it.each([
+    ["phiên đăng nhập hết hạn", 401],
+    ["hết quyền xem", 403],
+    ["không còn thấy lần xét", 404],
+  ])("trang bị từ chối đọc lúc hộp dán đang mở (%s) ⇒ số CCCD đã dán bị xoá, đọc lại được thì hộp không hiện lại", async (_ten, status) => {
+    await danVaXemTruoc()
+    const dungLai = await trangDocHong(() => HttpResponse.json({ detail: "x" }, { status }))
+    await dungLai()
+    expect(screen.queryByTestId("hop-dan-danh-sach")).toBeNull()
+    fireEvent.click(screen.getByTestId("nut-edit_members"))
+    expect(await screen.findByTestId("dan-ma")).toHaveValue("")
+  })
+
+  it.each([
+    ["máy chủ báo hỏi quá nhiều", () => HttpResponse.json({ detail: "x" }, { status: 429 })],
+    ["máy chủ lỗi", () => HttpResponse.json({ detail: "x" }, { status: 500 })],
+    ["mất kết nối", () => HttpResponse.error()],
+  ])("trang tải hỏng lúc hộp dán đang mở (%s) ⇒ danh sách đã dán còn, đọc lại được thì hộp hiện lại", async (_ten, tra) => {
+    await danVaXemTruoc()
+    const dungLai = await trangDocHong(tra)
+    await dungLai()
+    expect(await screen.findByTestId("dan-ma")).toHaveValue("000000000001\n000000000002")
+  })
+
+  it("lệnh thêm em còn đang gửi mà trang bị từ chối đọc ⇒ số CCCD đã dán bị xoá ngay, câu trả lời của lệnh vẫn hiện", async () => {
+    let tra: (r: Response) => void = () => undefined
+    server.use(http.post(`${RS}/3/members`, () => new Promise<Response>((xong) => (tra = xong))))
+    await danVaXemTruoc()
+    fireEvent.click(screen.getByTestId("dan-xac-nhan"))
+    await waitFor(() => expect(screen.getByTestId("dan-ma")).toBeDisabled())
+    const dungLai = await trangDocHong(() => HttpResponse.json({ detail: "x" }, { status: 403 }))
+    await dungLai()
+    expect(await screen.findByTestId("dan-ma")).toHaveValue("")
+    await act(async () => tra(HttpResponse.json({ detail: "Admission frozen", code: "ADMISSION_FROZEN" }, { status: 503 })))
+    expect(await screen.findByTestId("dan-loi")).toHaveTextContent(FROZEN_MESSAGE)
+  })
+
+  const HET_QUYEN: [string, () => Response, string][] = [
+    [
+      "lần xét không còn nháp",
+      () =>
+        HttpResponse.json(
+          { error_code: "REVIEW_SESSION_NOT_DRAFT", reason_code: "review_session_not_draft", detail: "<không còn nháp>" },
+          { status: 409 },
+        ),
+      "<không còn nháp>",
+    ],
+    ["hết quyền", () => HttpResponse.json({ detail: "x" }, { status: 403 }), FORBIDDEN_MESSAGE],
+    ["không còn thấy lần xét", () => HttpResponse.json({ detail: "x" }, { status: 404 }), SESSION_NOT_FOUND_MESSAGE],
+  ]
+
+  /** Hộp đã đóng, câu của máy chủ nằm ở thông báo nổi, trang tự đọc lại; mở hộp lại thì ô dán trống. */
+  async function hopDongVaXoaSach(cau: string, docTrang: () => number, truoc: number) {
+    await waitFor(() => expect(screen.queryByTestId("hop-dan-danh-sach")).toBeNull())
+    expect(toast.error).toHaveBeenCalledWith(cau)
+    await waitFor(() => expect(docTrang()).toBeGreaterThan(truoc))
+    await waitFor(() => expect(screen.getByTestId("nut-edit_members")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("nut-edit_members"))
+    expect(await screen.findByTestId("dan-ma")).toHaveValue("")
+    expect(screen.queryByTestId("dan-loi")).toBeNull()
+  }
+
+  /** Đếm lượt đọc trang. */
+  function demDocTrang(): () => number {
+    let lan = 0
+    server.use(
+      http.get(`${RS}/3`, () => {
+        lan += 1
+        return HttpResponse.json(sessionDanhSachGia())
+      }),
+    )
+    return () => lan
+  }
+
+  it.each(HET_QUYEN)("xem trước bị từ chối vì %s ⇒ đóng hộp, xoá số CCCD đã dán, trang đọc lại", async (_ten, tra, cau) => {
+    await danVaXemTruoc()
+    const doc = demDocTrang()
+    server.use(http.post(`${RS}/3/members/preview`, tra))
+    fireEvent.click(screen.getByTestId("dan-xem-truoc-nut"))
+    await hopDongVaXoaSach(cau, doc, 0)
+  })
+
+  it.each(HET_QUYEN)("xác nhận thêm bị từ chối vì %s ⇒ đóng hộp, xoá số CCCD đã dán, trang đọc lại", async (_ten, tra, cau) => {
+    server.use(http.post(`${RS}/3/members`, tra))
+    await danVaXemTruoc()
+    const doc = demDocTrang()
+    fireEvent.click(screen.getByTestId("dan-xac-nhan"))
+    // lượt đầu là lượt đọc cờ ngay trước khi gửi
+    await hopDongVaXoaSach(cau, doc, 1)
+  })
+
+  it("xem trước hỏng vì mất kết nối ⇒ danh sách đã dán còn, câu lỗi bảo bấm đúng nút Xem trước", async () => {
+    await danVaXemTruoc()
+    server.use(http.post(`${RS}/3/members/preview`, () => HttpResponse.error()))
+    const nut = screen.getByTestId("dan-xem-truoc-nut")
+    fireEvent.click(nut)
+    expect(await screen.findByTestId("dan-loi")).toHaveTextContent(readFailedMessage(NETWORK_DOWN, nut.textContent ?? ""))
+    expect(screen.getByTestId("dan-ma")).toHaveValue("000000000001\n000000000002")
   })
 
   it("lệnh thêm em bị từ chối sau khi máy chủ đã thôi cho sửa danh sách ⇒ câu từ chối vẫn hiện trên trang", async () => {
@@ -738,6 +866,21 @@ describe("S1 — máy chủ từ chối khi ghi", () => {
     fireEvent.click(screen.getByTestId("tai-toan-bo"))
     expect(await screen.findByTestId("tai-loi")).toBeInTheDocument()
     expect(downloadBlob).not.toHaveBeenCalled()
+  })
+
+  it("tải tệp hỏng vì mất kết nối ⇒ câu lỗi gọi đúng tên nút vừa bấm", async () => {
+    mayChu(sessionDanhSachGia())
+    server.use(http.get(`${RS}/3/members/export`, () => HttpResponse.error()))
+    await moTrang()
+    await screen.findByTestId("em-501")
+    expect(screen.getByTestId("tai-toan-bo")).toHaveTextContent(EXPORT_ALL)
+    fireEvent.click(screen.getByTestId("tai-toan-bo"))
+    expect((await screen.findByTestId("tai-loi")).textContent).toContain(readFailedMessage(NETWORK_DOWN, EXPORT_ALL))
+    fireEvent.click(screen.getByTestId("o-dem-action_needed"))
+    await waitFor(() => expect(screen.getByTestId("tai-theo-loc")).toBeEnabled())
+    expect(screen.getByTestId("tai-theo-loc")).toHaveTextContent(EXPORT_FILTERED)
+    fireEvent.click(screen.getByTestId("tai-theo-loc"))
+    await waitFor(() => expect(screen.getByTestId("tai-loi")).toHaveTextContent(readFailedMessage(NETWORK_DOWN, EXPORT_FILTERED)))
   })
 })
 

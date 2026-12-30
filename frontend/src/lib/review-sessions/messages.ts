@@ -439,7 +439,8 @@ export function runForeign(runId: number, status: string, userKnown: boolean, bu
 /** Câu lỗi E6: 409 STALE ⇒ câu thiết kế §3.5 bước 5 (giao diện ĐÃ tự tải lại); còn lại ⇒ câu `describeReviewSessionError`. */
 export function runSubmitErrorMessage(error: ReviewErrorView, button: RunButtonLabel): string {
   if (error.errorCode === "REVIEW_SESSION_STALE") return runStale(button)
-  return button === null && error.errorCode !== "REVIEW_SESSION_NOT_DRAFT" ? RUN_NOT_STARTED : error.message
+  if (button !== null || error.errorCode === "REVIEW_SESSION_NOT_DRAFT") return error.message
+  return error.outcomeUnknown ? WRITE_UNCERTAIN_FACT : RUN_NOT_STARTED
 }
 
 /** Thiết kế §3.3 thẻ "Lượt kiểm hồ sơ". */
@@ -538,25 +539,35 @@ export const SESSION_NOT_FOUND_MESSAGE = "Không tìm thấy lần xét (hoặc 
 /** S1 — 404 `review_member_not_found` (M2, M6). [ĐX] */
 export const MEMBER_NOT_FOUND_MESSAGE = "Không tìm thấy em này trong lần xét (có thể đã bị bỏ)."
 /** S2 — 404 `selection_row_not_found` (ghi lựa chọn, điều chỉnh). Cùng câu máy chủ. */
-export const ROW_NOT_FOUND_MESSAGE =
-  "Hồ sơ không có trong lượt kiểm hồ sơ mới nhất của lần xét này — tải lại kết quả."
+const ROW_NOT_FOUND = "Hồ sơ không có trong lượt kiểm hồ sơ mới nhất của lần xét này"
+export const ROW_NOT_FOUND_MESSAGE = `${ROW_NOT_FOUND} — tải lại kết quả.`
 /** §5 — 404 lượt kiểm. */
 export const RUN_NOT_FOUND_MESSAGE = "Không tìm thấy lượt kiểm."
 /** §5 — 422. */
 export const INVALID_MESSAGE = "Thông tin chưa đúng dạng."
 /** §5 — 429. */
-export const RATE_LIMITED_MESSAGE = "Thao tác quá nhiều trong thời gian ngắn — chờ ít phút rồi thử lại."
-/** §5 — mất kết nối / 502 / 504 ở route GHI. */
-export const WRITE_UNCERTAIN_MESSAGE = "Chưa rõ đã ghi hay chưa — đang tải lại để kiểm tra."
-/** §5 — 500 khác. */
-export const SERVER_ERROR_MESSAGE = "Máy chủ gặp lỗi. Tải lại để xem đã ghi hay chưa."
-/** [ĐX] — mất kết nối / 502 / 504 ở route ĐỌC. */
-export const READ_NETWORK_MESSAGE = "Không kết nối được máy chủ — bấm \"Tải lại\" để thử lại."
+const RATE_LIMITED = "Thao tác quá nhiều trong thời gian ngắn"
+export const RATE_LIMITED_MESSAGE = `${RATE_LIMITED} — chờ ít phút rồi thử lại.`
 /** [ĐX] — 401 lọt qua cơ chế làm mới phiên. */
-export const UNAUTHORIZED_MESSAGE = "Phiên đăng nhập đã hết hạn — đăng nhập lại rồi thử lại."
-/** [ĐX] — phản hồi 2xx sai hợp đồng (Zod) hoặc lỗi không phải HTTP. */
-export const BAD_RESPONSE_MESSAGE =
-  "Dữ liệu máy chủ trả về không đúng dạng — tải lại để xem; nếu vẫn lỗi, báo quản trị hệ thống."
+const UNAUTHORIZED = "Phiên đăng nhập đã hết hạn"
+export const UNAUTHORIZED_MESSAGE = `${UNAUTHORIZED} — đăng nhập lại rồi thử lại.`
+/** Mất kết nối / 502 / 504 · 5xx khác không có mã đã biết · phản hồi 2xx sai hợp đồng (Zod) hoặc lỗi không phải HTTP. [ĐX] */
+export const NETWORK_DOWN = "Không kết nối được máy chủ"
+export const SERVER_FAILED = "Máy chủ gặp lỗi"
+export const BAD_RESPONSE = "Dữ liệu máy chủ trả về không đúng dạng"
+/** Nút đọc lại, có ở mọi thẻ, khung, hộp tự tải số liệu. */
+export const RELOAD_BUTTON = "Tải lại"
+/** Đọc hỏng: bấm lại là an toàn. `button` = chữ trên nút đọc lại của chính chỗ ấy. [ĐX] */
+export function readFailedMessage(what: string, button: string = RELOAD_BUTTON): string {
+  const last = what === BAD_RESPONSE ? "; nếu vẫn lỗi, báo quản trị hệ thống" : ""
+  return `${what} — bấm "${button}" để thử lại${last}.`
+}
+/** Ghi hỏng mà không rõ máy chủ đã ghi hay chưa. [ĐX] */
+export const WRITE_UNCERTAIN_FACT = "Chưa rõ thao tác vừa rồi đã ghi hay chưa."
+/** Đúng cả trước lẫn sau khi trang tải lại xong (mọi lệnh ghi đều tự làm mới số liệu), và không gọi tên nút nào. [ĐX] */
+export function writeUncertainMessage(what: string): string {
+  return `${what}. ${WRITE_UNCERTAIN_FACT} Trang tự tải lại số liệu, xem lại trước khi bấm lần nữa.`
+}
 /** §5 — mã lạ. */
 export function unknownErrorMessage(code: string): string {
   return `Có lỗi (mã: ${code}).`
@@ -643,8 +654,10 @@ export type ReviewErrorKind =
 export interface ReviewErrorView {
   kind: ReviewErrorKind
   message: string
-  /** điều đã xảy ra, không kèm lời dặn bấm nút: câu hiện khi chỗ soạn không còn được vẽ */
+  /** điều đã xảy ra, không kèm lời dặn nào: phần dùng khi không còn nút để bấm. Trống = câu của máy chủ, có thể kèm lời dặn */
   fact?: string
+  /** lệnh GHI hỏng mà không rõ máy chủ đã ghi hay chưa ⇒ không được nói "chưa được ghi" */
+  outcomeUnknown?: true
   status?: number
   errorCode?: string
   reasonCode?: string
@@ -657,31 +670,37 @@ export interface ReviewErrorView {
 /**
  * Thiết kế §5 — MỘT hàm đọc lỗi cho mọi màn lần xét, dựa trên `readApiError` (một bộ đọc thân lỗi, R11). Rẽ nhánh CHỈ theo
  * `error_code` / `reason_code` / `code` / mã HTTP — KHÔNG theo chữ `detail`. `op`: thao tác đọc hay ghi (mất kết nối ở route
- * ghi ⇒ "chưa rõ đã ghi hay chưa").
+ * ghi ⇒ "chưa rõ đã ghi hay chưa"). `retryButton`: chữ trên nút đọc lại của chỗ đọc, khi nó không phải "Tải lại".
  */
-export function describeReviewSessionError(error: unknown, op: "read" | "write" = "read"): ReviewErrorView {
+export function describeReviewSessionError(
+  error: unknown,
+  op: "read" | "write" = "read",
+  retryButton: string = RELOAD_BUTTON,
+): ReviewErrorView {
   const e = readApiError(error)
   const reasonCode = typeof e.data?.reason_code === "string" ? e.data.reason_code : undefined
   const base = { status: e.status, errorCode: e.errorCode, reasonCode, data: e.data, validation: e.validation }
 
-  if (!e.isAxios) return { ...base, kind: "bad_response", message: BAD_RESPONSE_MESSAGE }
-  if (e.frozen) return { ...base, kind: "frozen", message: FROZEN_MESSAGE }
+  // Câu do giao diện viết ⇒ luôn có `fact`; câu của máy chủ thì không (không biết nó dặn bấm gì).
+  const own = (kind: ReviewErrorKind, message: string, fact: string = message): ReviewErrorView => ({ ...base, kind, message, fact })
+  const broken = (kind: ReviewErrorKind, what: string): ReviewErrorView =>
+    op === "read"
+      ? own(kind, readFailedMessage(what, retryButton), `${what}.`)
+      : { ...own(kind, writeUncertainMessage(what), WRITE_UNCERTAIN_FACT), outcomeUnknown: true }
+
+  if (!e.isAxios) return broken("bad_response", BAD_RESPONSE)
+  if (e.frozen) return own("frozen", FROZEN_MESSAGE)
   if (!e.hasResponse || e.status === 502 || e.status === 504) {
-    return op === "write"
-      ? { ...base, kind: "uncertain", message: WRITE_UNCERTAIN_MESSAGE }
-      : { ...base, kind: "network", message: READ_NETWORK_MESSAGE }
+    return broken(op === "write" ? "uncertain" : "network", NETWORK_DOWN)
   }
-  if (e.status === 401) return { ...base, kind: "unauthorized", message: UNAUTHORIZED_MESSAGE }
-  if (e.status === 403) return { ...base, kind: "forbidden", message: FORBIDDEN_MESSAGE }
+  if (e.status === 401) return own("unauthorized", UNAUTHORIZED_MESSAGE, `${UNAUTHORIZED}.`)
+  if (e.status === 403) return own("forbidden", FORBIDDEN_MESSAGE)
   if (e.status === 404) {
-    return {
-      ...base,
-      kind: "not_found",
-      message: NOT_FOUND_MESSAGE_BY_REASON[reasonCode ?? ""] ?? SESSION_NOT_FOUND_MESSAGE,
-    }
+    const message = NOT_FOUND_MESSAGE_BY_REASON[reasonCode ?? ""] ?? SESSION_NOT_FOUND_MESSAGE
+    return own("not_found", message, message === ROW_NOT_FOUND_MESSAGE ? `${ROW_NOT_FOUND}.` : message)
   }
-  if (e.status === 429) return { ...base, kind: "rate_limited", message: RATE_LIMITED_MESSAGE }
-  if (e.status === 422) return { ...base, kind: "invalid", message: INVALID_MESSAGE }
+  if (e.status === 429) return own("rate_limited", RATE_LIMITED_MESSAGE, `${RATE_LIMITED}.`)
+  if (e.status === 422) return own("invalid", INVALID_MESSAGE)
 
   const knownCode =
     (e.errorCode !== undefined && (REVIEW_KNOWN_ERROR_CODES.has(e.errorCode) || e.errorCode.startsWith("REVIEW_"))) ||
@@ -696,6 +715,6 @@ export function describeReviewSessionError(error: unknown, op: "read" | "write" 
   // 503 "từ chối cho an toàn" mà câu của máy chủ đã viết cho người dùng: một nguồn mã với toast chung của ứng dụng.
   const unavailable = userFacingUnavailableDetail({ status: e.status, data: e.data })
   if (unavailable !== null) return { ...base, kind: "known", message: unavailable }
-  if (e.status === 500) return { ...base, kind: "server", message: SERVER_ERROR_MESSAGE }
-  return { ...base, kind: "unknown", message: unknownErrorMessage(e.errorCode ?? `HTTP ${e.status ?? "?"}`) }
+  if ((e.status ?? 0) >= 500) return broken("server", SERVER_FAILED)
+  return own("unknown", unknownErrorMessage(e.errorCode ?? `HTTP ${e.status ?? "?"}`))
 }

@@ -16,7 +16,7 @@ import {
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { previewReviewMembers } from "@/lib/api/review-sessions"
-import { useAddReviewMembers, useReviewWritesPending } from "@/lib/hooks/use-review-sessions"
+import { useAddReviewMembers, useReloadReviewSession, useReviewWritesPending } from "@/lib/hooks/use-review-sessions"
 import { newDraftId, onlyDraft } from "@/lib/review-sessions/draft-id"
 import {
   ADD_DONE,
@@ -25,7 +25,7 @@ import {
   writeError,
   type WriteError,
 } from "@/lib/review-sessions/member-messages"
-import { describeReviewSessionError } from "@/lib/review-sessions/messages"
+import { describeReviewSessionError, type ReviewErrorView } from "@/lib/review-sessions/messages"
 import { MEMBER_CODES_MAX, type ReviewMemberPreview } from "@/lib/zod/review-sessions"
 
 import { ReviewErrorAlert } from "./ReviewErrorAlert"
@@ -72,6 +72,13 @@ export interface PasteDraft {
   text: string
   error: PasteError | null
 }
+
+/** Máy chủ thôi cho thêm em ⇒ không còn việc gì cho danh sách đã dán. */
+function endsPaste(view: ReviewErrorView): boolean {
+  return view.errorCode === "REVIEW_SESSION_NOT_DRAFT" || view.kind === "forbidden" || view.kind === "not_found"
+}
+
+const PREVIEW_BUTTON = "Xem trước"
 
 /** Chỉ giữ CÂU và mã lỗi — đối tượng lỗi mang thân yêu cầu (số CCCD). */
 interface PasteError extends WriteError {
@@ -132,7 +139,13 @@ function PasteForm({ sessionId, busy, hasSelections, draft, onDraftChange, sendi
   const [previewing, setPreviewing] = useState(false)
   const controller = useRef<AbortController | null>(null)
   const { draftId, text, error } = draft
+  const reload = useReloadReviewSession(sessionId)
   const setError = (id: number, next: PasteError | null) => onDraftChange(onlyDraft<PasteDraft>(id, (d) => ({ ...d, error: next })))
+  /** đóng hộp là xoá danh sách đã dán */
+  const endPaste = (id: number, view: ReviewErrorView) => {
+    onDraftChange(onlyDraft<PasteDraft>(id, () => null))
+    toast.error(view.message)
+  }
   const add = useAddReviewMembers(sessionId, {
     onSuccess: (id) => {
       onDraftChange(onlyDraft<PasteDraft>(id, () => null))
@@ -140,9 +153,8 @@ function PasteForm({ sessionId, busy, hasSelections, draft, onDraftChange, sendi
     },
     onError: (e, id) => {
       const { view, at } = writeError(e)
-      if (view.errorCode === "REVIEW_SESSION_NOT_DRAFT") {
-        onDraftChange(onlyDraft<PasteDraft>(id, () => null))
-        toast.error(view.message)
+      if (endsPaste(view)) {
+        endPaste(id, view)
         return
       }
       if (view.errorCode === "REVIEW_SESSION_STALE" || view.reasonCode === "review_members_invalid") setPreview(null)
@@ -168,8 +180,16 @@ function PasteForm({ sessionId, busy, hasSelections, draft, onDraftChange, sendi
       const data = await previewReviewMembers(sessionId, { codes }, abort.signal)
       if (!abort.signal.aborted) setPreview({ forText: text, data })
     } catch (e) {
-      const { kind, message } = describeReviewSessionError(e, "read")
-      if (!abort.signal.aborted) setError(draftId, { view: { kind, message, validation: [] }, at: Date.now(), rows: [] })
+      if (abort.signal.aborted) return
+      const view = describeReviewSessionError(e, "read", PREVIEW_BUTTON)
+      if (endsPaste(view)) {
+        endPaste(draftId, view)
+        // Lượt xem trước không ghi gì nên không tự làm mới trang.
+        reload()
+        return
+      }
+      const { kind, message, fact } = view
+      setError(draftId, { view: { kind, message, fact, validation: [] }, at: Date.now(), rows: [] })
     } finally {
       if (!abort.signal.aborted) setPreviewing(false)
     }
@@ -262,7 +282,7 @@ function PasteForm({ sessionId, busy, hasSelections, draft, onDraftChange, sendi
         </Button>
         <Button type="button" variant="outline" onClick={() => void runPreview()} disabled={!canPreview} data-testid="dan-xem-truoc-nut">
           {previewing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-          Xem trước
+          {PREVIEW_BUTTON}
         </Button>
         <Button type="button" onClick={confirm} disabled={!canConfirm} data-testid="dan-xac-nhan">
           {sending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}

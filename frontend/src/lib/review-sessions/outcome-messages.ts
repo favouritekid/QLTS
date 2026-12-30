@@ -47,6 +47,8 @@ export const CAPS_REMOVE_MAJOR = "Gỡ"
 export const CAPS_REMOVE_LINE = "Xoá dòng"
 export const CAPS_SAVE = "Lưu"
 export const CAPS_DISCARD = "Bỏ thay đổi"
+/** [ĐX] Sau câu của máy chủ khi có ngành vừa bị xoá hay dời sang năm khác. */
+export const CAPS_BAD_MEMBER_HINT = `Số của ngành ấy chuyển xuống phần “${PAPER_TITLE}”, xem lại rồi bấm ${CAPS_SAVE}.`
 /** [ĐX] */
 export const CAPS_SAVED = "Đã lưu số em."
 /** [ĐX] */
@@ -90,7 +92,9 @@ export const MARK_DONE = "Đã sửa dấu."
 
 // ═══════════════════════════ thẻ chốt lần xét ═══════════════════════════
 export const OUTCOME_TITLE = "Chốt lần xét"
-export const RUN_UNUSABLE = "Chưa có kết quả kiểm dùng được. Kiểm hồ sơ rồi xem lại."
+/** Phần của câu dưới dành cho người không bấm được nút chạy kiểm. [ĐX] */
+export const RUN_UNUSABLE_FACT = "Chưa có kết quả kiểm dùng được."
+export const RUN_UNUSABLE = `${RUN_UNUSABLE_FACT} Kiểm hồ sơ rồi xem lại.`
 export function outcomeCounts(admitted: number, excluded: number, undecided: number, total: number): string {
   return `Trúng ${admitted}, loại ${excluded}, chưa có kết quả ${undecided}, trên tổng ${total} em.`
 }

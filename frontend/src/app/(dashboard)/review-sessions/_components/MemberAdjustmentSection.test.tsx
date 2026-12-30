@@ -6,7 +6,12 @@ import { delay, http, HttpResponse } from "msw"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { CLEAR_ADJUSTMENT_QUESTION } from "@/lib/review-selections/messages"
-import { NOT_WRITTEN, SELECTION_CHANGED_FACT } from "@/lib/review-sessions/member-messages"
+import {
+  NOT_WRITTEN,
+  RELOAD_LOADING,
+  SELECTION_CHANGED_FACT,
+  SELECTION_CHANGED_RELOADED,
+} from "@/lib/review-sessions/member-messages"
 import { mocCoMenu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
@@ -278,6 +283,32 @@ describe("S2 — Admin điều chỉnh", () => {
     ],
     ["người xem không còn quyền điều chỉnh", { can_adjust: false, adjustment: adjustmentGia({ current: DIEU_CHINH }) }],
   ])("bị từ chối rồi %s ⇒ khối còn đó nhưng câu từ chối không bảo chọn lại", async (_ten, sau) => {
+    await biTuChoi(sau)
+    expect(screen.getByTestId("loi-dieu-chinh").textContent).toBe(`${NOT_WRITTEN} ${SELECTION_CHANGED_FACT}`)
+  })
+
+  it.each([
+    ["loại ra", { adjustment: adjustmentGia({ can_add: false, add_blocked_text: "<vì sao không cho vào được>" }) }],
+    [
+      "bỏ điều chỉnh đang có",
+      {
+        adjustment: adjustmentGia({
+          current: DIEU_CHINH,
+          can_add: false,
+          add_blocked_text: "<vì sao không cho vào được>",
+          can_remove: false,
+          remove_blocked_text: "<vì sao không loại được>",
+          can_clear: true,
+        }),
+      },
+    ],
+  ])("bị từ chối rồi chỉ còn làm được một việc (%s) ⇒ câu từ chối vẫn bảo chọn lại", async (_ten, sau) => {
+    await biTuChoi(sau)
+    expect(screen.getByTestId("loi-dieu-chinh").textContent).toBe(SELECTION_CHANGED_RELOADED)
+  })
+
+  /** Bấm loại ra, máy chủ từ chối; lượt đọc em sau đó trả phần quyết định là `sau`. */
+  async function biTuChoi(sau: Record<string, unknown>) {
     nhanGhi(() => {
       server.use(
         http.get(`${RS}/3/members/501`, () =>
@@ -290,9 +321,9 @@ describe("S2 — Admin điều chỉnh", () => {
     fireEvent.click(screen.getByTestId("loai-ra-mo"))
     goLyDo("<lý do>")
     fireEvent.click(screen.getByTestId("xac-nhan-nut"))
-    await waitFor(() => expect(screen.queryByTestId("xac-nhan-dieu-chinh")).toBeNull())
-    expect(screen.getByTestId("loi-dieu-chinh")).toHaveTextContent(`${NOT_WRITTEN} ${SELECTION_CHANGED_FACT}`)
-  })
+    await waitFor(() => expect(screen.queryByTestId("lan-xet-dang-tai-lai")).toBeNull())
+    await waitFor(() => expect(screen.getByTestId("loi-dieu-chinh")).not.toHaveTextContent(RELOAD_LOADING))
+  }
 })
 
 describe("bản soạn điều chỉnh giữ mốc lúc bắt đầu soạn", () => {

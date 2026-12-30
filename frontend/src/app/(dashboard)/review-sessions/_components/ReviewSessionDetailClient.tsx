@@ -38,6 +38,7 @@ import {
   sessionStatusLabel,
   unlockedByText,
   userRef,
+  type ReviewErrorKind,
   type SessionAction,
 } from "@/lib/review-sessions/messages"
 import {
@@ -64,6 +65,9 @@ import { ReviewRunTrackerBand } from "./ReviewRunTrackerBand"
 import { ReviewRunsSection } from "./ReviewRunsSection"
 import { ReviewSessionCapsSection } from "./ReviewSessionCapsSection"
 import { ReviewSessionOutcomeSection } from "./ReviewSessionOutcomeSection"
+
+/** Máy chủ từ chối cho xem lần xét, không phải trục trặc lúc tải. */
+const ACCESS_LOST: ReadonlySet<ReviewErrorKind> = new Set(["unauthorized", "forbidden", "not_found"])
 
 function Banner({ testId, children }: { testId: string; children: string }) {
   return (
@@ -118,9 +122,11 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
   if (withdrawn(cancelDraft, "cancel") && (!cancelDraft?.error || q.data?.status === "cancelled")) setCancelDraft(null)
   if (withdrawn(floorDraft, "edit_floors") && !floorDraft?.writeError) setFloorDraft(null)
   if (withdrawn(decisionDraft, "edit_old_decision") && !decisionDraft?.error) setDecisionDraft(null)
-  // Danh sách đã dán là số CCCD ⇒ xoá ngay, không chờ lệnh thêm em đang gửi (lệnh ấy chỉ mang id hồ sơ); phần còn lại giữ như trên.
-  if (pasteDraft !== null && disallowed("edit_members")) {
-    if (withdrawn(pasteDraft, "edit_members") && pasteDraft.error === null) setPasteDraft(null)
+  // Danh sách đã dán là số CCCD ⇒ hết quyền thêm em, kể cả khi trang bị từ chối đọc, thì xoá ngay, không chờ lệnh thêm em đang gửi (lệnh ấy
+  // chỉ mang id hồ sơ); phần còn lại giữ như trên. Trang tải lỗi vì lý do khác (mạng, 429, 5xx) ⇒ còn quyền ⇒ còn danh sách.
+  const accessLost = q.isError && ACCESS_LOST.has(describeReviewSessionError(q.error, "read").kind)
+  if (pasteDraft !== null && (accessLost || disallowed("edit_members"))) {
+    if (pasteDraft.error === null && !pending.includes(pasteDraft.draftId)) setPasteDraft(null)
     else if (pasteDraft.text !== "") setPasteDraft({ ...pasteDraft, text: "" })
   }
   const allows = (action: SessionAction) => q.data?.available_actions.includes(action) === true
@@ -432,7 +438,7 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
 
       {isList ? (
         <>
-          {s.status === "cancelled" ? null : <ReviewSessionOutcomeSection sessionId={s.id} />}
+          {s.status === "cancelled" ? null : <ReviewSessionOutcomeSection sessionId={s.id} canRecheck={canPressRun} />}
           <MemberListSection
             sessionId={s.id}
             filters={memberFilters}
@@ -452,6 +458,7 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
             sessionReadAt={q.dataUpdatedAt}
             onReloadSession={reload}
             onRefreshSession={refreshSession}
+            canRecheck={canPressRun}
             busy={busy}
             draft={memberDraft}
             onDraftChange={setMemberDraft}

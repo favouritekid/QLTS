@@ -20,7 +20,6 @@ import {
   REMOVE_AS_MISTAKE_HINT,
   REMOVE_AS_MISTAKE_LABEL,
   REMOVE_DONE,
-  RELOAD_BUTTON,
   detachedWriteErrorMessage,
   isStaleWrite,
   memberWriteErrorMessage,
@@ -30,7 +29,7 @@ import {
   type WriteError,
 } from "@/lib/review-sessions/member-messages"
 import { advanceAnchor, type DraftAnchor } from "@/lib/review-selections/draft-anchor"
-import { describeReviewSessionError } from "@/lib/review-sessions/messages"
+import { RELOAD_BUTTON, describeReviewSessionError } from "@/lib/review-sessions/messages"
 import { perChoiceStatusLabel, reasonLabel, scoreLabel } from "@/lib/review-sessions/row-labels"
 import {
   MEMBER_REMOVE_REASON_MAX_LENGTH,
@@ -96,6 +95,8 @@ interface Props {
   onReloadSession: () => void
   /** đọc lại riêng E3: `hasSelections` có thể vừa đổi mà `version` không đổi */
   onRefreshSession: () => void
+  /** người xem bấm được nút chạy kiểm ở trang */
+  canRecheck: boolean
   busy: boolean
   draft: MemberDraft | null
   /** nhận cả hàm cập nhật: ghi xong một phần không được đè chữ đang gõ ở phần khác */
@@ -129,7 +130,7 @@ function Issues({ title, items, testId }: { title: string; items: ReviewMemberIs
  */
 export function MemberDetailSheet(props: Props) {
   const { sessionId, memberId, version, hasSelections, sessionReadAt, onReloadSession, onRefreshSession, busy } = props
-  const { draft, onDraftChange, onClose } = props
+  const { canRecheck, draft, onDraftChange, onClose } = props
   const q = useReviewMember(sessionId, memberId)
   const data = q.isError ? undefined : q.data
   const item = data?.item
@@ -279,6 +280,7 @@ export function MemberDetailSheet(props: Props) {
                   sessionId={sessionId}
                   detail={data}
                   decision={data.decision}
+                  canRecheck={canRecheck}
                   busy={locked}
                   answers={own?.answers ?? {}}
                   onAnswerChange={(question, answer) =>

@@ -10,7 +10,13 @@ import { toast } from "sonner"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { MEMBER_STALE, MEMBER_STALE_FACT, NOT_WRITTEN, RELOAD_FAILED } from "@/lib/review-sessions/member-messages"
-import { CAPS_SAVED, PAPER_FROM_REMOVED } from "@/lib/review-sessions/outcome-messages"
+import {
+  CAPS_BAD_MEMBER_HINT,
+  CAPS_SAVE,
+  CAPS_SAVED,
+  PAPER_FROM_REMOVED,
+  PAPER_TITLE,
+} from "@/lib/review-sessions/outcome-messages"
 import { mocCoMenu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
@@ -441,6 +447,54 @@ describe("mốc và câu lỗi ở thẻ số em", () => {
       caps: [],
       paper_only: [{ major_label: ten, max_admissions: 7, offering_academic_info_id: 41 }],
     })
+  })
+})
+
+describe("ngành rời danh mục đúng lúc bấm Lưu", () => {
+  const BAD_MEMBER = () =>
+    HttpResponse.json(
+      { detail: "<ngành không hợp lệ>", error_code: "VALIDATION_ERROR", reason_code: "review_cap_bad_member" },
+      { status: 400 },
+    )
+
+  it("máy chủ từ chối ⇒ câu lỗi chỉ chỗ số đã chuyển tới, không dặn nhập lại; bấm Lưu lần nữa thì chỉ gửi MỘT số cho ngành ấy", async () => {
+    const ten = "<tên do máy chủ ghi>"
+    const paper_only = [{ major_label: ten, max_admissions: 3, from_removed_major: true, offering_academic_info_id: 41 }]
+    mayChu(sessionDanhSachGia(), capsGia(), capsGia({ rows: [], other_majors: [], paper_only }))
+    let lan = 0
+    const than = batPut(() => {
+      lan += 1
+      return lan === 1 ? BAD_MEMBER() : HttpResponse.json(capsGia({ session_version: 3 }))
+    })
+    await moTrang()
+    await moBanSoan()
+    go("so-em-o-41", "7")
+    fireEvent.click(screen.getByTestId("so-em-luu"))
+    expect(await screen.findByTestId("so-em-loi")).toHaveTextContent(`<ngành không hợp lệ> ${CAPS_BAD_MEMBER_HINT}`)
+    expect(await screen.findByTestId("so-em-so-0")).toHaveValue("7")
+    // Câu ấy gọi đúng tên phần và nút đang có trên màn.
+    expect(within(screen.getByTestId("so-em-soan")).getByRole("heading", { name: PAPER_TITLE })).toBeInTheDocument()
+    expect(screen.getByTestId("so-em-luu")).toHaveTextContent(CAPS_SAVE)
+    await waitFor(() => expect(screen.getByTestId("so-em-luu")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("so-em-luu"))
+    await waitFor(() => expect(than).toHaveLength(2))
+    expect(than[1]).toEqual({
+      version: 2,
+      caps: [],
+      paper_only: [{ major_label: ten, max_admissions: 7, offering_academic_info_id: 41 }],
+    })
+  })
+
+  it("máy chủ từ chối vì lý do khác ⇒ không kèm câu chỉ chỗ ấy", async () => {
+    mayChu()
+    batPut(() =>
+      HttpResponse.json({ detail: "<trùng>", error_code: "VALIDATION_ERROR", reason_code: "review_cap_duplicate" }, { status: 400 }),
+    )
+    await moTrang()
+    await moBanSoan()
+    go("so-em-o-41", "7")
+    fireEvent.click(screen.getByTestId("so-em-luu"))
+    expect((await screen.findByTestId("so-em-loi")).textContent).toBe("<trùng>")
   })
 })
 

@@ -20,7 +20,6 @@ import {
   OLD_DECISION_DONE,
   OLD_DECISION_NONE,
   OLD_DECISION_PAIR_HINT,
-  RELOAD_BUTTON,
   isStaleWrite,
   memberWriteErrorMessage,
   oldDecisionLabel,
@@ -28,6 +27,7 @@ import {
   writeError,
   type WriteError,
 } from "@/lib/review-sessions/member-messages"
+import { RELOAD_BUTTON } from "@/lib/review-sessions/messages"
 import type { ReviewOldDecision } from "@/lib/zod/review-sessions"
 
 import { OldDecisionFields, oldDecisionInput } from "./OldDecisionFields"

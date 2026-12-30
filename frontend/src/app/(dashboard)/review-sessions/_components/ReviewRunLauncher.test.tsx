@@ -24,6 +24,7 @@ import {
   CONFIG_CHANGED_BANNER,
   CONFIG_CHANGED_FACT,
   FROZEN_MESSAGE,
+  NETWORK_DOWN,
   RATE_LIMITED_MESSAGE,
   RUNS_EMPTY,
   RUN_LOCATION_MISMATCH,
@@ -32,6 +33,7 @@ import {
   RUN_SUBMITTING,
   RUN_UNCERTAIN_CHECKING,
   latestDoneRunLink,
+  readFailedMessage,
   runDoneMessage,
   runFailedMessage,
   runFailedHint,
@@ -267,6 +269,17 @@ describe("M4 — 202 và theo dõi lượt (HĐ5: queued / running)", () => {
     await waitFor(() => expect(push).toHaveBeenCalledWith(M5_12))
     expect(e8.lan).toBe(2)
     expect(screen.getByTestId("kiem-xong")).toHaveTextContent(runDoneMessage(12))
+  })
+
+  it("hỏi lại lượt mà mất kết nối ⇒ câu lỗi gọi đúng tên nút ở ngay dưới nó", async () => {
+    mayChuE3([json(sessionGia())])
+    mayChuE6([tao(chay("running"))])
+    mayChuE8(12, [() => HttpResponse.error()])
+    await moChiTiet()
+    await bamKiem()
+    const loi = await screen.findByTestId("kiem-loi-theo-doi")
+    const nut = screen.getByTestId("kiem-kiem-tra-lai").textContent ?? ""
+    expect(loi).toHaveTextContent(readFailedMessage(NETWORK_DOWN, nut))
   })
 
   it("theo dõi KHÔNG dừng khi E3 tải lại lỗi (nhánh lỗi của màn): băng vẫn hiện, lượt xong vẫn mở M5", async () => {

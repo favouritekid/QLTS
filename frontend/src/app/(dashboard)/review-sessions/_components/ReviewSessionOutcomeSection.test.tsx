@@ -7,7 +7,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { http, HttpResponse } from "msw"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { BLOCKERS_EMPTY, RUN_UNUSABLE } from "@/lib/review-sessions/outcome-messages"
+import { BLOCKERS_EMPTY, RUN_UNUSABLE, RUN_UNUSABLE_FACT, memberTotalText } from "@/lib/review-sessions/outcome-messages"
 import { mocCoMenu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
@@ -41,10 +41,12 @@ afterEach(() => server.resetHandlers())
 
 chanRequestRo()
 
+const BAN_THU_KY = { can_view_runs: false, available_actions: [] as string[] }
+
 /** Người xem là Ban thư ký: không thẻ số em, không lượt kiểm. */
-async function moTrang(outcome: Record<string, unknown>, status = 200) {
+async function moTrang(outcome: Record<string, unknown>, status = 200, nguoiXem: Record<string, unknown> = BAN_THU_KY) {
   server.use(
-    http.get(`${RS}/3`, () => HttpResponse.json(sessionDanhSachGia({ can_view_runs: false, available_actions: [] }))),
+    http.get(`${RS}/3`, () => HttpResponse.json(sessionDanhSachGia(nguoiXem))),
     http.post(`${RS}/3/members/search`, () => HttpResponse.json(memberPageGia())),
     http.get(`${RS}/3/members`, () => HttpResponse.json(memberPageGia())),
     http.get(`${RS}/3/outcome`, () => HttpResponse.json(outcome, { status })),
@@ -64,11 +66,13 @@ describe("thẻ chốt lần xét", () => {
     expect(screen.queryByTestId("chot-vuot-tran")).toBeNull()
   })
 
-  it("lượt kiểm chưa dùng được ⇒ câu thay cho số trúng, loại", async () => {
-    await moTrang(outcomeGia({ run_usable: false, admitted: 0, excluded: 0, undecided: 2 }))
+  it.each([
+    ["Ban thư ký ⇒ chỉ nêu sự thật", BAN_THU_KY, RUN_UNUSABLE_FACT],
+    ["người chạy kiểm được ⇒ bảo kiểm hồ sơ", { can_view_runs: false, available_actions: ["run_evaluate"] }, RUN_UNUSABLE],
+  ])("lượt kiểm chưa dùng được, %s; không ghi số trúng, loại", async (_ten, nguoiXem, cau) => {
+    await moTrang(outcomeGia({ run_usable: false, admitted: 0, excluded: 0, undecided: 2 }), 200, nguoiXem)
     const so = await screen.findByTestId("chot-so-em")
-    expect(so).toHaveTextContent(RUN_UNUSABLE)
-    expect(so).not.toHaveTextContent("Trúng 0")
+    await waitFor(() => expect(so.textContent).toBe(`${cau} ${memberTotalText(2)}`))
   })
 
   it("chỉ tiêu chưa cấu hình, lệch số tối đa, còn chỗ bằng điểm, ngành khác trên giấy, nhóm vượt trần", async () => {

@@ -82,9 +82,9 @@ async function moTrang() {
   return renderApp(await resolveServerTree(ReviewSessionDetailPage({ params: Promise.resolve({ sessionId: "3" }) })))
 }
 
-function mayChu(detail: Record<string, unknown>) {
+function mayChu(detail: Record<string, unknown>, session: Record<string, unknown> = sessionDanhSachGia()) {
   server.use(
-    http.get(`${RS}/3`, () => HttpResponse.json(sessionDanhSachGia())),
+    http.get(`${RS}/3`, () => HttpResponse.json(session)),
     http.get(`${RS}/3/members`, () => HttpResponse.json(memberPageGia())),
     http.get(`${RS}/3/members/501`, () => HttpResponse.json(detail)),
   )
@@ -171,13 +171,14 @@ describe("S2 — khối Kết quả cuối", () => {
   })
 
   // Máy chủ chỉ trả danh sách câu hỏi rỗng khi lượt kiểm tính theo luật cũ: nói "không có câu nào phải trả lời" là sai.
+  // Bảo kiểm lại hay không thì theo nút chạy kiểm của trang, không theo quyền trả lời câu hỏi: Ban thư ký trả lời được mà không chạy kiểm được.
   it.each([
-    ["còn ghi được ⇒ bảo kiểm lại", true, RUN_RULE_OUTDATED_MESSAGE],
-    ["không ghi được ⇒ chỉ nêu sự thật", false, RUN_RULE_OUTDATED_FACT],
-  ])("lượt kiểm theo luật cũ, %s", async (_ten, canAnswer, cau) => {
-    mayChu(chiTiet({ rule_outdated: true, questions: [], can_answer: canAnswer }))
+    ["có nút chạy kiểm ⇒ bảo kiểm lại", {}, false, RUN_RULE_OUTDATED_MESSAGE],
+    ["Ban thư ký ⇒ chỉ nêu sự thật", { can_view_runs: false, available_actions: [] }, true, RUN_RULE_OUTDATED_FACT],
+  ])("lượt kiểm theo luật cũ, %s", async (_ten, nguoiXem, canAnswer, cau) => {
+    mayChu(chiTiet({ rule_outdated: true, questions: [], can_answer: canAnswer }), sessionDanhSachGia(nguoiXem))
     await moEm()
-    expect(screen.getByTestId("cau-hoi-luat-cu").textContent).toBe(cau)
+    await waitFor(() => expect(screen.getByTestId("cau-hoi-luat-cu").textContent).toBe(cau))
   })
 
   it("lượt theo luật cũ mà đã có câu trả lời ⇒ hiện câu ấy để xem, không nút chọn, ô lý do hay nút ghi", async () => {
@@ -674,6 +675,13 @@ describe("câu lỗi ghi sống cùng bản soạn, chỉ nói 'đã tải' khi 
     await waitFor(() => expect(screen.queryByTestId("ghi-seat")).toBeNull())
     expect(screen.getByTestId("cau-hoi-seat")).toBeInTheDocument()
     expect(screen.getByTestId("loi-seat")).toHaveTextContent(`${NOT_WRITTEN} ${SELECTION_CHANGED_FACT}`)
+  })
+
+  it("bị từ chối rồi mọi lựa chọn đều tắt ⇒ lý do bị tắt vẫn hiện, câu từ chối không bảo chọn lại", async () => {
+    const tat = optionGia({ enabled: false, blocked_text: "<vì sao tắt>" })
+    await ghiBiTuChoi(() => HttpResponse.json(chiTiet({ questions: [questionGia({ options: [tat] })] })))
+    expect(await screen.findByText("<vì sao tắt>")).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId("loi-seat").textContent).toBe(`${NOT_WRITTEN} ${SELECTION_CHANGED_FACT}`))
   })
 
   it("câu hỏi không còn sau khi bị từ chối ⇒ câu từ chối còn ở cuối khung, không bảo chọn lại", async () => {

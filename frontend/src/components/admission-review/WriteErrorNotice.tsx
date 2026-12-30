@@ -1,7 +1,7 @@
 "use client"
 
 import { Button } from "@/components/ui/button"
-import { RELOAD_BUTTON } from "@/lib/review-sessions/member-messages"
+import { RELOAD_BUTTON } from "@/lib/review-sessions/messages"
 
 /** Câu từ chối của một lần ghi. `onReload` khác `null` ⇒ bản mới chưa về, có nút tải lại. */
 export function WriteErrorNotice({ testId, message, onReload }: { testId: string; message: string; onReload: (() => void) | null }) {

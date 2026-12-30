@@ -29,13 +29,14 @@ import {
   CONFIG_CHANGED_FACT,
   FROZEN_MESSAGE,
   LOCKED_BANNER,
+  NETWORK_DOWN,
   NO_DONE_RUN,
   RATE_LIMITED_MESSAGE,
-  READ_NETWORK_MESSAGE,
   REVIEW_DRAFT_NOTE,
   SESSION_NOT_FOUND_MESSAGE,
-  WRITE_UNCERTAIN_MESSAGE,
   quotaTableDraftBanner,
+  readFailedMessage,
+  writeUncertainMessage,
 } from "@/lib/review-sessions/messages"
 import { MEMBER_STALE_FACT, RELOAD_FAILED } from "@/lib/review-sessions/member-messages"
 import { reviewSessionKeys } from "@/lib/hooks/use-review-sessions"
@@ -503,7 +504,7 @@ describe("M7 — huỷ lần xét", () => {
     await moHopHuy()
     goLyDo("lý do")
     fireEvent.click(screen.getByTestId("huy-xac-nhan"))
-    expect(await screen.findByTestId("huy-loi")).toHaveTextContent(WRITE_UNCERTAIN_MESSAGE)
+    expect(await screen.findByTestId("huy-loi")).toHaveTextContent(writeUncertainMessage(NETWORK_DOWN))
     await waitFor(() => expect(dem.lan).toBe(2))
     expect(screen.getByTestId("hop-huy-lan-xet")).toBeInTheDocument()
   })
@@ -556,7 +557,7 @@ describe("rà F01-4 — lý do huỷ đã gõ không mất khi E3 tải lại l�
     // Tải lại ⇒ lỗi mạng (vẫn nhánh lỗi).
     await waitFor(() => expect(screen.getByTestId("lan-xet-tai-lai")).toBeEnabled())
     fireEvent.click(screen.getByTestId("lan-xet-tai-lai"))
-    await waitFor(() => expect(screen.getByTestId("lan-xet-loi")).toHaveTextContent(READ_NETWORK_MESSAGE))
+    await waitFor(() => expect(screen.getByTestId("lan-xet-loi")).toHaveTextContent(readFailedMessage(NETWORK_DOWN)))
     expect(dem.lan).toBe(3)
 
     // Tải lại ⇒ thành công (version 5).

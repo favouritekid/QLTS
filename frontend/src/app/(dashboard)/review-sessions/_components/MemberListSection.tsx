@@ -14,6 +14,8 @@ import { formatDateTimeVN } from "@/lib/document-review/messages"
 import { useReviewMembers } from "@/lib/hooks/use-review-sessions"
 import {
   COUNT_BOXES,
+  EXPORT_ALL,
+  EXPORT_FILTERED,
   EXPORT_IGNORES_SEARCH,
   LIST_FREEZE_FIRST_NOTE,
   LIST_MEMBERS_EMPTY,
@@ -93,14 +95,15 @@ export function MemberListSection({
   const filtered = filters.result !== "" || filters.ownerGroup !== null
   const setFilter = (patch: Partial<MemberFilters>) => onFiltersChange({ ...filters, ...patch, page: patch.page ?? 1 })
 
-  const download = async (params: ReviewMemberFilterParams) => {
+  /** `button`: chữ trên nút vừa bấm */
+  const download = async (button: string, params: ReviewMemberFilterParams) => {
     setExporting(true)
     setExportError(null)
     try {
       const file = await downloadReviewMembers(sessionId, params)
       downloadBlob(file.blob, file.filename)
     } catch (error) {
-      setExportError(describeReviewSessionError(error, "read").message)
+      setExportError(describeReviewSessionError(error, "read", button).message)
     } finally {
       setExporting(false)
     }
@@ -374,21 +377,21 @@ export function MemberListSection({
           variant="outline"
           size="sm"
           disabled={!data?.can_export || exporting}
-          onClick={() => void download({})}
+          onClick={() => void download(EXPORT_ALL, {})}
           data-testid="tai-toan-bo"
         >
           <Download className="mr-1 h-4 w-4" />
-          Tải Excel toàn bộ
+          {EXPORT_ALL}
         </Button>
         <Button
           variant="outline"
           size="sm"
           disabled={!data?.can_export || exporting || !filtered}
-          onClick={() => void download(filterParams(filters))}
+          onClick={() => void download(EXPORT_FILTERED, filterParams(filters))}
           data-testid="tai-theo-loc"
         >
           <Download className="mr-1 h-4 w-4" />
-          Tải Excel theo bộ lọc
+          {EXPORT_FILTERED}
         </Button>
         {exporting ? <Loader2 className="h-4 w-4 animate-spin" aria-label="Đang tải tệp" /> : null}
         {data && !data.can_export && data.export_blocked_text !== null ? (

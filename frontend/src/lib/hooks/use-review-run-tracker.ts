@@ -23,7 +23,7 @@ import { useQueryClient } from "@tanstack/react-query"
 
 import { getReviewRun, listReviewRuns, reviewRunLocationPath } from "@/lib/api/review-sessions"
 import { useAuthStore } from "@/lib/stores/auth.store"
-import { describeReviewSessionError } from "@/lib/review-sessions/messages"
+import { RUN_CHECK_AGAIN, describeReviewSessionError } from "@/lib/review-sessions/messages"
 import {
   IDLE_PHASE,
   RUN_POLL_PLAN,
@@ -79,7 +79,7 @@ export function useReviewRunTracker(sessionId: number, onDone: (runId: number) =
           }
         } catch (error) {
           if (controller.signal.aborted) return
-          setPhase(phaseAfterPollError(current, describeReviewSessionError(error, "read")))
+          setPhase(phaseAfterPollError(current, describeReviewSessionError(error, "read", RUN_CHECK_AGAIN)))
           return
         }
         if (controller.signal.aborted) return

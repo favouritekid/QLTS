@@ -23,6 +23,7 @@ import {
   PAPER_TITLE,
   PROFILES_SHOWN,
   RUN_UNUSABLE,
+  RUN_UNUSABLE_FACT,
   SEATS_NOT_CONFIGURED,
   WARNING_LABEL,
   groupExceedText,
@@ -83,7 +84,7 @@ function groupByOwner(blockers: readonly Blocker[]): [string, Blocker[]][] {
   return [...groups]
 }
 
-function OutcomeBody({ data }: { data: ReviewOutcome }) {
+function OutcomeBody({ data, canRecheck }: { data: ReviewOutcome; canRecheck: boolean }) {
   const total = data.totals.member_count
   const usable = data.run_usable
   const other = data.other_on_paper
@@ -94,7 +95,9 @@ function OutcomeBody({ data }: { data: ReviewOutcome }) {
   return (
     <>
       <p className="text-sm font-medium" data-testid="chot-so-em">
-        {usable ? outcomeCounts(data.admitted, data.excluded, data.undecided, total) : `${RUN_UNUSABLE} ${memberTotalText(total)}`}
+        {usable
+          ? outcomeCounts(data.admitted, data.excluded, data.undecided, total)
+          : `${canRecheck ? RUN_UNUSABLE : RUN_UNUSABLE_FACT} ${memberTotalText(total)}`}
       </p>
       <Table data-testid="chot-bang-nganh">
         <TableHeader>
@@ -197,8 +200,8 @@ function OutcomeBody({ data }: { data: ReviewOutcome }) {
   )
 }
 
-/** Thẻ "Chốt lần xét": chỉ xem. Mọi số, câu, cờ là của máy chủ. */
-export function ReviewSessionOutcomeSection({ sessionId }: { sessionId: number }) {
+/** Thẻ "Chốt lần xét": chỉ xem. Mọi số, câu, cờ là của máy chủ. `canRecheck`: người xem bấm được nút chạy kiểm ở trang. */
+export function ReviewSessionOutcomeSection({ sessionId, canRecheck }: { sessionId: number; canRecheck: boolean }) {
   const q = useReviewOutcome(sessionId)
   return (
     <section className="space-y-3 rounded-md border p-4" data-testid="chot">
@@ -216,7 +219,7 @@ export function ReviewSessionOutcomeSection({ sessionId }: { sessionId: number }
           <Loader2 className="h-4 w-4 animate-spin" /> {LOADING}
         </p>
       ) : (
-        <OutcomeBody data={q.data} />
+        <OutcomeBody data={q.data} canRecheck={canRecheck} />
       )}
     </section>
   )
