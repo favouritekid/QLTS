@@ -402,8 +402,8 @@ deploy đang chạy thì backend theo cờ mới, còn nginx theo cờ cũ mà l
 - `CHƯA XONG`: câu ấy nói hai cờ trong tệp đang là gì, từng tầng đang ra sao. Chạy lại đúng lệnh ấy là đi tiếp.
 - Docker không trả lời thì script không đợi mãi: một câu hỏi tối đa 1 phút, một bước tối đa 10 phút, rồi nó dừng và nói đang ở đâu.
   Xem `systemctl status docker`, Docker trả lời lại rồi mới chạy lại. Muốn dừng sớm thì bấm Ctrl-C, đợi dấu nhắc trở lại.
-- `Khoá deploy đang bận` mà không ai đang deploy hay đổi bản: là bước cuối của một lượt gạt cần vừa rớt mạng. Nó tự xong hoặc tự
-  dừng, chậm nhất 11 phút, rồi chạy lại.
+- `Khoá deploy đang bận` mà không ai đang deploy hay đổi bản: là một lượt gạt cần vừa rớt mạng. Nó làm nốt bước đang dở rồi tự dừng,
+  chậm nhất 13 phút, lúc ấy chạy lại. Quá 13 phút mà vẫn bận thì `fuser -v /run/lock/qlts-deploy.lock` cho thấy ai đang giữ: báo owner.
 - nginx từ chối vì `candidate KHÔNG mang cấu hình của cây nguồn hiện tại`: có một lượt deploy dở, `nginx/` của cây khác bản đang
   chạy. Báo owner. Đang đóng băng thì lúc đó backend đã đóng (tầng chặn chính), chỉ nginx là chưa; vẫn phải đóng cả nginx ngay
   thì đi đường §8.1 Step 1 (có `build nginx`): ảnh nginx sẽ đổi mã nên lượt `deploy.sh` sau dừng ở Step 3b.

@@ -5758,11 +5758,11 @@ case "$ten" in docker | nginx-a*)
 esac
 echo "$khoa $(co ADMISSION_FROZEN)/$(co NGINX_ADMISSION_FROZEN) $ten $*" >> goi
 if [ -n "$TREO" ] && [[ "$ten $* " == *"$TREO"* ]]; then
-    [[ "$ten $*" == *" up "* || "$ten" == nginx-a* ]] || exec sleep 60
+    [[ "$ten $*" == *" up "* || "$ten" == nginx-a* ]] || { [ -z "$LI" ] || trap '' TERM; exec sleep 60; }
     (trap '' TERM INT; : > chau-da-li; exec sleep 60) &
-    until [ -e chau-da-li ]; do sleep 0.1; done  # Ctrl-C tới trước lúc ấy thì chưa có gì để dọn, ca kiểm đạt mà không thử gì
-    [ -z "$CTRL_C" ] || kill -INT "$QLTS_FREEZE_RUN"
-    wait; exit 1
+    until [ -e chau-da-li ]; do sleep 0.1; done  # tín hiệu tới trước lúc ấy thì chưa có gì để dọn, ca kiểm đạt mà không thử gì
+    [ -z "$TIN_HIEU" ] || kill "-$TIN_HIEU" "$QLTS_FREEZE_RUN"
+    [ "$TIN_HIEU" = HUP ] && sleep 1 || { wait; exit 1; }  # HUP: không ai bảo bước này dừng, nó làm nốt việc của nó ở dưới
 fi
 
 backend() {
@@ -5784,7 +5784,9 @@ tu_ngoai() {
 }
 C="compose -f docker-compose.yml --env-file .env.production --profile production" dich="${!#}"
 case "$ten $*" in
-    "flock -n 9") [ -z "$KHOA_THAT" ] || exec "$KHOA_THAT" -n 9; exit "$KHOA_BAN" ;;
+    "flock -n 9")
+        [ -z "$LUOT_KHAC" ] || { QLTS_FREEZE_RUN="${QLTS_FREEZE_RUN}0" sleep 50 < /dev/null &> /dev/null 9>&- & echo $! > luot-khac; }
+        [ -z "$KHOA_THAT" ] || exec "$KHOA_THAT" -n 9; exit "$KHOA_BAN" ;;
     "sync -- .env.production.part") case "$GHI" in do) exit 1 ;; giet) kill -9 "$QLTS_FREEZE_RUN" ;; esac ;;
     "git diff --quiet HEAD -- nginx/ docker-compose.yml") [ -z "$BI_SUA" ] ;;
     "git ls-files --others -- nginx/") printf %s "$NGOAI_GIT" ;;
@@ -5877,15 +5879,16 @@ class _MayCanGat:
         """Mọi thứ một lượt "CHƯA đổi gì" không được chạm tới."""
         return {str(p.relative_to(self.goc)): p.read_bytes() for p in (self.env, *sorted((self.goc / "ct").iterdir()))}
 
-    def gat(self, *tham_so: str, cua_so: str = "", **bien: str) -> subprocess.CompletedProcess:
-        """Một lượt chạy; `cua_so`: cửa sổ lệnh đã làm gì trước đó. `self.goi`: các lệnh đã chạy, mỗi dòng kèm có giữ khoá không và hai cờ lúc ấy."""
+    def gat(self, *tham_so: str, cua_so: str = "", noi_in: str = "", **bien: str) -> subprocess.CompletedProcess:
+        """Một lượt chạy; `cua_so`: cửa sổ lệnh đã làm gì trước đó, `noi_in`: chuyển hướng gõ sau lệnh. `self.goi`: các lệnh đã chạy, mỗi dòng kèm có
+        giữ khoá không và hai cờ lúc ấy."""
         dat = dict.fromkeys(("KHOA_THAT", "BI_SUA", "NGOAI_GIT", "GHI", "UP", "APPLY", "MAT_MANG", "CHAN_CA_DOC", "BACKEND_DAP", "LOP_GIUA",
-                             "TREO", "CTRL_C"), "")
+                             "TREO", "LI", "TIN_HIEU", "LUOT_KHAC"), "")
         dat |= {"KHOA_BAN": "0", "TAG": "sha256:backend", **_dong_bang_that(), **bien}
         (self.goc / "bien").write_text("".join(f"{k}={shlex.quote(v)}\n" for k, v in dat.items()), encoding="utf-8", newline="\n")
         (self.goc / "goi").write_text("", encoding="utf-8")
         # `umask 077`: `cp` không kèm `-p` lúc ấy ra một tệp có quyền khác tệp thật.
-        lenh = (f'PATH="$PWD/bin:$PATH"\numask 077\n{cua_so}\nbash scripts/admission-freeze.sh {" ".join(tham_so)}\nrc=$?\n'
+        lenh = (f'PATH="$PWD/bin:$PATH"\numask 077\n{cua_so}\nbash scripts/admission-freeze.sh {" ".join(tham_so)} {noi_in}\nrc=$?\n'
                 'read -r dan_san; [[ "$dan_san" == lenh-dan-san* ]] || echo "đã nuốt lệnh dán sẵn sau nó" >&2\n'
                 '[ /proc/self/fd/9 -ef khoa ] && echo "cửa sổ còn giữ khoá" || echo "cửa sổ không giữ khoá"\nexit "$rc"\n')
         kq = subprocess.run([_BASH, "-c", lenh], cwd=str(self.goc), input="lenh-dan-san\n", capture_output=True, text=True, encoding="utf-8",
@@ -6041,6 +6044,7 @@ def test_can_gat_bi_giet_giua_chung_thi_chay_lai_van_xong(tmp_path, lenh, bien):
 @pytest.mark.parametrize("bien, noi, cau_cuoi", [
     pytest.param({"TREO": "docker ps -aq --filter"}, "không đọc được ảnh của nginx", "Lượt này CHƯA đổi gì.", id="hoi-container"),
     pytest.param({"TREO": "docker image inspect"}, "không đọc được tag qlts-backend:latest", "Lượt này CHƯA đổi gì.", id="hoi-tag"),
+    pytest.param({"TREO": "docker image inspect", "LI": "1"}, "không đọc được tag qlts-backend:latest", "Lượt này CHƯA đổi gì.", id="li-voi-term"),
     pytest.param({"TREO": " ps -aq --status created"}, "không hỏi được Docker có container nào tạo dở", ": backend mở, nginx mở. ",
                  id="hoi-container-tao-do"),
     pytest.param({"TREO": " exec -T backend", "APPLY": "do-chua-thay"}, "nginx không áp được cần gạt",
@@ -6061,17 +6065,51 @@ def test_can_gat_docker_khong_tra_loi_thi_tu_dung_va_noi_dang_o_dau(tmp_path, bi
 
 @pytest.mark.skipif(shutil.which("flock") is None, reason="cần `flock` thật")
 @pytest.mark.parametrize("treo, backend", [(" up -d ", "mở"), ("nginx-apply ", "đóng")], ids=["dung-lai-backend", "ap-nginx"])
-@pytest.mark.parametrize("cach", ["het-han", "ctrl-c"])
-def test_can_gat_buoc_bi_treo_thi_dung_han_no_nha_khoa_roi_chay_lai_la_xong(tmp_path, cach, treo, backend):
+@pytest.mark.parametrize("tin_hieu, ma, cau", [
+    pytest.param("", 1, "Quá 3 giây mà chưa xong, đã dừng: ", id="het-han"),
+    pytest.param("INT", 130, "Đang dừng bước đang chạy", id="ctrl-c"),
+    pytest.param("TERM", 130, "Đang dừng bước đang chạy", id="lenh-kill"),
+])
+def test_can_gat_buoc_bi_treo_thi_dung_han_no_nha_khoa_roi_chay_lai_la_xong(tmp_path, tin_hieu, ma, cau, treo, backend):
     """Bước treo ở đây có một tiến trình cháu lì với TERM và còn giữ khoá, như Compose 5.3.1 bị ngắt lúc đang vẽ tiến độ."""
     may, flock = _MayCanGat(tmp_path, "false"), shutil.which("flock")
-    may.dat_han(STEP_LIMIT=3 if cach == "het-han" else 500, STEP_GRACE=3)
-    kq = may.gat("on", TREO=treo, KHOA_THAT=flock, CTRL_C="1" if cach == "ctrl-c" else "")
-    assert kq.returncode == (130 if cach == "ctrl-c" else 1) and "ĐẠT" not in kq.stdout, kq.stdout + kq.stderr
-    assert ("Đang dừng bước đang chạy" if cach == "ctrl-c" else "Quá 3 giây mà chưa xong, đã dừng: ") in kq.stderr, kq.stderr
-    assert f": backend {backend}, nginx mở. " in kq.stderr.splitlines()[-1], kq.stderr
+    may.dat_han(STEP_LIMIT=500 if tin_hieu else 3, STEP_GRACE=3)
+    kq = may.gat("on", TREO=treo, KHOA_THAT=flock, TIN_HIEU=tin_hieu)
     assert subprocess.run([flock, "-n", str(tmp_path / "khoa"), "true"]).returncode == 0, "script đã thoát mà bước của nó còn giữ khoá"
+    assert kq.returncode == ma and "ĐẠT" not in kq.stdout and cau in kq.stderr, kq.stdout + kq.stderr
+    assert f": backend {backend}, nginx mở. " in kq.stderr.splitlines()[-1], kq.stderr
     may.dat(may.gat("on", KHOA_THAT=flock), "on")
+
+
+@pytest.mark.skipif(shutil.which("flock") is None, reason="cần `flock` thật")
+def test_can_gat_ctrl_c_giet_ca_tee_thi_van_dung_han_buoc_dang_chay(tmp_path):
+    """Gạt cần có `| tee` ở sau: Ctrl-C giết cả `tee`, nên câu báo đầu tiên của script không còn ai đọc. Chết ở đúng câu ấy là bỏ lại bước đang chạy."""
+    may, flock = _MayCanGat(tmp_path, "false"), shutil.which("flock")
+    may.dat_han(STEP_LIMIT=500, STEP_GRACE=3)
+    kq = may.gat("on", noi_in="> >(true) 2>&1", TREO=" up -d ", KHOA_THAT=flock, TIN_HIEU="INT")
+    assert subprocess.run([flock, "-n", str(tmp_path / "khoa"), "true"]).returncode == 0, "script đã thoát mà bước của nó còn giữ khoá"
+    assert kq.returncode == 130, kq.returncode
+    may.dat(may.gat("on", KHOA_THAT=flock), "on")
+
+
+@pytest.mark.skipif(shutil.which("flock") is None, reason="cần `flock` thật")
+@pytest.mark.parametrize("treo, nginx", [(" up -d ", "mở"), ("nginx-apply ", "đóng")], ids=["dung-lai-backend", "ap-nginx"])
+def test_can_gat_rot_mang_thi_lam_not_buoc_dang_chay_roi_nha_khoa(tmp_path, treo, nginx):
+    """Rớt mạng thì không còn ai ngồi đó để chạy lại ngay: ngắt giữa lúc thay container là backend nằm im tới lúc có người vào. Bước ấy phải chạy xong,
+    còn tiến trình cháu lì với TERM mà nó bỏ sót thì không được ở lại giữ khoá."""
+    may, flock = _MayCanGat(tmp_path, "false"), shutil.which("flock")
+    kq = may.gat("on", TREO=treo, KHOA_THAT=flock, TIN_HIEU="HUP")
+    assert subprocess.run([flock, "-n", str(tmp_path / "khoa"), "true"]).returncode == 0, "script đã thoát mà bước của nó còn giữ khoá"
+    assert kq.returncode == 129 and f": backend đóng, nginx {nginx}. " in kq.stderr.splitlines()[-1], f"bước đang chạy bị ngắt ngang:\n{kq.stdout}{kq.stderr}"
+    may.dat(may.gat("on", KHOA_THAT=flock), "on")
+
+
+@_bo_qua_neu_khong_chay_duoc_bash
+def test_can_gat_khong_giet_tien_trinh_cua_luot_khac(tmp_path):
+    """Mỗi bước xong là dọn mọi tiến trình mang số của lượt này. Số ấy nằm gọn trong số của một lượt khác (123 và 1230) thì cũng không được khớp."""
+    may = _MayCanGat(tmp_path, "false")
+    may.dat(may.gat("on", LUOT_KHAC="1"), "on")
+    assert subprocess.run([_BASH, "-c", 'kill "$(< luot-khac)"'], cwd=str(tmp_path)).returncode == 0, "đã giết tiến trình của một lượt khác"
 
 
 _HTTP_KHONG_RO = "nginx: POST /api/admissions -> không rõ (HTTP %s), phải mở"
@@ -6169,17 +6207,21 @@ def test_muc_6_1b_nhac_dung_loi_script_in_ra():
     muc = _doc(_RUNBOOK).split("\n### 6.1b. ", 1)[1].split("\n**Vì sao các lệnh quen thuộc", 1)[0]
     cau = re.findall(r"`([^`]+)`", muc.split("**Đọc kết quả:**", 1)[1])
     may = _doc(_GAT_CAN).replace("$WANT", "đóng") + _doc(_GOC / "scripts" / "nginx-apply.sh")
-    ngoai = {"build nginx", "deploy.sh", "nginx/", "export", "docker image rm <tag>", "qlts-nginx:truoc-ghim-<giờ>", "to-new", "to-old", _PHA_NIEM}
+    ngoai = {"build nginx", "deploy.sh", "nginx/", "export", "docker image rm <tag>", "qlts-nginx:truoc-ghim-<giờ>", "to-new", "to-old", _PHA_NIEM,
+             "fuser -v /run/lock/qlts-deploy.lock"}
     assert ngoai <= set(cau) and "qlts-nginx:truoc-ghim-" in may, cau
     la = {c for c in set(cau) - ngoai if c not in may}
     assert not la, f"sổ nhắc những câu không script nào in ra: {la}"
     chi_sang = re.search(r'theo mục \\"(.+?)\\" của RUNBOOK §6.1b', may)
     assert chi_sang and f"\n**{chi_sang[1]}** " in muc, "script chỉ sang một mục không có trong sổ"
     han = {ten: int(giay) for ten, giay in re.findall(r"(?m)^(\w+_(?:LIMIT|GRACE))=(\d+)", _doc(_GAT_CAN))}
-    phut = [han["DOCKER_LIMIT"], han["STEP_LIMIT"], han["STEP_LIMIT"] + han["STEP_GRACE"]]
-    assert [int(so) * 60 for so in re.findall(r"(\d+) phút", muc)] == phut, "số phút trong sổ khác hạn của script"
     # Một lượt đo hỏi Docker một câu (thêm 5 giây từ TERM tới KILL), rồi hỏi từ ngoài một câu tối đa 20 giây.
-    assert int(re.search(r"Đang đo từng tầng, tối đa (\d+) giây", may)[1]) >= han["DOCKER_LIMIT"] + 5 + 20
+    do = int(re.search(r"Đang đo từng tầng, tối đa (\d+) giây", may)[1])
+    assert do >= han["DOCKER_LIMIT"] + 5 + 20
+    # Rớt mạng thì khoá chỉ nhả sau khi bước đang chạy tới hạn của nó, bị giết hẳn, rồi đo thêm một lượt: sổ làm tròn lên.
+    rot_mang = -(-(han["STEP_LIMIT"] + han["STEP_GRACE"] + do) // 60)
+    phut = [han["DOCKER_LIMIT"] // 60, han["STEP_LIMIT"] // 60, rot_mang, rot_mang]
+    assert [int(so) for so in re.findall(r"(\d+) phút", muc)] == phut, "số phút trong sổ khác hạn của script"
     assert len(set(cau) - ngoai) >= 6, cau
 
 

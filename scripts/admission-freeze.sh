@@ -74,6 +74,16 @@ interrupt() {
 }
 trap interrupt INT TERM
 
+# Cửa sổ bị đóng, hay rớt mạng, thì khác Ctrl-C: không còn ai ngồi đó để chạy lại ngay, mà ngắt giữa lúc thay container là backend nằm im
+# tới lúc có người vào. Để bước đang chạy tự xong, hay tới hạn của nó, rồi mới dọn thứ nó bỏ sót và nhả khoá.
+hangup() {
+    trap '' HUP INT TERM PIPE
+    [ -z "$STEP_PID" ] || wait "$STEP_PID" || true
+    kill_rest
+    exit 129
+}
+trap hangup HUP
+
 ACTION="${1:-}"
 case "$#$ACTION" in
     1on) VALUE=true WANT=đóng ;;
