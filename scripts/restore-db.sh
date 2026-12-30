@@ -75,7 +75,7 @@ conclude() {
     case "$1" in
         xong) echo "KHÔI PHỤC XONG. Làm tiếp từ bước ngay sau bước khôi phục, hay từ bước còn dở"; exit 0 ;;
         nguyen) stop "KHÔI PHỤC ĐỎ, CSDL còn nguyên như trước. Sửa lỗi nó đã báo rồi chạy lại đúng lệnh ấy. Cửa sổ giữ khoá đã đóng lần nào thì làm lại TỪ ĐẦU: từ Step 0 của RUNBOOK §8.1, hay từ bước 0 mà deploy.sh in ra" ;;
-        luot-khac) stop "CSDL KHÔNG phải của lượt này: một lượt KHÁC (khôi phục, deploy, đổi bản), hay ứng dụng bản mới được mở lại, đã đổi nó sau đó, hoặc không đọc được dấu vết của các lượt ấy. ĐỪNG làm tiếp dựa trên lượt này: hỏi người đã chạy lượt kia. Vẫn phải lùi thì làm lại từ Step 0 của RUNBOOK §8.1" ;;
+        luot-khac) stop "CSDL KHÔNG phải của lượt này: một lượt KHÁC (khôi phục, deploy, đổi bản), hay ứng dụng bản mới được mở lại, đã đổi nó sau đó, hoặc không đọc được dấu vết của các lượt ấy. ĐỪNG làm tiếp dựa trên lượt này: hỏi người đã chạy lượt kia. Vẫn phải lùi thì làm lại từ Step 1 của RUNBOOK §8.1, ngay trong cửa sổ đang giữ khoá này" ;;
         *) stop "CHƯA BIẾT đã khôi phục hay chưa: phiên khôi phục còn chạy, hoặc postgres không trả lời. ĐỪNG khôi phục lại, ĐỪNG mở ứng dụng: đợi rồi hỏi lại bằng bash scripts/restore-db.sh status" ;;
     esac
 }

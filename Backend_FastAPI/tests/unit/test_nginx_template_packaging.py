@@ -7459,7 +7459,10 @@ class _MayCsdl:
         return _ket_khoi_phuc(self.go("cd cho-khac && bash ../scripts/restore-db.sh status"))
 
 
-_LOI_DAN_KHOI_PHUC = {"xong": "", "nguyen": "từ Step 0 của RUNBOOK §8.1", "luot-khac": "hỏi người đã chạy lượt kia", "chua-biet": "bash scripts/restore-db.sh status"}
+# "luot-khac" dặn quay về Step 0 thì người trực đi vòng tròn: Step 0 lại bảo hỏi `status`, và nó lại trả lời y như thế.
+_LOI_DAN_KHOI_PHUC = {
+    "xong": "", "nguyen": "từ Step 0 của RUNBOOK §8.1", "chua-biet": "bash scripts/restore-db.sh status",
+    "luot-khac": "hỏi người đã chạy lượt kia. Vẫn phải lùi thì làm lại từ Step 1 của RUNBOOK §8.1"}
 _LOI_KET_KHOI_PHUC = {
     "xong": "KHÔI PHỤC XONG", "nguyen": "KHÔI PHỤC ĐỎ, CSDL còn nguyên như trước", "chua-biet": "CHƯA BIẾT đã khôi phục hay chưa",
     "luot-khac": "CSDL KHÔNG phải của lượt này", "chua-doi-gi": "CHƯA ĐỔI GÌ", "chua-bat-dau": "CHƯA BẮT ĐẦU"}

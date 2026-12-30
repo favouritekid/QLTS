@@ -916,8 +916,9 @@ Estimate recovery: 1-2h
 # một lượt deploy, hay `rollback-keep-data.sh` của §8.5, đổi container đồng thời được. Shell đang giữ khoá mà chạy lại dòng này thì khoá
 # giữ nguyên. Đổi ý sang §8.5 thì chạy `exec 9>&-` trước.
 # Shell này thoát là khoá nhả, lượt khác có thể chen vào. Mở shell mới thì chạy Step 0 trước mọi lệnh khác, đặt lại `DATE` và
-# `export QLTS_ROLLBACK_TAG=<tag>`, rồi hỏi `bash scripts/restore-db.sh status`. Nó trả lời `xong`, cho đúng bản sao của lượt này, thì làm
-# tiếp từ bước dở. Nó nói chưa có lượt nào, hay CSDL còn nguyên, thì làm lại từ Step 1. Trả lời khác thì làm theo lời nó in.
+# `export QLTS_ROLLBACK_TAG=<tag>`, rồi hỏi `bash scripts/restore-db.sh status`. Nó in cả giờ bắt đầu của lượt khôi phục gần nhất. Giờ ấy có
+# trước lần lùi này (lượt của một lần lùi cũ), hay nó nói chưa có lượt nào, hay CSDL còn nguyên, thì làm lại từ Step 1. Nó trả lời `xong`,
+# cho đúng bản sao của lần lùi này, thì làm tiếp từ bước dở. Trả lời khác thì làm theo lời nó in.
 { [ /proc/self/fd/9 -ef /run/lock/qlts-deploy.lock ] || exec 9>>/run/lock/qlts-deploy.lock; } && flock -n 9 || { echo "Khoá deploy đang bận: có lượt deploy hoặc đổi bản khác đang chạy. Chờ nó xong — DỪNG"; exit 1; }
 # Khoá rảnh chưa nói được là không còn migration nào chạy: lượt deploy bị giết thì lệnh alembic của nó vẫn chạy tiếp trong container riêng.
 CON_CHAY=$(docker ps --filter label=com.docker.compose.oneoff=True --filter label=com.docker.compose.service=backend --format '{{.Names}}: {{.Command}}, {{.RunningFor}}') \

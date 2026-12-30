@@ -1755,7 +1755,8 @@ def test_noi_khac_tom_tat_cach_lui_cung_bat_dau_bang_giu_khoa():
     dau = _lenh_noi_dong(muc[: muc.index("\n---")])[0][1]
     assert _DONG_GIU_KHOA.match(dau), dau
     guide = _doc(DUONG_GUIDE)
-    assert "\n0. **Giữ khoá deploy** (§8.1 Step 0)" in guide[guide.index("\n## Rollback"):]
+    rb = guide[guide.index("\n## Rollback"):]
+    assert "\n0. **Giữ khoá deploy** (§8.1 Step 0)" in rb and "`scripts/restore-db.sh check`" in rb
 
 
 def test_b27_xv_claude_md_va_huong_dan_deploy_di_qua_script():

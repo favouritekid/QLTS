@@ -628,15 +628,15 @@ cả khối là bật ảnh cũ trên lược đồ MỚI rồi khôi phục CSD
 
 Thứ tự BẮT BUỘC (chạy đúng khối lệnh của RUNBOOK §8.1, không gõ tay theo danh sách này):
 
-0. **Giữ khoá deploy** (§8.1 Step 0) — không lượt deploy hay đổi bản nào chen vào được; rồi **đóng băng ghi** (§8.1 Step 1, theo
-   §6.1b) — chặn ghi suốt khe lùi.
+0. **Giữ khoá deploy** (§8.1 Step 0) — không lượt deploy hay đổi bản nào chen vào được; rồi **đóng băng ghi** (§8.1 Step 1)
+   — chặn ghi suốt khe lùi.
 1. **Ảnh + kế hoạch — TRƯỚC khi chạm CSDL** (§8.1 Step 2 / 2b): đặt `QLTS_ROLLBACK_TAG`,
    `scripts/rollback-preflight.sh`, rồi `scripts/rollback-up.sh plan`.
-2. **CSDL — nếu cần lùi lược đồ** (§8.1 Step 3): ĐỐI SOÁT trước, rồi chạy nguyên khối lệnh ở đó — khi ảnh MỚI
-   còn đang chạy ở trạng thái đóng băng, TRƯỚC `apply`. ⚠️ (13-10-2026, F28) Phát lại một bản sao XOÁ mọi ghi đã commit SAU lúc chụp
-   nó — kể cả request đã nhận 2xx và phiên `psql`/cron ngoài ứng dụng. Đối soát TỪNG KHOÁ trước
-   (bộ đếm T0/T1/T2, bảng có cột thời gian > mốc chụp, phiên đã nối), trích phần sẽ mất ra trước;
-   khối lệnh in `KHÔI PHỤC XONG` rồi mới bật mã cũ. `scripts/deploy.sh` KHÔNG còn tự phát lại khi
+2. **CSDL — nếu cần lùi lược đồ** (§8.1 Step 3), TRƯỚC `apply`: dừng backend, celery-worker và celery-beat, chạy
+   `scripts/restore-db.sh check`, ĐỐI SOÁT, rồi mới chạy dòng `restore` mà nó in ra. ⚠️ (13-10-2026, F28) Phát lại một bản sao XOÁ
+   mọi ghi đã commit SAU lúc chụp nó — kể cả request đã nhận 2xx và phiên `psql`/cron ngoài ứng dụng. `check` chưa đổi gì: nó kê
+   từng bảng sẽ mất bao nhiêu dòng và ghi chính các dòng ấy ra một tệp, để trích phần phải nhập lại ra trước. Thấy
+   `KHÔI PHỤC XONG` rồi mới bật mã cũ. `scripts/deploy.sh` KHÔNG còn tự phát lại khi
    migration đỏ — nó in đúng các bước này (mục "PHỤC HỒI CÓ ĐỐI SOÁT").
 3. **Áp ảnh cũ — SAU CSDL, CẢ BỐN dịch vụ ứng dụng** (§8.1 Step 4): `scripts/rollback-up.sh apply`
    (script tự mang hai `-f`, kiểm lại SHA / tag / G4 và đo ảnh container sau `up`). ⚠️ Lệnh ấy TẠO
