@@ -5758,9 +5758,11 @@ case "$ten" in docker | nginx-a*)
 esac
 echo "$khoa $(co ADMISSION_FROZEN)/$(co NGINX_ADMISSION_FROZEN) $ten $*" >> goi
 if [ -n "$TREO" ] && [[ "$ten $* " == *"$TREO"* ]]; then
-    [ -z "$CTRL_C" ] || { sleep 0.5; kill -INT "$QLTS_FREEZE_RUN"; }
     [[ "$ten $*" == *" up "* || "$ten" == nginx-a* ]] || exec sleep 60
-    (trap '' TERM INT; exec sleep 60) & wait; exit 1
+    (trap '' TERM INT; : > chau-da-li; exec sleep 60) &
+    until [ -e chau-da-li ]; do sleep 0.1; done  # Ctrl-C tới trước lúc ấy thì chưa có gì để dọn, ca kiểm đạt mà không thử gì
+    [ -z "$CTRL_C" ] || kill -INT "$QLTS_FREEZE_RUN"
+    wait; exit 1
 fi
 
 backend() {
@@ -5856,7 +5858,7 @@ class _MayCanGat:
         for ten, chu in tep.items():
             (goc / ten).parent.mkdir(exist_ok=True)
             (goc / ten).write_text(chu, encoding="utf-8", newline="\n")
-            (goc / ten).chmod(0o600 if ten == ".env.production" else 0o755)
+            (goc / ten).chmod(0o640 if ten == ".env.production" else 0o755)
         self.dong_khac = self._dong_khac()
 
     def dat_han(self, **han: int) -> None:
@@ -5882,7 +5884,8 @@ class _MayCanGat:
         dat |= {"KHOA_BAN": "0", "TAG": "sha256:backend", **_dong_bang_that(), **bien}
         (self.goc / "bien").write_text("".join(f"{k}={shlex.quote(v)}\n" for k, v in dat.items()), encoding="utf-8", newline="\n")
         (self.goc / "goi").write_text("", encoding="utf-8")
-        lenh = (f'PATH="$PWD/bin:$PATH"\n{cua_so}\nbash scripts/admission-freeze.sh {" ".join(tham_so)}\nrc=$?\n'
+        # `umask 077`: `cp` không kèm `-p` lúc ấy ra một tệp có quyền khác tệp thật.
+        lenh = (f'PATH="$PWD/bin:$PATH"\numask 077\n{cua_so}\nbash scripts/admission-freeze.sh {" ".join(tham_so)}\nrc=$?\n'
                 'read -r dan_san; [[ "$dan_san" == lenh-dan-san* ]] || echo "đã nuốt lệnh dán sẵn sau nó" >&2\n'
                 '[ /proc/self/fd/9 -ef khoa ] && echo "cửa sổ còn giữ khoá" || echo "cửa sổ không giữ khoá"\nexit "$rc"\n')
         kq = subprocess.run([_BASH, "-c", lenh], cwd=str(self.goc), input="lenh-dan-san\n", capture_output=True, text=True, encoding="utf-8",
@@ -5891,7 +5894,7 @@ class _MayCanGat:
         assert "máy giả không biết" not in kq.stderr and "đã nuốt lệnh dán sẵn" not in kq.stderr, kq.stderr
         assert "bi-mat" not in kq.stdout + kq.stderr, "đã in một dòng của .env.production ra màn hình"
         assert self._dong_khac() == self.dong_khac, "đã làm đổi dòng khác của .env.production"
-        assert os.name != "posix" or self.env.stat().st_mode & 0o777 == 0o600, "đã nới quyền đọc .env.production"
+        assert os.name != "posix" or self.env.stat().st_mode & 0o777 == 0o640, "đã đổi quyền của .env.production"
         return kq
 
     def dat(self, kq: subprocess.CompletedProcess, lenh: str) -> None:
