@@ -308,6 +308,8 @@ describe("ngành bị xoá khỏi danh mục rồi được khôi phục trong l
   const dongDau = (draft: CapDraft) => paperDraftRows(matNganh(), draft)[0]
   const o41 = (c: ReviewCaps, d: CapDraft) => capDraftRows(c, d).find((r) => r.major.offering_academic_info_id === 41)?.text
   const nganh41 = expect.objectContaining({ offering_academic_info_id: 41 })
+  const doiTen = (d: CapDraft, tu: string, label: string) =>
+    setPaperRow(d, paperDraftRows(matNganh(), d).find((r) => r.label === tu)!, { label })
 
   it("xoá dòng của ngành ⇒ ngành trở lại thì ô vẫn trống, không gửi lại số 5, và bảng so nêu ra", () => {
     const draft = removePaperRow(newCapDraft(2), dongDau(newCapDraft(2)))
@@ -366,8 +368,6 @@ describe("ngành bị xoá khỏi danh mục rồi được khôi phục trong l
       paper_only: [gui(TEN, 5)],
     })
     // Ngành lại bị xoá: số 6 thành dòng thứ hai của ngành, đổi tên rồi cũng gõ lại tên cũ.
-    const doiTen = (d: CapDraft, tu: string, label: string) =>
-      setPaperRow(d, paperDraftRows(matNganh(), d).find((r) => r.label === tu)!, { label })
     const hai = doiTen(doiTen(lai, `${TEN} (2)`, "Tên khác"), "Tên khác", `${TEN} (2)`)
     expect(buildCapsPlan(matNganh(), hai, 2).body.paper_only).toEqual([gui(TEN, 5, 41), gui(`${TEN} (2)`, 6)])
   })
@@ -395,6 +395,39 @@ describe("ngành bị xoá khỏi danh mục rồi được khôi phục trong l
       [TEN, "6"],
     ])
     expect(new Set(rows.map((r) => r.id)).size).toBe(2)
+  })
+
+  /** Ngành 41 tách thành hai dòng: "Dược cũ" mang số 5 đang lưu, "Tên khác" mang số 6 gõ sau. */
+  const haiDong = () => {
+    const doi = setPaperRow(newCapDraft(2), dongDau(newCapDraft(2)), { label: "Dược cũ" })
+    const nhap = setCapText(doi, 41, "6", TEN)
+    return doiTen(nhap, TEN, "Tên khác")
+  }
+
+  it("ngành tách thành hai dòng, dòng đầu trở về đúng tên và số cũ ⇒ bảng so vẫn nêu cả hai dòng", () => {
+    const draft = doiTen(haiDong(), "Dược cũ", TEN)
+    expect(buildCapsPlan(matNganh(), draft, 2).body.paper_only).toEqual([gui(TEN, 5, 41), gui("Tên khác", 6)])
+    expect(capDraftConflicts(matNganh(), draft)).toEqual([
+      { id: "nganh:41", target: TEN, mine: `${TEN}: 5; Tên khác: 6`, saved: 5 },
+    ])
+  })
+
+  it("ngành tách thành hai dòng, dòng sau gõ lại đúng tên cũ ⇒ số ở dòng ấy là của ngành", () => {
+    const draft = doiTen(haiDong(), "Tên khác", TEN)
+    expect(buildCapsPlan(matNganh(), draft, 2).body.paper_only).toEqual([gui("Dược cũ", 5), gui(TEN, 6, 41)])
+  })
+
+  it("bỏ dòng của ngành, ngành trở lại danh mục rồi được thêm lại ⇒ không còn bị coi là đã bỏ", () => {
+    const draft = addMajor(removePaperRow(newCapDraft(2), dongDau(newCapDraft(2))), 41)
+    const chuaCoSo = caps({ rows: [], other_majors: [majorRefGia()], paper_only: [] })
+    const go = setCapText(draft, 41, "7", TEN)
+    expect(buildCapsPlan(chuaCoSo, go, 2).body.caps).toEqual([{ offering_academic_info_id: 41, max_admissions: 7 }])
+    expect(capDraftConflicts(chuaCoSo, go)).toEqual([{ id: "nganh:41", target: nganh41, mine: "7", saved: null }])
+    // Người khác vừa lưu số cho ngành ấy, mình chưa gõ gì ⇒ số của họ hiện ra và được gửi lại nguyên.
+    const moi = caps({ rows: [capRowGia({ max_admissions: 9 })], paper_only: [] })
+    expect(o41(moi, draft)).toBe("9")
+    expect(buildCapsPlan(moi, draft, 3).body.caps).toEqual([{ offering_academic_info_id: 41, max_admissions: 9 }])
+    expect(capDraftConflicts(moi, draft)).toEqual([])
   })
 
   it("gỡ ngành thêm tay ⇒ quên hẳn, số người khác vừa lưu cho ngành ấy giữ nguyên", () => {

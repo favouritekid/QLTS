@@ -27,7 +27,7 @@ import {
   type CapDraft,
 } from "@/lib/review-sessions/cap-draft"
 import { capRowGia, capsGia, majorRefGia } from "@/test/mocks/review-sessions-data"
-import { capsSchema, type ReviewCaps } from "@/lib/zod/review-outcome"
+import { capsSchema, type CapsPutBody, type ReviewCaps } from "@/lib/zod/review-outcome"
 
 const IDS = [1, 2]
 const RUNS = 500
@@ -97,14 +97,18 @@ function actionsOf(w: World): [name: string, run: () => void][] {
     }
   }
   out.push(["người khác mở ra rồi lưu cả bản", () => otherSavesAll(w)])
-  // người dùng
-  const edit = (name: string, next: () => CapDraft, id: number | null, dropped: boolean) =>
+  /**
+   * Việc của người dùng. `drops`: bỏ số của ngành `id` ở dòng `line`, hoặc ở ô của ngành khi không nêu dòng. Một dòng khác do chính
+   * người dùng tách ra mà nay mang số của ngành ấy thì số còn trên màn, chưa phải là đã bỏ.
+   */
+  const edit = (name: string, next: () => CapDraft, id: number | null, drops: boolean, line?: string) =>
     out.push([
       name,
       () => {
         w.draft = next()
         if (id === null) return
-        if (dropped) w.gone.add(id)
+        const kept = paperDraftRows(caps, w.draft).some((r) => r.source.kind === "own" && r.majorId === id && r.id !== line)
+        if (drops && !kept) w.gone.add(id)
         else w.gone.delete(id)
       },
     ])
@@ -123,9 +127,9 @@ function actionsOf(w: World): [name: string, run: () => void][] {
     }
     for (const count of ["", "8"]) edit(`gõ số dòng ${line.id} "${count}"`, () => setPaperRow(w.draft, line, { count }), null, false)
     for (const label of ["Tên A", "Tên B"].filter((x) => x !== line.label)) {
-      edit(`đổi tên dòng ${line.id} "${label}"`, () => setPaperRow(w.draft, line, { label }), id, true)
+      edit(`đổi tên dòng ${line.id} "${label}"`, () => setPaperRow(w.draft, line, { label }), id, true, line.id)
     }
-    edit(`xoá dòng ${line.id}`, () => removePaperRow(w.draft, line), id, true)
+    edit(`xoá dòng ${line.id}`, () => removePaperRow(w.draft, line), id, true, line.id)
   }
   for (const m of addableMajors(caps, w.draft)) {
     const id = m.offering_academic_info_id
@@ -168,6 +172,14 @@ const resent = (w: World) =>
 const doubled = (w: World) =>
   IDS.filter((id) => sentFor(w, id).length > 1).map((id) => `ngành ${id} gửi thành hai số: ${sentFor(w, id).join(", ")}`)
 
+/** Số của từng ngành sau khi máy chủ lưu thân này: nó lưu theo mã, dù số đi ở ô của ngành hay ở dòng theo tên. */
+const majorsOf = ({ caps, paper_only }: CapsPutBody) =>
+  new Map([...caps, ...paper_only].map((x) => [x.offering_academic_info_id, x.max_admissions]))
+
+/** Dòng máy chủ chỉ lưu được theo tên. */
+const linesOf = ({ paper_only }: CapsPutBody) =>
+  paper_only.filter((p) => p.offering_academic_info_id === null).map((p) => `${p.major_label}: ${p.max_admissions}`)
+
 /** Chỗ thân gửi khác bản đang lưu mà bảng so không nêu. Bản soạn trống gửi lại đúng bản đang lưu. */
 function hidden(w: World): string[] {
   const caps = capsOf(w)
@@ -175,12 +187,18 @@ function hidden(w: World): string[] {
   if (!plan.valid) return []
   const saved = buildCapsPlan(caps, newCapDraft(1), 1).body
   const table = capDraftConflicts(caps, w.draft)
-  const cellOf = (body: typeof saved, id: number) => body.caps.find((c) => c.offering_academic_info_id === id)?.max_admissions
-  const linesOf = (body: typeof saved) => body.paper_only.map((p) => `${p.major_label}: ${p.max_admissions}`)
-  const cells = IDS.filter((id) => cellOf(plan.body, id) !== cellOf(saved, id) && !table.some((x) => x.id === `nganh:${id}`))
+  const [mine, now] = [majorsOf(plan.body), majorsOf(saved)]
+  /** Bảng so có dòng của ngành, và đọc được số sắp gửi ở dòng ấy. */
+  const shown = (id: number) =>
+    table.some(({ id: key, mine: text }) => {
+      const count = mine.get(id)
+      const numbers = (text ?? "").split("; ").map((t) => t.slice(t.lastIndexOf(" ") + 1))
+      return key === `nganh:${id}` && (count === undefined || numbers.includes(String(count)))
+    })
+  const cells = IDS.filter((id) => mine.get(id) !== now.get(id) && !shown(id))
   const added = linesOf(plan.body).filter((l) => !linesOf(saved).includes(l) && !table.some((x) => x.mine?.split("; ").includes(l)))
   const lost = linesOf(saved).filter((l) => !linesOf(plan.body).includes(l) && !table.some((x) => `${x.target}: ${x.saved}` === l))
-  return [...cells.map((id) => `ô ngành ${id}`), ...added.map((l) => `thêm "${l}"`), ...lost.map((l) => `mất "${l}"`)]
+  return [...cells.map((id) => `số của ngành ${id}`), ...added.map((l) => `thêm "${l}"`), ...lost.map((l) => `mất "${l}"`)]
 }
 
 /** Lỗi còn lại sau khi xoá trống mọi ô sai và xoá mọi dòng lỗi. */
