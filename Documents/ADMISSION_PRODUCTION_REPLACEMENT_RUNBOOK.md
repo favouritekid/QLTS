@@ -338,10 +338,9 @@ STAGING_DB=qlts_staging  # hoặc tên DB staging tương ứng
 BAN_SAO=prod_${DATE}_pre_cutover.dump
 bash scripts/restore-db.sh check "$BAN_SAO" "$STAGING_DB"
 MA="<mã xác nhận mà lệnh trên in ra>"
+RESTORE_TIME=
 START_TIME=$(date +%s)
-bash scripts/restore-db.sh restore "$BAN_SAO" "$MA" "$STAGING_DB"
-END_TIME=$(date +%s)
-RESTORE_TIME=$((END_TIME - START_TIME))
+bash scripts/restore-db.sh restore "$BAN_SAO" "$MA" "$STAGING_DB" && RESTORE_TIME=$(($(date +%s) - START_TIME))
 
 # Step 2: Verify count match production qua psql trực tiếp (ổn định hơn Python ad-hoc)
 docker compose -f docker-compose.yml exec -T postgres psql -U ${DB_USER} -d ${STAGING_DB} <<'SQL'
@@ -357,8 +356,7 @@ SELECT 'payment', COUNT(*) FROM payment;
 SQL
 
 # Step 3: Document restore time + counts
-echo "Restore time: ${RESTORE_TIME}s" >> backup_rehearsal_log_${DATE}.md
-echo "Restore date: $(date)" >> backup_rehearsal_log_${DATE}.md
+echo "Restore time: ${RESTORE_TIME:?lệnh restore ở Step 1 chưa in KHÔI PHỤC XONG}s, $(date)" >> backup_rehearsal_log_${DATE}.md
 ```
 
 **Acceptance gate (BẮT BUỘC pass trước cutover)**:
@@ -944,7 +942,7 @@ set -a && source .env.production && set +a
 # Backend: đổi ENV, KHÔNG đổi ẢNH (§6.1b "Vì sao `--no-build` + so TAG"). Ở ĐÂY chưa lùi gì
 # nên container và tag `:latest` PHẢI là cùng ảnh vừa deploy; lệch ⇒ DỪNG, không dựng lại.
 TRUOC_BE=$(docker inspect -f '{{.Image}}' qlts-backend-1) \
-    || { echo "DUNG LAI: không đọc được ảnh của backend đang chạy."; exit 1; }
+    || { echo "DUNG LAI: không có container tên qlts-backend-1, hoặc Docker không trả lời. docker ps -a thấy tên <mã>_qlts-backend-1 là một lần up trước bị ngắt giữa chừng: docker rename nó về qlts-backend-1, docker start qlts-backend-1, rồi làm lại."; exit 1; }
 TAG_BE=$(docker image inspect -f '{{.Id}}' qlts-backend:latest) \
     || { echo "DUNG LAI: không đọc được tag qlts-backend:latest."; exit 1; }
 [ -n "$TRUOC_BE" ] && [ "$TAG_BE" = "$TRUOC_BE" ] \
@@ -965,7 +963,14 @@ curl -s -o /dev/null -w 'POST admissions -> %{http_code}\n' -X POST "https://$DO
 #
 # Script fail-closed ở cả năm ca; `docker pull ... || echo` của bản trước thì
 # KHÔNG: nó trả exit 0, in ra chữ "DỪNG LẠI" rồi chạy tiếp.
-export QLTS_ROLLBACK_TAG=pre-admission-cutover-${DATE}   # tag đã ghi ở §5.4
+export QLTS_ROLLBACK_TAG=pre-admission-cutover-${DATE}   # tag đã ghi ở §5.4; lượt deploy thường: tag của chính lượt ấy, tìm như ở §8.5
+# Bản kê của lượt deploy thường nằm trong thư mục mang tên tag. Bản kê không ghi digest nào thì ảnh của nó chỉ có trên máy này: không có gì
+# để hỏi registry, nên Step 2a khỏi đăng nhập và preflight chỉ kiểm ảnh trên máy. Có digest mà registry không trả lời, trong khi ảnh vẫn còn trên
+# máy, thì chạy thêm `export QLTS_ROLLBACK_LOCAL_ONLY=1` ngay sau khối này.
+[ -e rollback_manifest_${QLTS_ROLLBACK_TAG}.txt ] || cp /opt/qlts-ops/rollback/${QLTS_ROLLBACK_TAG}/rollback_manifest_${QLTS_ROLLBACK_TAG}.txt . \
+    || { echo "Không thấy bản kê của tag $QLTS_ROLLBACK_TAG, có thể là đặt nhầm tag. CSDL còn nguyên — DỪNG"; exit 1; }
+export QLTS_ROLLBACK_LOCAL_ONLY=1
+if grep -q '@sha256:' rollback_manifest_${QLTS_ROLLBACK_TAG}.txt; then QLTS_ROLLBACK_LOCAL_ONLY=0; fi
 
 # Step 2a: ĐĂNG NHẬP REGISTRY TRƯỚC KHI CHẠY PREFLIGHT
 #
@@ -976,7 +981,7 @@ export QLTS_ROLLBACK_TAG=pre-admission-cutover-${DATE}   # tag đã ghi ở §5.
 #
 # Quy trình vận hành CỐ Ý logout sau mỗi lần dùng: token nằm base64 KHÔNG mã hoá
 # trong $HOME/.docker/config.json. Nên trạng thái BÌNH THƯỜNG của máy chủ là
-# CHƯA đăng nhập, và bước này là bắt buộc chứ không phải tuỳ tình huống.
+# CHƯA đăng nhập, và bản kê có digest thì bước này là bắt buộc chứ không phải tuỳ tình huống.
 #
 # Scope chỉ cần `read:packages` — rollback chỉ ĐỌC ảnh. `write:packages` chỉ cần
 # khi TẠO thế hệ mới ở §5.4. Cấp đúng quyền tối thiểu cho việc đang làm.
@@ -996,7 +1001,9 @@ export QLTS_ROLLBACK_TAG=pre-admission-cutover-${DATE}   # tag đã ghi ở §5.
 #   * `if … then … else rc=$?; …; exit "$rc"; fi` chứ không `…; unset PAT`:
 #     `unset` luôn trả 0 nên nó NUỐT mã lỗi của login, và người trực chạy trong
 #     script sẽ đi tiếp như thể đã đăng nhập. `unset PAT` nằm ở CẢ HAI nhánh.
-if read -rs PAT && printf %s "$PAT" | docker login ghcr.io -u favouritekid --password-stdin; then
+if [ "$QLTS_ROLLBACK_LOCAL_ONLY" = 1 ]; then
+    echo "Ảnh chỉ có trên máy này, khỏi đăng nhập registry"
+elif read -rs PAT && printf %s "$PAT" | docker login ghcr.io -u favouritekid --password-stdin; then
     unset PAT
 else
     rc=$?; unset PAT; exit "$rc"
@@ -1051,9 +1058,10 @@ echo "$(date -u +%Y%m%dT%H%M%SZ) ${QLTS_ROLLBACK_TAG:?}" > /opt/qlts-ops/rollbac
 docker compose -f docker-compose.yml --env-file .env.production --profile production stop -t 60 celery-beat backend celery-worker
 BAN_SAO=prod_${DATE}_pre_cutover.dump   # lượt deploy thường: BAN_SAO=backups/pre_deploy_<giờ của lượt ấy>.sql
 bash scripts/restore-db.sh check "$BAN_SAO"
-# Lệnh ấy chưa đổi gì trong CSDL. Nó chụp CSDL đang có ra một tệp và kê từng bảng sẽ mất bao nhiêu dòng đã ghi sau bản sao; chính các
-# dòng ấy nằm ở tệp `.lost`. Mốc lược đồ (`alembic_version`), và bảng nào migration có sửa, thì lúc nào cũng có mặt. Trích ra những gì
-# phải nhập lại, RỒI chạy dòng `restore` mà nó in ở cuối. Có ghi mới sau lúc `check` thì `restore` từ chối khi chưa đổi gì: `check` lại.
+# Lệnh ấy chưa đổi gì trong CSDL. Bản sao không ở đúng mốc lược đồ của bản cũ thì nó dừng, không in mã xác nhận: chọn lại bản sao. Đúng mốc
+# thì nó chụp CSDL đang có ra một tệp và kê từng bảng sẽ mất bao nhiêu dòng đã ghi sau bản sao; chính các dòng ấy nằm ở tệp `.lost`. Mốc
+# lược đồ (`alembic_version`), và bảng nào migration có sửa, thì lúc nào cũng có mặt. Trích ra những gì phải nhập lại, RỒI chạy dòng
+# `restore` mà nó in ở cuối. Có ghi mới sau lúc `check` thì `restore` từ chối khi chưa đổi gì: `check` lại.
 # CHỈ đi tiếp khi thấy KHÔI PHỤC XONG. Cửa sổ đóng giữa chừng, hay nó nói chưa biết, thì hỏi lại như ở Step 0.
 
 # Step 4: Deploy old images — MỘT quy trình duy nhất
@@ -1111,12 +1119,16 @@ bash scripts/restore-db.sh check "$BAN_SAO"
 #      (BẮT BUỘC — bước duy nhất đưa nginx về ảnh bản lùi); sau Step 7 là khối nginx ngay dưới nó.
 #   4. Sửa nguyên nhân ở dòng `[ĐỎ]` rồi chạy lại `rollback-up.sh apply --no-deps` (nó ghi
 #      marker khi mọi dịch vụ đã đồng bộ); vẫn hỏng ⇒ báo owner.
+#
+# Hỏi CSDL trước: chưa khôi phục xong mà mã cũ đã lên thì nó chạy trên lược đồ mới, và từ đó không bước nào phát hiện ra.
+bash scripts/restore-db.sh status || exit 1
 bash scripts/rollback-up.sh apply || exit 1
 
 # Quên đặt QLTS_ROLLBACK_TAG thì lệnh ĐỔ ngay (`:?` trong tệp rollback) thay vì
 # lặng lẽ dựng lại ảnh hiện hành — đúng cái bẫy của quy trình cũ.
 
 # Step 5: Restore env/config từ backup
+# Lượt deploy thường không chụp các tệp này: năm lệnh dưới báo không thấy tệp, tệp đang có trên máy giữ nguyên, cứ đi tiếp.
 tar xzf config_backup_${DATE}.tar.gz
 cp env_backup_${DATE}.txt .env
 cp backend_env_backup_${DATE}.txt Backend_FastAPI/.env
@@ -1202,7 +1214,8 @@ docker compose -f docker-compose.yml --env-file .env.production exec -T postgres
 
 # Step 7: Unlock (nếu smoke PASS)
 # Edit .env.production: ADMISSION_FROZEN=false + NGINX_ADMISSION_FROZEN=false
-# KHÔNG dùng lệnh của §6.1b ở đây: nó lấy backend từ `:latest`, ảnh của bản lỗi. Lệnh dưới mang cả hai `-f`, giữ ảnh cũ.
+# KHÔNG dùng lệnh của §6.1b ở đây: nó lấy backend từ `:latest`, ảnh của bản lỗi. Lệnh dưới mang cả hai `-f`, giữ ảnh cũ. Về sau, máy còn ở
+# bản cũ mà phải ĐÓNG lại, thì cũng dùng đúng các lệnh dưới: cửa sổ mới làm Step 0 trước, hai cờ là true, dòng cuối PHẢI ra 503.
 #
 # docker-compose.yml không trôi: rollback chỉ đưa `nginx/` về bản cũ, hai tệp này phải vẫn là bản HEAD đang dùng để lùi.
 git diff --quiet HEAD -- docker-compose.yml docker-compose.rollback.yml || { echo "docker-compose*.yml đã trôi khỏi HEAD giữa cửa sổ rollback — DỪNG"; git status --porcelain -- docker-compose.yml docker-compose.rollback.yml; exit 1; }
@@ -1348,7 +1361,7 @@ Mục này không khôi phục CSDL, không `alembic downgrade`, không dựng l
 **Trước khi chạy:**
 
 - Báo người dùng ngừng các luồng ghi thiếu nghĩa ở điều 3, vì bản cũ vẫn nhận mà không báo gì.
-- Cần đóng băng tuyển sinh thì gạt cần theo §6.1b TRƯỚC `to-old`, và mở băng SAU khi đã về bản mới hoặc đã deploy bản đã sửa. Đang ở bản cũ thì đừng chạy hai lệnh của §6.1b: lệnh dựng lại backend lấy ảnh `:latest`, tức ảnh bản mới; còn `nginx-apply.sh` gõ tay thì so ảnh nginx cũ với `nginx/` của bản mới, hai bản khác `nginx/` là nó từ chối.
+- Cần đóng băng tuyển sinh thì gạt cần theo §6.1b TRƯỚC `to-old`, và mở băng SAU khi đã về bản mới hoặc đã deploy bản đã sửa. Đang ở bản cũ thì đừng gạt cần theo §6.1b: backend ở đó được dựng lại theo tag `:latest`, tức ảnh bản mới; còn ảnh nginx cũ thì bị so với `nginx/` của bản mới, hai bản khác `nginx/` là bị từ chối. Phải gạt ngay lúc ấy thì `to-new`, gạt, rồi `to-old` lại.
 - Còn thời gian thì làm bước 1–2 mục 6b của `Documents/PRODUCTION_DEPLOY_GUIDE.md` ngay trước `to-old` hay `to-new`, vì cả hai tạo lại celery-worker.
 
 ```bash

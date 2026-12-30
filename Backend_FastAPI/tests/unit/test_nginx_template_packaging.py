@@ -6030,7 +6030,7 @@ trap - EXIT
 mv -T -- "$MARKER.tam" "$MARKER"
 """,
     # Kéo về ảnh nền mà `nginx/Dockerfile` được chỉ khai ở `FROM`.
-    "nginx-anh-nen.sh": r"""ghi "nginx-anh-nen $1"
+    "nginx-anh-nen.sh": r"""ghi "nginx-anh-nen $1${QLTS_NGINX_NEN_NGAN_SACH:+ toi-da-$QLTS_NGINX_NEN_NGAN_SACH}"
 hong anh-nen
 nen=$(sed -n 's/^FROM //p' "${QLTS_NGINX_DOCKERFILE:-$(dirname "$0")/../nginx/Dockerfile}")
 hong "keo-$nen"
@@ -6486,7 +6486,7 @@ def test_doi_ban_ve_tron_ban_cu_roi_ve_tron_ban_moi(tmp_path, chung_nginx):
         _phai_dat(may, lenh)
         # Ảnh nền nginx phải có trước khi thay ứng dụng: thiếu mà tới bước nginx mới biết thì trang web đã mất. nginx được khởi
         # động lại ngay sau khi ứng dụng đổi địa chỉ, không đợi tới bước nginx. Rời bản mới thì so cả ảnh nginx của nó trước khi giữ.
-        assert may.goi == ["nginx-anh-nen chuan-bi", "so-anh-nginx moi-nginx"] * (lenh == "to-old") + [
+        assert may.goi == ["nginx-anh-nen chuan-bi toi-da-60", "so-anh-nginx moi-nginx"] * (lenh == "to-old") + [
             "preflight", "rollback-up plan", "nginx-anh-nen chuan-bi", f"so-anh-nginx {may.anh[ban]['nginx']}",
             "rollback-up apply --no-deps", "docker restart cid-nginx",
             f"nginx-apply nginx-test.local ghim={may.anh[ban]['nginx']}", "rollback-up apply --no-deps"]
@@ -7309,7 +7309,7 @@ _LENH_GIA_CSDL = {
     "bin/date": r"""read -r g < "$MAY/gio"
 case "$1" in +%s) echo "$g" ;; +%s%N) echo "$g$RANDOM$RANDOM" ;; *) command -p date "$@" ;; esac""",
     "bin/timeout": r"""k=9999; [ "$1" != -k ] || { k=$2; shift 2; }
-han=$1; shift
+han=$1; shift; echo "$han $*" >> "$MAY/han"
 CO_HAN=1 "$@"; rc=$?
 [ "$rc" = 75 ] || exit "$rc"
 read -r g < "$MAY/gio"; echo $((g + han + k)) > "$MAY/gio"; exit 137""",
@@ -7373,6 +7373,7 @@ case "$PGUSER $*" in
         [[ "$PGAPPNAME" == restore-db-* ]] || { : > khong-giu; echo "lượt khác không nhận ra được phiên tên '$PGAPPNAME'" >&2; exit 64; }
         [[ "$mo" != *"lock_timeout"*"BEGIN;"*"LOCK TABLE "*" IN SHARE ROW EXCLUSIVE MODE'"* ]] || : > khoa-bang
         dong=${dong#*\'}; echo "$PGAPPNAME ${dong%\';}" > da-giu
+        dong=${mo#*idle_in_transaction_session_timeout = \'}; echo "${dong%%s\'*} phien-giu-bang" >> han
         cat > nhan
         [[ "$mo" == *"BEGIN;"* ]] || ! grep -q "^DROP SCHEMA" nhan || : > "$D/sql"  # không có giao dịch thì gỡ là mất ngay
         case "$HONG" in
@@ -7398,9 +7399,10 @@ case "$PGUSER $*" in
                 "SELECT CASE $DAU WHEN md5('"*"') THEN 'xong' WHEN '"*"' THEN 'nguyen' ELSE 'luot-khac' END $CSDL")
                     moi="${cau#*WHEN md5(\'}" cu="${cau#*THEN \'xong\' WHEN \'}"
                     case "$(bam "$(cat "$D/dau")")" in "$(bam "${moi%%\'*}")") echo xong ;; "${cu%%\'*}") echo nguyen ;; *) echo luot-khac ;; esac ;;
-                "SELECT CASE string_agg(version_num, ',') WHEN '"*"' THEN 'xong' ELSE 'luot-khac' END FROM alembic_version")
-                    moc="${cau#*WHEN \'}"; moc="${moc%%\'*}"
-                    [ "$(sed -n '/^COPY public.alembic_version /,/^\\\.$/p' "$D/sql" | sed '1d;$d' | paste -sd , -)" = "$moc" ] && echo xong || echo luot-khac ;;
+                "SELECT CASE string_agg(version_num, ','"*") WHEN '"*"' THEN 'xong' ELSE 'luot-khac' END FROM alembic_version")
+                    moc="${cau#*WHEN \'}"; moc="${moc%%\'*}"; [[ "$cau" == *" ORDER BY version_num COLLATE \"C\") WHEN "* ]] && xep=sort || xep=cat
+                    dang_co=$(sed -n '/^COPY public.alembic_version /,/^\\\.$/p' "$D/sql" | sed '1d;$d' | "$xep" | paste -sd , -)
+                    [ "$dang_co" = "$moc" ] && echo xong || echo luot-khac ;;
                 *) echo "psql giả không hiểu câu này: $cau" >&2; exit 64 ;;
             esac
             nhip
@@ -7484,17 +7486,82 @@ def test_khoi_phuc_check_ke_tung_bang_se_mat_ma_khong_in_dong_nao(tmp_path):
     dem = [{bang: int(so) for so, bang in re.findall(r"(?m)^ *(\d+) (public\.\S+)$", doan)} for doan in (mat, quay_lai)]
     assert dem == [{"public.alembic_version": 1, "public.fee": 1, "public.lead": 2, "public.lead.gio_hen": 1},
                    {"public.alembic_version": 1, "public.lead": 1}], _ra(kq)
-    assert not re.search(r"Binh|Chi\b|da gap|goi lai|8h", kq.stdout + kq.stderr), _ra(kq)
+    assert not re.search(r"\b(Binh|Chi|da gap|goi lai|8h)\b", kq.stdout + kq.stderr), _ra(kq)
     tep = [Path(t) for t in re.findall(r"\S*before_restore_\d{8}_\d{6}\.\w+", kq.stdout)]
     chup, lost = (tmp_path / "backups" / t.name for t in tep)
     assert _doc_ban_chup(_doc(chup)) == {b: sorted(d) for b, d in _CSDL_MOI.items()}, "tệp chụp phải là trọn CSDL trước lúc khôi phục"
     assert _doc(lost).splitlines() == [
-        "public.alembic_version\tversion_num", "public.fee\tid, lead_id", "public.lead\tid, ten, ghi_chu, gio_hen",
-        "public.alembic_version\tmoc_moi", "public.fee\t7\t1", "public.lead\t2\tBinh\tda gap", "public.lead\t3\tChi\t\\N", "public.lead.gio_hen\t8h"]
+        "public.alembic_version\tversion_num", "public.fee\tid, lead_id", "public.lead\tid, ten, ghi_chu", "public.lead.gio_hen\tid, gio_hen",
+        "public.alembic_version\tmoc_moi", "public.fee\t7\t1", "public.lead\t2\tBinh\tda gap", "public.lead\t3\tChi\t\\N",
+        "public.lead.gio_hen\t3\t8h"]
     if os.name == "posix":
         assert [t.stat().st_mode & 0o77 for t in (chup, lost)] == [0, 0], "tệp có dữ liệu cá nhân mà ai cũng đọc được"
     assert may.csdl() == _doc_ban_chup(_ban_chup(_CSDL_MOI)) and not (tmp_path / "nhan").exists(), "check không được đổi gì trong CSDL"
     assert not (tmp_path / "backups/.restore-db").exists()
+
+
+def _kho_hai_ban(goc: Path) -> None:
+    """Kho git của máy ấy: `moc_cu` là mốc cuối của bản cũ, bản mới thêm hai mốc nữa. Tag lùi chỉ vào bản cũ."""
+    for ban, moc in (("cu", {"moc_truoc": "None", "moc_cu_b": '"moc_truoc"', "moc_cu": '(\n    "moc_truoc",\n    "moc_cu_b",\n)'}),
+                     ("moi", {"moc_do_dang": "'moc_cu'", "moc_moi": '"moc_do_dang"'})):
+        for ten, cha in moc.items():
+            _ghi_tep(goc / "Backend_FastAPI/alembic/versions" / f"{ten}.py", f'revision: str = "{ten}"\ndown_revision: Union[str, None] = {cha}\n')
+        if ban == "cu":
+            _git_8_5(goc, "init", "-q")
+        _git_8_5(goc, "add", "Backend_FastAPI")
+        _git_8_5(goc, "commit", "-q", "-m", ban)
+        if ban == "cu":
+            _ghi_tep(goc / f"rollback_manifest_{_TAG_LUI}.txt", f"# schema-version\t2\n# git-rev\t{_git_8_5(goc, 'rev-parse', 'HEAD')}\n")
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("moc, dung", [
+    pytest.param("moc_cu", True, id="moc-cuoi-cua-ban-cu"),
+    pytest.param("moc_truoc", False, id="chup-tu-truoc-ca-ban-cu"),
+    pytest.param("moc_do_dang", False, id="chup-khi-migration-da-chay-do"),
+    pytest.param("", False, id="khong-co-moc"),
+])
+def test_khoi_phuc_check_chi_nhan_ban_sao_o_moc_cuoi_cua_ban_cu(tmp_path, moc, dung):
+    """Lúc lùi, backend không tự migrate. Chọn nhầm bản sao thì `restore` vẫn nói xong, rồi mã cũ chạy trên một lược đồ lạ mà không gì báo."""
+    may = _MayCsdl(tmp_path)
+    _kho_hai_ban(tmp_path)
+    may.dat_ban_sao({**_CSDL_CU, "alembic_version (version_num)": [moc] if moc else []})
+    lenh = f"bash scripts/restore-db.sh check {_DUMP}"
+    kq = may.go(lenh, QLTS_ROLLBACK_TAG=_TAG_LUI)
+    assert (kq.returncode == 0) == ("Mã xác nhận: " in kq.stdout) == dung, _ra(kq)
+    assert f"\nMốc lược đồ: CSDL đang có moc_moi, bản sao {moc}\n" in kq.stdout, _ra(kq)
+    # Cửa sổ chưa đặt tag, như lúc diễn tập ở §5.5, thì không biết bản cũ là bản nào: nói ra là chưa so.
+    kq = may.go(lenh)
+    assert kq.returncode == 0 and "chưa so mốc của bản sao với bản cũ" in kq.stdout, _ra(kq)
+
+
+@_can_bash_va_git
+def test_khoi_phuc_check_khong_doc_duoc_ban_cu_thi_khong_cho_ma(tmp_path):
+    may = _MayCsdl(tmp_path)
+    _kho_hai_ban(tmp_path)
+    (tmp_path / f"rollback_manifest_{_TAG_LUI}.txt").unlink()
+    kq = may.go(f"bash scripts/restore-db.sh check {_DUMP}", QLTS_ROLLBACK_TAG=_TAG_LUI)
+    assert kq.returncode == 1 and "Mã xác nhận: " not in kq.stdout, _ra(kq)
+    assert "không đọc được mốc của bản sao, hay các migration của bản cũ" in kq.stderr, _ra(kq)
+
+
+@_can_bash_va_git
+def test_khoi_phuc_tep_lost_van_doc_dung_cot_khi_ban_moi_doi_ten_mot_cot(tmp_path):
+    """Người trực nhập lại từ tệp ấy: lệch một cột là nhập nhầm ô, thiếu khoá là không biết nhập cho ai."""
+    may = _MayCsdl(tmp_path)
+    may.dat_ban_sao({"phieu (id, so_tien, nguoi_thu, ghi_chu)": ["1\t100\tA\t\\N", "2\t200\tB\t\\N"]})
+    may.dat_csdl({"phieu (id, tong_tien, nguoi_thu, ghi_chu)": ["1\t777\tA\t\\N", "2\t200\tB\tsua"]})
+    may.doi_soat()
+    ten_cot, doc = {}, []
+    for dong in _doc(next((tmp_path / "backups").glob("before_restore_*.lost"))).splitlines():
+        bang, *o = dong.split("\t")
+        if bang in ten_cot:
+            assert len(o) == len(ten_cot[bang]), f"số ô khác số cột: {dong}"
+            doc.append((bang, dict(zip(ten_cot[bang], o))))
+        else:
+            ten_cot[bang] = o[0].split(", ")
+    assert doc == [("public.phieu", {"id": "2", "nguoi_thu": "B", "ghi_chu": "sua"}),
+                   ("public.phieu.tong_tien", {"id": "1", "tong_tien": "777"}), ("public.phieu.tong_tien", {"id": "2", "tong_tien": "200"})]
 
 
 @_can_bash_va_git
@@ -7723,6 +7790,25 @@ def test_khoi_phuc_xong_roi_go_lai_lenh_cu_thi_khong_khoi_phuc_them_lan_nua(tmp_
 
 
 @_can_bash_va_git
+def test_khoi_phuc_csdl_co_hai_moc_thi_status_van_nhan_ra_luot_vua_xong(tmp_path):
+    """Hai nhánh migration chưa gộp là hai mốc, và CSDL trả chúng ra theo thứ tự nào cũng được."""
+    may = _MayCsdl(tmp_path)
+    may.dat_ban_sao({**_CSDL_CU, "alembic_version (version_num)": ["moc_nhanh_b", "moc_nhanh_a"]})
+    assert _ket_khoi_phuc(may.go(may.doi_soat())) == "xong" and may.status() == "xong"
+
+
+@_can_bash_va_git
+def test_khoi_phuc_luot_bi_tu_choi_khong_lam_moi_gio_cua_luot_truoc(tmp_path):
+    """Một lượt deploy đã chen vào sau lần khôi phục, rồi lệnh cũ được gõ lại và bị từ chối. Dấu của lần khôi phục mà mang giờ mới thì
+    `status` tưởng nó có sau lượt deploy ấy, và nói xong."""
+    may = _MayCsdl(tmp_path)
+    lenh = may.doi_soat()
+    assert _ket_khoi_phuc(may.go(lenh)) == "xong"
+    _ghi_tep(tmp_path / "backups/deploy_sau.trang-thai", "")
+    assert _ket_khoi_phuc(may.go(lenh)) == "chua-doi-gi" and may.status() == "luot-khac"
+
+
+@_can_bash_va_git
 @pytest.mark.parametrize("hong", ["", "tat"], ids=["da-bao-xong", "chua-biet"])
 @pytest.mark.parametrize("chen_vao, tra_loi", [
     pytest.param("", "xong", id="khong-ai-chen-vao"),
@@ -7808,17 +7894,53 @@ def test_khoi_phuc_lam_dung_step_3_cua_8_1_la_xong(tmp_path):
 
 
 @_can_bash_va_git
+def test_khoi_phuc_step_4_cua_8_1_chi_dua_ma_cu_len_khi_csdl_da_khoi_phuc_xong(tmp_path):
+    """Dán Step 3 và Step 4 một lượt như các bước khác, hay đọc sót một dòng đỏ, là mã cũ lên trên lược đồ mới. Từ đó không bước nào phát hiện ra."""
+    may, da_len = _MayCsdl(tmp_path), tmp_path / "da-len"
+    _ghi_tep(tmp_path / "scripts" / "rollback-up.sh", 'echo "$*" >> da-len\n')
+    kq = may.go(f"{_step_3_cua_8_1()}\n{_buoc_8_1('4')}", DATE="20260101")
+    assert "Mã xác nhận: " in kq.stdout and kq.returncode == 1 and not da_len.exists(), _ra(kq)
+    lenh = may.doi_soat()
+    assert _ket_khoi_phuc(may.go(lenh, hong="sql")) == "nguyen"
+    assert may.go(_buoc_8_1("4")).returncode == 1 and not da_len.exists()
+    assert _ket_khoi_phuc(may.go(lenh)) == "xong"
+    assert may.go(_buoc_8_1("4")).returncode == 0 and _doc(da_len) == "apply\n"
+
+
+@_can_bash_va_git
+def test_khoi_phuc_moi_lenh_docker_co_dung_han_cua_no(tmp_path):
+    """Lần đọc bản sao lúc nạp phải đợi psql ghi: cắt nó ở hạn của một lần đọc thì CSDL nạp lâu hơn hạn ấy là không bao giờ khôi phục
+    xong. Cửa sổ lệnh có sẵn biến trùng tên cũng không được làm đổi hạn nào."""
+    may = _MayCsdl(tmp_path)
+    kq = may.go(f"bash scripts/restore-db.sh check {_DUMP}", LIMIT="7")
+    assert _ket_khoi_phuc(may.go(kq.stdout.splitlines()[-1], LIMIT="7")) == "xong", _ra(kq)
+    han: dict[str, list[int]] = {}
+    for dong in _doc(tmp_path / "han").splitlines():
+        so, lenh = dong.split(" ", 1)
+        loai = re.search(r"\b(pg_dump|pg_restore|psql -X -q|phien-giu-bang)\b", lenh)
+        han.setdefault(loai[1] if loai else "câu hỏi", []).append(int(so))
+    assert set(han.pop("câu hỏi")) == {60}, han
+    # Phiên giữ bảng đứng không trong lúc đo, tức một lần chụp rồi một lần đọc bản sao.
+    assert han == {"pg_dump": [900, 900], "pg_restore": [900, 900, 7200], "psql -X -q": [7200], "phien-giu-bang": [1800]}, han
+
+
+@_can_bash_va_git
 def test_khoi_phuc_dien_tap_o_5_5_dung_lenh_cua_8_1_va_khong_dung_toi_csdl_chinh(tmp_path):
     """§5.5 đo khôi phục được không và mất bao lâu: đo một lệnh khác thì kết quả ấy không nói gì về lúc lùi thật."""
-    muc = _doc(_RUNBOOK).split("\n### 5.5. ", 1)[1].split("\n# Step 2: Verify count", 1)[0].split("```bash\n", 1)[1]
+    khoi = _doc(_RUNBOOK).split("\n### 5.5. ", 1)[1].split("```bash\n", 1)[1].split("\n```", 1)[0]
+    muc, ghi_so = khoi.split("\n# Step 2: Verify count", 1)[0], khoi.split("\n# Step 3: ", 1)[1].split("\n", 1)[1]
     truoc, cho_ma, sau = muc.partition('MA="<mã xác nhận mà lệnh trên in ra>"\n')
     assert cho_ma, muc
     may = _MayCsdl(tmp_path)
     kq = may.go(truoc, DATE="20260101")
     ma = re.search(r"(?m)^Mã xác nhận: (\w+)\.", kq.stdout)
     assert ma, _ra(kq)
-    kq = may.go(f"{truoc}MA={ma[1]}\n{sau}\necho \"mat ${{RESTORE_TIME}}\"", DATE="20260101")
-    assert "KHÔI PHỤC XONG" in kq.stdout and re.search(r"(?m)^mat \d+$", kq.stdout), _ra(kq)
+    # Dán cả khối một lượt mà khôi phục đỏ thì nhật ký diễn tập không được có dòng nào, kể cả khi cửa sổ còn số đo của lần trước.
+    so = may.goc / "backup_rehearsal_log_20260101.md"
+    kq = may.go(f"RESTORE_TIME=41\n{truoc}MA=sai\n{sau}\n{ghi_so}", DATE="20260101")
+    assert "KHÔI PHỤC XONG" not in kq.stdout and "chưa in KHÔI PHỤC XONG" in kq.stderr and not so.exists(), _ra(kq)
+    kq = may.go(f"{truoc}MA={ma[1]}\n{sau}\n{ghi_so}", DATE="20260101")
+    assert "KHÔI PHỤC XONG" in kq.stdout and re.match(r"Restore time: \d+s, ", _doc(so)), _ra(kq)
     assert [may.csdl("qlts_staging"), may.csdl()] == [_doc_ban_chup(_ban_chup(b)) for b in (_CSDL_CU, _CSDL_MOI)]
 
 
@@ -7837,7 +7959,7 @@ def test_doi_ban_dong_lay_khoa_go_lai_trong_cua_so_dang_giu_khoa_van_duoc(tmp_pa
 @_can_khoa_that
 def test_khoi_phuc_chay_trong_cua_so_dang_giu_khoa_khong_co_luc_nao_nha_khoa(tmp_path):
     """Một lượt khác đang đứng chờ đúng khoá ấy: khoá hở ra dù chỉ một chốc là nó chen vào, và ghi mới lọt vào giữa `check` và `restore`."""
-    may = _MayCsdl(tmp_path)
+    _MayCsdl(tmp_path)
     (tmp_path / "bin/flock").unlink()
     khoa, dong = (tmp_path / "khoa").as_posix(), _lenh_dau(_step_0_cua_8_1())
     lenh = (f'export MAY="$PWD" PATH="$PWD/bin:$PATH"\n{dong.replace("/run/lock/qlts-deploy.lock", khoa)}\necho giu\nread -r\n'
@@ -7846,12 +7968,14 @@ def test_khoi_phuc_chay_trong_cua_so_dang_giu_khoa_khong_co_luc_nao_nha_khoa(tmp
                           env={**os.environ, "HONG": "", "GIA_HOI": "1"}) as cua_so:
         assert cua_so.stdout.readline() == "giu\n"
         with subprocess.Popen(["flock", khoa, "touch", str(tmp_path / "chen-vao")]) as cho:
-            time.sleep(1)  # cho nó kịp đứng vào hàng chờ khoá
-            print(file=cua_so.stdin, flush=True)
-            assert cua_so.stdout.readline() == "0\n", _doc(tmp_path / "ra-check")
-            time.sleep(1)
-            assert cho.poll() is None and not (tmp_path / "chen-vao").exists(), "khoá đã nhả ra giữa chừng"
-            print(file=cua_so.stdin, flush=True)
+            try:
+                time.sleep(1)  # cho nó kịp đứng vào hàng chờ khoá
+                print(file=cua_so.stdin, flush=True)
+                assert cua_so.stdout.readline() == "0\n", _doc(tmp_path / "ra-check")
+                time.sleep(1)
+                assert cho.poll() is None and not (tmp_path / "chen-vao").exists(), "khoá đã nhả ra giữa chừng"
+            finally:
+                cua_so.stdin.close()
             assert cho.wait(30) == 0  # cửa sổ đóng thì khoá mới nhả
 
 
@@ -8036,6 +8160,65 @@ def test_doi_ban_8_1_nginx_khong_ap_duoc_thi_cua_so_van_con_va_khong_do_gi(tmp_p
 def test_doi_ban_8_1_step_5b_va_step_7_dung_mot_khoi_nginx():
     khoi = [re.findall(r"(?ms)^\(\n.*?^\)", _buoc_8_1(buoc)) for buoc in ("5b", "7")]
     assert len(khoi[0]) == 1 and khoi[0] == khoi[1], khoi
+
+
+# Bản kê như deploy.sh Step 3b ghi, bản kê làm tay ở §5.4 không đẩy ảnh đi đâu, và bản kê có digest.
+_COT_DIGEST = {"luot-deploy-thuong": "\tPENDING_DIGEST", "lam-tay-chi-tren-may": "",
+               "co-digest": "\tghcr.io/favouritekid/qlts-{s}@sha256:" + "d" * 64}
+_DOCKER_GIA_STEP_2 = r"""echo "docker $*" >> goi
+case "$*" in
+    "image inspect "*) [ "${*: -1}" != "qlts-$MAT_ANH:$TAG_THAT" ] || exit 1; echo "sha256:cu" ;;
+    "login ghcr.io -u favouritekid --password-stdin") [ "$(cat)" = TOKEN-GIA ] ;;
+    "compose "*" config --images") printf "qlts-%s:$TAG_THAT\n" backend celery-beat celery-worker frontend nginx ;;
+    *) exit 1 ;;
+esac"""
+
+
+def _lam_step_2(goc: Path, ban_ke: str, cho: str, mat_anh: str = "") -> tuple[subprocess.CompletedProcess, list[str]]:
+    """Dán nguyên Step 2 và Step 2a, chỉ điền tag, với `rollback-preflight.sh` THẬT. `cho`: bản kê đang nằm ở đâu."""
+    kho = _Kho81(goc)
+    sha = _git_8_5(goc, "rev-parse", "HEAD~1")
+    kho.ban_ke.unlink()
+    if cho:
+        _ghi_tep(goc / cho.format(tag=_TAG_LUI) / kho.ban_ke.name, f"# schema-version\t2\n# git-rev\t{sha}\n" + "".join(
+            f"{s}\tcid\tsha256:cu\tqlts-{s}:{_TAG_LUI}{_COT_DIGEST[ban_ke].format(s=s)}\n" for s in _NAM_DICH_VU))
+    _ghi_tep(goc / "bin" / "docker", f"#!/usr/bin/env bash\n{_DOCKER_GIA_STEP_2}\n")
+    _ghi_tep(goc / "scripts" / "rollback-preflight.sh", _doc(_PREFLIGHT))
+    _ghi_tep(goc / "docker-compose.rollback.yml", _doc(_GOC / "docker-compose.rollback.yml"))
+    khoi, dong_tag = _buoc_8_1("2") + _buoc_8_1("2a"), "export QLTS_ROLLBACK_TAG=pre-admission-cutover-${DATE} "
+    assert khoi.count(dong_tag) == 1
+    khoi = khoi.replace(dong_tag, f"export QLTS_ROLLBACK_TAG={_TAG_LUI} ").replace("/opt/qlts-ops/rollback/", "ops/")
+    kq = kho.go(f"exec < <(echo TOKEN-GIA)\n{khoi}", TAG_THAT=_TAG_LUI, MAT_ANH=mat_anh, DOCKER_CONFIG=(goc / "khong-co").as_posix(),
+                QLTS_ROLLBACK_TAG="")
+    return kq, kho.da_goi("docker login", "docker manifest inspect")
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("ban_ke, cho", [("luot-deploy-thuong", "ops/{tag}"), ("lam-tay-chi-tren-may", ".")],
+                         ids=["luot-deploy-thuong", "lam-tay-chi-tren-may"])
+def test_doi_ban_8_1_step_2_anh_chi_co_tren_may_thi_dat_ma_khong_hoi_registry(tmp_path, ban_ke, cho):
+    """`deploy.sh` không đẩy ảnh đi đâu, chỉ ghi PENDING_DIGEST, và để bản kê ở thư mục của tag. Bắt đăng nhập registry, hay để preflight đòi digest,
+    là đóng cửa sổ của một lần lùi mà ảnh cũ vẫn còn đủ."""
+    kq, registry = _lam_step_2(tmp_path, ban_ke, cho)
+    assert "CUA-SO-CON-SONG rc=0" in kq.stdout and "ĐẠT — tài sản rollback sẵn sàng" in kq.stdout and not registry, _ra(kq)
+    assert (tmp_path / f"rollback_manifest_{_TAG_LUI}.txt").exists(), "các bước sau đọc bản kê ở chính thư mục này"
+
+
+@_can_bash_va_git
+def test_doi_ban_8_1_step_2_ban_ke_co_digest_thi_dang_nhap_roi_moi_hoi_registry(tmp_path):
+    kq, registry = _lam_step_2(tmp_path, "co-digest", ".")
+    assert "CUA-SO-CON-SONG" not in kq.stdout and "CHƯA CẤU HÌNH ĐĂNG NHẬP 'ghcr.io'" in kq.stderr, _ra(kq)  # registry giả không trả lời
+    assert [d.split()[1] for d in registry] == ["login", "manifest"], registry
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("cho, mat_anh, loi", [
+    pytest.param("", "", f"Không thấy bản kê của tag {_TAG_LUI}", id="nham-tag"),
+    pytest.param("ops/{tag}", "frontend", f"qlts-frontend:{_TAG_LUI} không có trên máy", id="mat-mot-anh"),
+])
+def test_doi_ban_8_1_step_2_thieu_tai_san_cua_luot_deploy_thuong_thi_dung(tmp_path, cho, mat_anh, loi):
+    kq, _ = _lam_step_2(tmp_path, "luot-deploy-thuong", cho, mat_anh)
+    assert "CUA-SO-CON-SONG" not in kq.stdout and loi in kq.stdout + kq.stderr, _ra(kq)
 
 
 def _chuyen_han_sang_tag(may, tu: str, sang: str) -> None:
@@ -8343,7 +8526,8 @@ def test_doi_ban_dut_giua_luc_giu_ban_moi_thi_chua_doi_gi_va_chay_lai_duoc(tmp_p
     may.hong(cho, cach)
     truoc = may.trang_thai()
     kq = may.chay("to-old")
-    assert kq.returncode != 0 and may.goi in ([], ["nginx-anh-nen chuan-bi", "so-anh-nginx moi-nginx"]) and may.trang_thai() == truoc, _ra(kq)
+    assert kq.returncode != 0 and may.trang_thai() == truoc, _ra(kq)
+    assert may.goi in ([], ["nginx-anh-nen chuan-bi toi-da-60", "so-anh-nginx moi-nginx"]), _ra(kq)
     assert cach == "chet" or "Lượt này CHƯA đổi gì." in kq.stderr, _ra(kq)
     may.het_hong()
     for lenh in _BAN_CUA_LENH:

@@ -75,7 +75,7 @@ conclude() {
     case "$1" in
         xong) echo "KHÔI PHỤC XONG. Làm tiếp từ bước ngay sau bước khôi phục, hay từ bước còn dở"; exit 0 ;;
         nguyen) stop "KHÔI PHỤC ĐỎ, CSDL còn nguyên như trước. Sửa lỗi nó đã báo rồi chạy lại đúng lệnh ấy. Cửa sổ giữ khoá đã đóng lần nào thì làm lại TỪ ĐẦU: từ Step 0 của RUNBOOK §8.1, hay từ bước 0 mà deploy.sh in ra" ;;
-        luot-khac) stop "CSDL KHÔNG phải của lượt này: một lượt KHÁC (khôi phục, deploy, đổi bản), hay ứng dụng bản mới được mở lại, đã đổi nó sau đó, hoặc không đọc được dấu vết của các lượt ấy. ĐỪNG làm tiếp dựa trên lượt này: hỏi người đã chạy lượt kia. Vẫn phải lùi thì làm lại từ Step 1 của RUNBOOK §8.1, ngay trong cửa sổ đang giữ khoá này" ;;
+        luot-khac) stop "CSDL KHÔNG phải của lượt này: một lượt KHÁC (khôi phục, deploy, đổi bản), hay ứng dụng bản mới được mở lại, đã đổi nó sau đó, hoặc không đọc được dấu vết của các lượt ấy. ĐỪNG làm tiếp dựa trên lượt này: hỏi người đã chạy lượt kia. Vẫn phải lùi thì làm lại từ Step 1 của RUNBOOK §8.1, hay từ bước 1 mà deploy.sh in ra, ngay trong cửa sổ đang giữ khoá này; bước ấy cũng dừng thì báo owner" ;;
         *) stop "CHƯA BIẾT đã khôi phục hay chưa: phiên khôi phục còn chạy, hoặc postgres không trả lời. ĐỪNG khôi phục lại, ĐỪNG mở ứng dụng: đợi rồi hỏi lại bằng bash scripts/restore-db.sh status" ;;
     esac
 }
@@ -98,7 +98,7 @@ writers_stopped() {
 # plain <bản sao>: nội dung SQL của nó. Tệp .sql bị cụt vẫn chạy được như một tệp SQL, nên phải thấy dòng cuối của pg_dump.
 plain() {
     case "$1" in
-        *.dump) LIMIT=$DUMP_LIMIT in_postgres pg_restore -f - --no-owner --no-acl < "$1" ;;
+        *.dump) LIMIT=${LIMIT:-$DUMP_LIMIT} in_postgres pg_restore -f - --no-owner --no-acl < "$1" ;;
         *.sql) { [[ "$(tail -n 10 -- "$1")" == *"PostgreSQL database dump complete"* ]] || { echo "$1 bị cụt" >&2; false; }; } && cat -- "$1" ;;
         *) echo "chỉ nhận bản sao .dump hay .sql: $1" >&2; false ;;
     esac
@@ -125,11 +125,34 @@ measure() {
     CODE=$({ echo "$DB"; cat "$WORK"/{now,old}.{columns,rows}; } | sha256sum | cut -c1-12)
 }
 
+# version <now|old>: mốc lược đồ của bên ấy, nhiều mốc thì cách nhau dấu phẩy.
+version() { awk -F '\t' '$1 == "public.alembic_version" { print $2 }' "$WORK/$1.rows" | paste -sd , -; }
+
+# fits_old_code: in mốc của hai bên. Cửa sổ đã đặt QLTS_ROLLBACK_TAG thì bản sao phải ở đúng mốc cuối của bản cũ: lúc lùi, backend không tự
+# migrate, nên lấy nhầm một bản sao chụp từ trước cả bản ấy, hay chụp khi migration của bản mới đã chạy dở, là mã cũ lên trên một lược
+# đồ lạ mà không gì báo.
+fits_old_code() {
+    local sha parents at versions=Backend_FastAPI/alembic/versions tag="${QLTS_ROLLBACK_TAG:-}"
+    echo "Mốc lược đồ: CSDL đang có $(version now), bản sao $(version old)"
+    [ -n "$tag" ] || { echo "Cửa sổ này chưa đặt QLTS_ROLLBACK_TAG, nên chưa so mốc của bản sao với bản cũ"; return 0; }
+    # `-A3`: danh sách cha có khi trải nhiều dòng.
+    [ -n "$(version old)" ] && sha=$(sed -n 's/^# git-rev\t//p' "rollback_manifest_$tag.txt") \
+        && parents=$(git grep -hEA3 '^down_revision *[:=]' "$sha" -- "$versions") \
+        || { echo "không đọc được mốc của bản sao, hay các migration của bản cũ theo $PWD/rollback_manifest_$tag.txt" >&2; return 1; }
+    for at in $(version old | tr , ' '); do
+        git grep -qE "^revision *[:=].*[\"']$at[\"']" "$sha" -- "$versions" && [[ "$parents" != *[\"\']"$at"[\"\']* ]] && continue
+        echo "bản sao ở mốc $at, không phải mốc cuối của bản cũ $sha: chọn nhầm bản sao, hay đặt nhầm tag. Cố ý dùng nó, như để quay lại bản mới, thì unset QLTS_ROLLBACK_TAG rồi check lại" >&2
+        return 1
+    done
+}
+
+HAS='function has(list, name) { return index(", " list ", ", ", " name ", ") }' # hàm awk: danh sách cột có cột ấy không
+
 # only_in <now|old> <cờ của comm>: những dòng chỉ có ở một bên. Bảng mà hai bên khác cột thì chỉ so các cột chung, còn mỗi giá
-# trị ở cột riêng của một bên là một dòng mang tên bảng.cột: không thì bản mới thêm một cột là dòng nào của bảng ấy cũng khác.
+# trị ở cột riêng của một bên là một dòng mang tên bảng.cột, kèm ô đầu tiên của dòng ấy (khoá) để biết nó là của ai: không thì bản mới
+# thêm một cột là dòng nào của bảng ấy cũng khác.
 only_in() {
-    comm "$2" "$WORK/now.rows" "$WORK/old.rows" | awk -F '\t' -v mine="$1" '
-        function has(list, name) { return index(", " list ", ", ", " name ", ") }
+    comm "$2" "$WORK/now.rows" "$WORK/old.rows" | awk -F '\t' -v mine="$1" "$HAS"'
         side == "now" { now[$1] = $2; next }
         side == "old" { old[$1] = $2; next }
         !($1 in now) || !($1 in old) || now[$1] == old[$1] { print; next }
@@ -137,13 +160,29 @@ only_in() {
             n = split(mine == "now" ? now[$1] : old[$1], name, ", ")
             for (i = 1; i <= n; i++) {
                 value[name[i]] = $(i + 1)
-                if (!has(mine == "now" ? old[$1] : now[$1], name[i]) && $(i + 1) != "\\N") print $1 "." name[i] "\t" $(i + 1)
+                if (!has(mine == "now" ? old[$1] : now[$1], name[i]) && $(i + 1) != "\\N") print $1 "." name[i] "\t" $2 "\t" $(i + 1)
             }
             line = $1
             n = split(now[$1], name, ", ")
             for (i = 1; i <= n; i++) if (has(old[$1], name[i])) line = line "\t" value[name[i]]
             print line
         }' side=now "$WORK/now.columns" side=old "$WORK/old.columns" side=row - | sort -S 256M -T "$WORK" > "$WORK/$1.only"
+}
+
+# heads: tên các ô của từng loại dòng mà `only_in now` ghi ra.
+heads() {
+    awk -F '\t' "$HAS"'
+        side == "old" { old[$1] = $2; next }
+        !($1 in old) || old[$1] == $2 { print; next }
+        {
+            shared = ""
+            n = split($2, name, ", ")
+            for (i = 1; i <= n; i++) {
+                if (has(old[$1], name[i])) shared = shared (shared == "" ? "" : ", ") name[i]
+                else print $1 "." name[i] "\t" name[1] ", " name[i]
+            }
+            print $1 "\t" shared
+        }' side=old "$WORK/old.columns" side=now "$WORK/now.columns" | sort > "$WORK/heads"
 }
 
 # report <tệp>: in số dòng của từng bảng, ghi chính những dòng sẽ mất ra tệp ấy. Không in nội dung dòng nào.
@@ -153,7 +192,7 @@ report() {
     cut -f 1 "$WORK/lost" | uniq -c | grep . || echo "      không có dòng nào"
     echo "SẼ QUAY LẠI như trong bản sao, vì đã bị sửa hay xoá sau lúc chụp nó:"
     comm -13 "$WORK/now.only" "$WORK/old.only" | cut -f 1 | uniq -c | grep . || echo "      không có dòng nào"
-    { join -t $'\t' <(cut -f 1 "$WORK/lost" | uniq) "$WORK/now.columns"; cat "$WORK/lost"; } > "$1"
+    heads && { join -t $'\t' <(cut -f 1 "$WORK/lost" | uniq) "$WORK/heads" && cat "$WORK/lost"; } > "$1"
 }
 
 # save_state <mốc lược đồ của bản sao>: để cửa sổ khác hỏi được về đúng lượt này bằng `status`.
@@ -188,13 +227,13 @@ SQL
     done
     echo measure > "$WORK/stage" && measure "$WORK/now.sql" >&2 || return 1
     [ "$CODE" = "$WANT" ] || { echo changed > "$WORK/stage"; return 1; }
-    save_state "$(awk -F '\t' '$1 == "public.alembic_version" { print $2 }' "$WORK/old.rows" | paste -sd , -)" \
-        && echo send > "$WORK/stage" || return 1
+    save_state "$(version old)" && echo send > "$WORK/stage" || return 1
     echo 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;'
-    plain "$BACKUP" && echo "COMMENT ON DATABASE \"$DB\" IS '$RUN'; COMMIT;"
+    # Lần đọc này phải đợi psql nạp, nên hạn của nó là hạn của cả lượt.
+    LIMIT=$RESTORE_LIMIT plain "$BACKUP" && echo "COMMENT ON DATABASE \"$DB\" IS '$RUN'; COMMIT;"
 }
 
-ACTION="${1:-}" BACKUP="${2:-}" WANT="" DB=""
+ACTION="${1:-}" BACKUP="${2:-}" WANT="" DB="" LIMIT="" # LIMIT: đừng lấy của cửa sổ lệnh
 case "$ACTION $#" in
     "check 2" | "check 3") DB="${3:-}" ;;
     "restore 3" | "restore 4") WANT="$3" DB="${4:-}" ;;
@@ -211,14 +250,14 @@ cd "$(dirname "$0")/.."
 if [ "$ACTION" = status ]; then
     { read -r RUN && read -r OLD && read -r DB && read -r BACKUP && read -r AT && read -r VERSION; } < "$STATE" \
         || stop "không có $STATE, hoặc nó hỏng: chưa lượt khôi phục nào của script này đổi gì trong CSDL, hoặc tệp ấy đã bị xoá"
-    echo "Lượt khôi phục gần nhất: $DB, từ $BACKUP, bắt đầu $AT"
+    echo "Lượt khôi phục gần nhất: $DB, từ $BACKUP, bắt đầu $AT${VERSION:+, mốc lược đồ $VERSION}"
     # Khoá đã rảnh một lúc thì việc khác chen vào được, và không việc nào dưới đây đụng tới dấu trong CSDL. Lượt deploy hay đổi bản
     # nào cũng để lại một trong hai tệp này trước khi đổi gì. Backend của bản mới được mở lại, hay migration gõ tay, thì không để
     # lại tệp nào mà đưa mốc lược đồ đi khỏi mốc của bản sao.
     newer=$(find backups "$OPS" -maxdepth 1 \( -name '*.trang-thai' -o -name last-switch \) -newer "$STATE") && [ -z "$newer" ] || conclude luot-khac
     answer=$(verdict)
     [ "$answer" != xong ] \
-        || answer=$(ask "SELECT CASE string_agg(version_num, ',') WHEN '$VERSION' THEN 'xong' ELSE 'luot-khac' END FROM alembic_version") || answer=khong-ro
+        || answer=$(ask "SELECT CASE string_agg(version_num, ',' ORDER BY version_num COLLATE \"C\") WHEN '$VERSION' THEN 'xong' ELSE 'luot-khac' END FROM alembic_version") || answer=khong-ro
     conclude "$answer"
 fi
 
@@ -230,7 +269,7 @@ rm -rf -- "$WORK" && mkdir -p -- "$WORK"
 if [ "$ACTION" = check ]; then
     capture="backups/before_restore_$(date +%Y%m%d_%H%M%S)"
     echo "Đang chụp $DB và so với $BACKUP"
-    measure "$capture.sql" && report "$capture.lost" || { rm -f -- "$capture".*; stop "chưa so được, lỗi ở trên. CSDL còn nguyên"; }
+    measure "$capture.sql" && fits_old_code && report "$capture.lost" || { rm -f -- "$capture".*; stop "chưa có mã xác nhận, lý do ở trên. CSDL còn nguyên"; }
     echo "Đã chụp CSDL đang có ra $PWD/$capture.sql: đổi ý sau khi khôi phục thì khôi phục lại được bằng chính tệp ấy.
 Từng dòng sẽ mất nằm ở $PWD/$capture.lost, kèm tên cột của các bảng ấy. Hai tệp đều có dữ liệu cá nhân.
 Mã xác nhận: $CODE. Trích ra những gì phải nhập lại, rồi mới chạy:"
@@ -250,7 +289,7 @@ if replay | LIMIT=$RESTORE_LIMIT APP="$RUN" in_postgres psql -X -q -v ON_ERROR_S
 case "$(cat "$WORK/stage")" in
     lock) unchanged "không giữ được mọi bảng, có phiên khác đang dùng chúng quá $LOCK_LIMIT giây, hoặc postgres không trả lời. Đóng phiên ấy rồi chạy lại đúng lệnh này" ;;
     measure) unchanged "không chụp được CSDL đang có, hoặc không đọc được bản sao, lỗi ở trên. Sửa xong thì chạy lại đúng lệnh này" ;;
-    changed) unchanged "CSDL và bản sao không còn đúng như lúc check ra mã ấy, tức là có ghi mới mà bạn chưa thấy, hoặc mã là của bản sao khác. Chạy lại check rồi đối soát lại" ;;
+    changed) unchanged "CSDL và bản sao không còn đúng như lúc check ra mã ấy: có ghi mới mà bạn chưa thấy, mã là của bản sao khác, hoặc lượt trước đã khôi phục xong rồi (hỏi bằng bash scripts/restore-db.sh status). Chạy lại check rồi đối soát lại" ;;
 esac
 echo "Lệnh khôi phục đỏ. Đang hỏi lại CSDL, tối đa 5 phút, đừng ngắt" >&2
 deadline=$(($(date +%s) + ASK_UNTIL))
