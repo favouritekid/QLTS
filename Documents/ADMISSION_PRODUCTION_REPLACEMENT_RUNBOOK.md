@@ -429,7 +429,8 @@ deploy đang chạy thì backend theo cờ mới, còn nginx theo cờ cũ mà l
 **Đọc kết quả:**
 
 - Chỉ dòng `ĐẠT: cả backend lẫn nginx đều đang đóng` (hay `mở`) mới là xong. Trước nó là mười hai dòng đo bằng lời gọi thật,
-  từng tầng một.
+  từng tầng một. Ở nginx, `mở` nghĩa là từ ngoài nhận được đúng lời đáp của backend. Một lớp đứng giữa trả lời thay (chuyển
+  hướng, trang chặn) thì ra `không rõ`.
 - `CHƯA đổi gì`: sửa đúng điều dòng `DỪNG` nói rồi chạy lại.
 - `CHƯA XONG`: câu ấy nói hai cờ trong tệp đang là gì, từng tầng đang ra sao. Chạy lại đúng lệnh ấy là đi tiếp.
 - nginx từ chối vì `candidate KHÔNG mang cấu hình của cây nguồn hiện tại`: có một lượt deploy dở, `nginx/` của cây khác bản đang

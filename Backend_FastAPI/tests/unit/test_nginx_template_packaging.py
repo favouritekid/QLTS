@@ -6033,6 +6033,9 @@ _HTTP_KHONG_RO = "nginx: POST /api/admissions -> không rõ (HTTP %s), phải m�
                                         "nginx: GET /api/admissions -> không rõ (HTTP 502), phải mở"}, id="backend-chet"),
     pytest.param("off", {"UP": "chet"}, {"backend: POST /api/admissions -> không rõ (HTTP ), phải mở", _HTTP_KHONG_RO % 502}, id="mo-bang-backend-chet"),
     pytest.param("off", {"LOP_GIUA": "<h1>503 Service Temporarily Unavailable</h1>503"}, {_HTTP_KHONG_RO % 503}, id="503-khong-phai-cua-can-gat"),
+    pytest.param("off", {"LOP_GIUA": "<h1>301 Moved Permanently</h1>301"}, {_HTTP_KHONG_RO % 301}, id="lop-giua-chuyen-huong"),
+    pytest.param("off", {"LOP_GIUA": "<h1>403 Forbidden</h1>403"}, {_HTTP_KHONG_RO % 403}, id="lop-giua-chan"),
+    pytest.param("off", {"LOP_GIUA": '{"detail":"Blocked"}403'}, {_HTTP_KHONG_RO % 403}, id="lop-giua-tra-cung-ma-voi-backend"),
     pytest.param("on", {"BACKEND_DAP": '{"detail":"Redis is unavailable"}503'},
                  {"backend: POST /api/admissions -> không rõ (HTTP 503), phải đóng", "nginx: GET /api/admissions -> không rõ (HTTP 503), phải mở"},
                  id="backend-503-vi-ly-do-khac"),
@@ -6040,13 +6043,28 @@ _HTTP_KHONG_RO = "nginx: POST /api/admissions -> không rõ (HTTP %s), phải m�
                  {"backend: POST /api/admissions -> không rõ (HTTP 000), phải mở", _HTTP_KHONG_RO % "000"}, id="ca-hai-khong-noi-duoc"),
 ])
 def test_can_gat_mot_tang_khong_dung_thi_khong_bao_dat(tmp_path, lenh, bien, dong_sai):
-    """Hai tầng cùng trả 503 nên một tầng đóng che được tầng kia. Mọi lệnh áp ở đây đều trả 0: chỉ phép đo mới thấy tầng nào sai."""
+    """Hai tầng cùng trả 503 nên một tầng đóng che được tầng kia, còn mã 3xx, 4xx thì một lớp đứng giữa cũng trả được. Mọi lệnh áp ở đây đều trả 0: chỉ
+    phép đo mới thấy tầng nào sai."""
     kq = _MayCanGat(tmp_path, "true" if lenh == "off" else "false").gat(lenh, **bien)
     ra = kq.stdout.splitlines()
     assert kq.returncode == 1 and "ĐẠT" not in kq.stdout and "DỪNG: có dòng khác với điều phải có" in kq.stderr, kq.stdout + kq.stderr
     assert dong_sai <= set(ra), f"không chỉ ra đúng tầng sai: {dong_sai - set(ra)}\n{kq.stdout}"
     sai = {d for d in ra if (m := re.fullmatch(r"(?:backend|nginx): .* -> (.*), phải (.*)", d)) and m[1] != m[2]}
     assert {d.split(":")[0] for d in sai} == {d.split(":")[0] for d in dong_sai}, f"báo sai cả tầng đang đúng:\n{kq.stdout}"
+
+
+def test_than_loi_cua_backend_khong_doi_theo_lan_goi():
+    """Cần gạt chỉ nói nginx `mở` khi từ ngoài nhận về đúng từng byte lời đáp của backend. Thêm mã lượt gọi hay giờ vào thân lỗi thì hai lần gọi không bao giờ
+    trùng nhau, và cần gạt không bao giờ báo xong."""
+    def cac_than(nut: ast.AST) -> list[ast.Dict]:
+        return [k.value for n in ast.walk(nut) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "JSONResponse"
+                for k in n.keywords if k.arg == "content"]
+
+    csrf, xu_ly = (ast.parse(_doc(_GOC / "Backend_FastAPI" / "app" / "middleware" / ten)) for ten in ("csrf.py", "exception_handlers.py"))
+    # Chưa đăng nhập thì mọi POST của script dừng ở lớp chống giả mạo yêu cầu, còn GET thì nhận 401 dựng từ HTTPException.
+    assert len(cac_than(csrf)) == 5 and all(isinstance(v, ast.Constant) for c in cac_than(csrf) for v in c.values), "thân lỗi của csrf.py phải là hằng"
+    ham = next(n for n in ast.walk(xu_ly) if isinstance(n, ast.AsyncFunctionDef) and n.name == "http_exception_handler")
+    assert [[k.value for k in c.keys] for c in cac_than(ham)] == [["detail", "error_code"]], "thân của HTTPException có thêm trường"
 
 
 def _dong_lay_khoa(van_ban: str) -> list[str]:

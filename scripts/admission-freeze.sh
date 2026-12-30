@@ -43,18 +43,21 @@ cd "$(dirname "$0")/.."
 # probe <phương thức> <đường dẫn>: đặt BACKEND và NGINX theo việc tầng ấy đang đóng hay mở với lời gọi này. Hỏi RIÊNG từng tầng và
 # nhìn mã trong thân: hai tầng cùng trả 503, nên chỉ nhìn từ ngoài thì một tầng đóng che mất tầng kia. Backend hỏi thẳng trong
 # container của nó, vì nginx đã đóng thì từ ngoài không tới được nó.
+#
+# nginx chỉ được coi là mở khi từ ngoài nhận về ĐÚNG lời đáp của backend, cả thân lẫn mã: mã 301 hay 403 thì một lớp đứng giữa cũng
+# trả được. So được cả thân vì backend không ghi gì đổi theo từng lần gọi vào đó, mã của lượt gọi chỉ nằm ở header.
 probe() {
     local own public
     own=$("${COMPOSE[@]}" exec -T backend curl -s -m 20 -w '%{http_code}' -X "$1" "http://localhost:8000$2" < /dev/null) || true
     public=$(curl -s -m 20 -w '%{http_code}' -X "$1" "https://$DOMAIN$2") || true
     case "$own" in
         *'"code":"ADMISSION_FROZEN"'*503) BACKEND=đóng ;;
-        *[234][0-9][0-9]) BACKEND=mở ;;
-        *) BACKEND="không rõ (HTTP ${own: -3})" ;;
+        '{'*'}'[24][0-9][0-9]) BACKEND=mở ;;
+        *) BACKEND="không rõ (HTTP ${own: -3})" own="không có lời đáp nào để so" ;;
     esac
     case "$public" in
         *'"code":"NGINX_ADMISSION_FROZEN"'*503) NGINX=đóng ;;
-        *'"code":"ADMISSION_FROZEN"'*503 | *[234][0-9][0-9]) NGINX=mở ;;
+        "$own") NGINX=mở ;;
         *) NGINX="không rõ (HTTP ${public: -3})" ;;
     esac
 }
@@ -138,6 +141,7 @@ expect() { # expect <đóng|mở> <phương thức> <đường dẫn>
     echo "backend: $2 $3 -> $BACKEND, phải $1"
     echo "nginx: $2 $3 -> $NGINX, phải $1"
 }
+# Đường nào cũng phải là đường backend trả lời thẳng: thừa một dấu / ở cuối là nó trả chuyển hướng.
 expect "$WANT" POST /api/admissions
 expect "$WANT" POST /api/v2/admissions/1/choices  # v1 đạt không chứng minh được v2 đạt: đúng chỗ này từng hở ở CẢ HAI tầng
 expect "$WANT" POST /api/v2/admin/rounds/1/extend # đường thuộc tuyển sinh mà không mang chữ "admission"
