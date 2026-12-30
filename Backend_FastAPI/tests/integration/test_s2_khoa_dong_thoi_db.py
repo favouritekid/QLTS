@@ -12,7 +12,6 @@ from dataclasses import replace
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 import app.database as csdl
@@ -74,16 +73,32 @@ async def _dung(n, *, san_so: bool = False, so_lan_xet: int = 1) -> list:
     return ra
 
 
+_CHAY_KEM: set = set()
+
+
+def _chay_kem(viec):
+    """Cho ``viec`` chạy ở phiên kia, song song với ca."""
+    t = asyncio.create_task(viec)
+    _CHAY_KEM.add(t)
+    t.add_done_callback(_CHAY_KEM.discard)
+    return t
+
+
 @asynccontextmanager
 async def _phien(*, muc: str = None):
-    """Một kết nối riêng đang mở giao dịch; chưa commit / lùi thì lùi khi ra."""
+    """Một kết nối riêng đang mở giao dịch; chưa commit / lùi thì lùi khi ra. Ca hỏng giữa chừng thì chờ câu đang chạy kèm dừng đã (lâu nhất là
+    hạn chờ khoá): đóng phiên lúc nó còn chạy là bỏ lại một giao dịch mở, và mọi ca sau treo ở bước dọn bảng."""
     async with csdl.engine.connect() as c:
         if muc:
             await c.execution_options(isolation_level=muc)
         await c.begin()
         await _x(c, "SET LOCAL lock_timeout = '3s'")
         await biet_pham_vi(c)
-        yield c
+        try:
+            yield c
+        finally:
+            if _CHAY_KEM:
+                await asyncio.wait(_CHAY_KEM)
 
 
 async def _pid(c) -> int:
@@ -212,7 +227,7 @@ async def test_hai_lan_xet_khac_nam_khong_cung_giu_mot_em(n):
     async with _phien() as t1, _phien() as t2:
         assert await _khoa(t1, n, sid, luot) is None
         assert await _mot_giao_dich(CAU_KHOA.format(them=""), han="500ms", **khoa_sau) == QLC36
-        doi_nam = asyncio.create_task(chay(t2, "UPDATE admission_profile SET academic_year = :y WHERE id = :p", y=NAM + 1, p=n.p[0]))
+        doi_nam = _chay_kem(chay(t2, "UPDATE admission_profile SET academic_year = :y WHERE id = :p", y=NAM + 1, p=n.p[0]))
         assert await bi_chan_boi(await _pid(t1), doi_nam) is not None
         await t1.commit()
         assert await doi_nam is None
@@ -251,7 +266,7 @@ async def test_cau_xoa_hoc_vu_do_dang_thi_khoa_bang_phai_cho(n):
         await _x(c, MO_BANG)
     async with _phien() as tay, _phien() as khoa:
         assert await chay(tay, XOA_HOC_VU, a=ai) is None
-        cho = asyncio.create_task(khoa_bang_chi_tieu(khoa, NAM, n.A))
+        cho = _chay_kem(khoa_bang_chi_tieu(khoa, NAM, n.A))
         assert await bi_chan_boi(await _pid(tay), cho) is not None
         await tay.commit()
         await cho
@@ -266,7 +281,7 @@ async def test_cau_sql_tay_khong_khep_vong_cho_voi_duong_ghi_cua_phan_mem(n):
     async with _phien() as tay, _phien() as ung_dung:
         await _x(tay, giu_dong, s=sid)
         await _x(ung_dung, "SELECT pg_advisory_xact_lock_shared(:ns, :y)", ns=REVIEW_YEAR_NS, y=NAM)
-        cho = asyncio.create_task(chay(ung_dung, giu_dong, s=sid))
+        cho = _chay_kem(chay(ung_dung, giu_dong, s=sid))
         assert await bi_chan_boi(await _pid(tay), cho) is not None
         assert await _khoa(tay, n, sid, luot) == QLC36
         await tay.rollback()
@@ -306,7 +321,7 @@ async def test_cau_khoa_cho_thay_doi_dang_do_roi_bi_tu_choi(n, viec):
     ((sid, luot),) = await _dung(n, san_so=True)
     async with _phien() as t1, _phien() as t2:
         await viec(t1, n, sid)
-        cho = asyncio.create_task(_khoa(t2, n, sid, luot))
+        cho = _chay_kem(_khoa(t2, n, sid, luot))
         assert await bi_chan_boi(await _pid(t1), cho) is not None
         await t1.commit()
         assert await cho == QLC36
@@ -326,7 +341,7 @@ async def test_dang_khoa_do_thi_cau_ghi_phai_cho_roi_bi_tu_choi(n, viec, ma):
 
     async with _phien() as t1, _phien() as t2:
         assert await _khoa(t1, n, sid, luot) is None
-        cho = asyncio.create_task(ghi(t2))
+        cho = _chay_kem(ghi(t2))
         assert await bi_chan_boi(await _pid(t1), cho) is not None
         await t1.commit()
         assert await cho == ma
@@ -346,7 +361,7 @@ async def test_de_xuat_cho_lua_chon_dang_ghi_do_roi_bi_tu_choi(n):
 
     async with _phien() as t1, _phien() as t2:
         assert await chon(t1, n, sid, kiem, "admit_over_major_quota", 7001) is None
-        cho = asyncio.create_task(de_xuat(t2))
+        cho = _chay_kem(de_xuat(t2))
         assert await bi_chan_boi(await _pid(t1), cho) is not None
         await t1.commit()
         assert await cho == QLC37
@@ -360,7 +375,7 @@ async def test_lua_chon_cap_so_truoc_ma_ghi_sau_de_xuat_thi_bi_tu_choi(n):
         kiem = await luot_kiem(c, n, sid)
     async with _phien() as t1, _phien() as t2:
         await _x(t1, "SELECT 1 FROM admission_review_session WHERE id = :s FOR UPDATE", s=sid)
-        cho = asyncio.create_task(chon(t2, n, sid, kiem, "admit_over_major_quota", 7001))
+        cho = _chay_kem(chon(t2, n, sid, kiem, "admit_over_major_quota", 7001))
         assert await bi_chan_boi(await _pid(t1), cho) is not None
         assert await chon(t1, n, sid, kiem, "admit_over_major_quota", 7001) is None
         await mo_de_xuat(t1, sid, n.B, kiem)
