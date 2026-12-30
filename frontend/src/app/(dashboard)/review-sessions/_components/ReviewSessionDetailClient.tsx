@@ -18,6 +18,7 @@ import { newFloorDraft, type FloorDraft } from "@/lib/review-sessions/floor-draf
 import { RUN_RULE_OUTDATED_FACT, RUN_RULE_OUTDATED_MESSAGE } from "@/lib/review-selections/messages"
 import {
   CANCELLED_FLOORS_NOTE,
+  CANCELLED_NOTE,
   CONFIG_CHANGED_BANNER,
   CONFIG_CHANGED_FACT,
   LOCKED_BANNER,
@@ -120,7 +121,8 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
   if (withdrawn(floorDraft, "edit_floors") && !floorDraft?.writeError) setFloorDraft(null)
   if (withdrawn(decisionDraft, "edit_old_decision") && !decisionDraft?.error) setDecisionDraft(null)
   // Danh sách đã dán là số CCCD ⇒ hết quyền thêm em, kể cả khi trang bị từ chối đọc, thì xoá ngay, không chờ lệnh thêm em đang gửi (lệnh ấy
-  // chỉ mang id hồ sơ); phần còn lại giữ như trên. Trang tải lỗi vì lý do khác (mạng, 429, 5xx) ⇒ còn quyền ⇒ còn danh sách.
+  // chỉ mang id hồ sơ); phần còn lại giữ như trên. Trang tải lỗi vì lý do khác (mạng, 429, 5xx, phiên chưa gia hạn được) ⇒ còn quyền ⇒ còn
+  // danh sách.
   const accessLost = q.isError && isAccessLost(describeReviewSessionError(q.error, "read"))
   if (pasteDraft !== null && (accessLost || disallowed("edit_members"))) {
     if (pasteDraft.error === null && !pending.includes(pasteDraft.draftId)) setPasteDraft(null)
@@ -389,7 +391,9 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
       {s.quota_table.status === "draft" ? (
         <Banner testId="bang-chi-tieu-nhap">{quotaTableDraftBanner(s.academic_year)}</Banner>
       ) : null}
-      {s.status === "cancelled" ? <Banner testId="bang-da-huy">{CANCELLED_FLOORS_NOTE}</Banner> : null}
+      {s.status === "cancelled" ? (
+        <Banner testId="bang-da-huy">{s.can_view_runs ? CANCELLED_FLOORS_NOTE : CANCELLED_NOTE}</Banner>
+      ) : null}
       {s.status === "locked" ? <Banner testId="bang-da-khoa">{LOCKED_BANNER}</Banner> : null}
 
       <section className="space-y-2 rounded-md border p-4 text-sm" data-testid="lan-xet-tom-tat">

@@ -25,6 +25,7 @@ import {
   CANCEL_REASON_INVALID,
   CANCEL_STALE,
   CANCELLED_FLOORS_NOTE,
+  CANCELLED_NOTE,
   CONFIG_CHANGED_BANNER,
   CONFIG_CHANGED_FACT,
   FROZEN_MESSAGE,
@@ -178,6 +179,12 @@ describe("M2 — đầu trang, băng cảnh báo", () => {
     expect(screen.getByTestId("lan-xet-huy")).toHaveTextContent("Huỷ bởi Người dùng #1")
     expect(screen.getByTestId("lan-xet-huy")).toHaveTextContent("Lý do: <lý do>")
     expect(screen.queryByTestId("thanh-nut")).toBeNull()
+  })
+
+  it("đã huỷ, người không xem được lượt kiểm ⇒ băng không chỉ sang lượt kiểm", async () => {
+    mayChuE3([json(sessionDaHuyGia({ can_view_runs: false }))])
+    await moChiTiet()
+    expect((await screen.findByTestId("bang-da-huy")).textContent).toBe(CANCELLED_NOTE)
   })
 
   it("S3 (phụ lục S3/S7): 'Tạo bởi' / 'Huỷ bởi' hiện HỌ TÊN của ĐÚNG người ở từng cột (hai người khác nhau)", async () => {

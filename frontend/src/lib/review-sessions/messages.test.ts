@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest"
 
 import { z } from "zod"
 
+import { RefreshFailure, markSessionKeptAlive } from "@/lib/api/refresh"
 import {
   NOT_WRITTEN,
   detachedWriteErrorMessage,
@@ -344,6 +345,28 @@ describe("thiết kế §5 — hỏng mà không rõ máy chủ làm tới đâu
     expect([v.kind, v.outcomeUnknown, v.fact]).toEqual([kind, undefined, `${what}.`])
     expect(v.message).toBe(`${what} — bấm "Tải lại" để thử lại${last}.`)
     expect(describeReviewSessionError(e, "read", "Xem trước").message).toBe(`${what} — bấm "Xem trước" để thử lại${last}.`)
+  })
+})
+
+describe("phiên chưa gia hạn được mà ứng dụng vẫn giữ phiên", () => {
+  it.each<[string, unknown]>([
+    ["401", markSessionKeptAlive(loi(401, { detail: "Not authenticated" }))],
+    ["403 thiếu dấu chống giả mạo, làm mới phiên hỏng", markSessionKeptAlive(new RefreshFailure({ kind: "ambiguous", reason: "network" }))],
+  ])("%s ⇒ bảo chờ rồi thử lại, không bảo đăng nhập lại; lệnh ghi thì chắc chắn chưa ghi", (_ten, e) => {
+    for (const op of ["read", "write"] as const) {
+      const v = describeReviewSessionError(e, op)
+      expect([v.kind, v.message, v.fact, v.outcomeUnknown]).toEqual([
+        "unauthorized",
+        "Chưa gia hạn được phiên đăng nhập — chờ ít phút rồi thử lại.",
+        "Chưa gia hạn được phiên đăng nhập.",
+        undefined,
+      ])
+    }
+  })
+
+  it("yêu cầu của phiên cũ mất kết nối (cũng mang cờ giữ phiên) ⇒ lệnh ghi vẫn là chưa rõ", () => {
+    const v = describeReviewSessionError(markSessionKeptAlive(matKetNoi()), "write")
+    expect([v.kind, v.outcomeUnknown]).toEqual(["uncertain", true])
   })
 })
 

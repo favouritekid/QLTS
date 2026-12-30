@@ -664,6 +664,16 @@ def test_viec_can_nguoi_khac_bam_thi_noi_ro_ai_bam(ma, ai_lam):
     assert muc.owner_group != "admin" and ai_lam in muc.next_step
 
 
+def test_dang_xet_nguyen_vong_ke_ma_con_cho_thi_cau_dan_neu_ca_bo_lua_chon():
+    """Em chưa rõ dân tộc, ngành còn chỗ: "Cho trúng" đang tắt, bỏ lựa chọn là em trúng lại. Câu dặn thiếu vế ấy thì chỉ còn bấm được "Loại"."""
+    dong = _con_nguyen_vong_hai(ho_so=_chua_ro_dan_toc)
+    tra_loi = _tra_loi("consider_next_choice", DAN_TOC)
+    assert _vuong(O.profile_outcome(dong, tra_loi)) == {("next_choice_unavailable", "seat")}
+    assert CHO not in O.applicable_kinds(dong, tra_loi)
+    assert _kq(dong, DAN_TOC).outcome == "admitted"
+    assert "bỏ lựa chọn này" in O.BLOCKER_BY_CODE["next_choice_unavailable"].next_step
+
+
 def test_ham_cu_cua_dich_vu_lua_chon_khong_con_la_nguon_thu_hai():
     """Hai nguồn cho cùng một câu hỏi thì sớm muộn cũng lệch nhau."""
     cu = ("kind_applicability_error", "applicable_selection_kinds", "classify_inactive_row", "inactive_flag_blockers",

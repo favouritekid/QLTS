@@ -7,6 +7,7 @@
  * `[ĐX]` — chờ owner duyệt cùng G8 (bàn giao từng đợt liệt kê đủ).
  */
 import { userFacingUnavailableDetail } from "@/lib/api/error-codes"
+import { isRefreshFailure, isSessionKeptAliveError } from "@/lib/api/refresh"
 import { readApiError } from "@/lib/error-handler"
 import type { ReviewRoundOption } from "@/lib/zod/review-sessions"
 
@@ -121,9 +122,10 @@ export function userRef(userId: number | null | undefined, fullName: string | nu
 // ═══════════════════════════════════════ câu cố định ═══════════════════════════════════════
 /** Phụ lục A "Câu khác". */
 export const REVIEW_DRAFT_NOTE = "Lần xét nháp không đổi gì trên hồ sơ; mỗi lượt kiểm là một bản chụp không sửa được."
+/** Nửa đầu câu dưới, cho người không xem được lượt kiểm nào. [ĐX] */
+export const CANCELLED_NOTE = "Lần xét đã huỷ — điểm sàn đã được giải phóng."
 /** Phụ lục A "Câu khác". */
-export const CANCELLED_FLOORS_NOTE =
-  "Lần xét đã huỷ — điểm sàn đã được giải phóng. Mức sàn đã dùng của từng lượt kiểm xem ở lượt ấy."
+export const CANCELLED_FLOORS_NOTE = `${CANCELLED_NOTE} Mức sàn đã dùng của từng lượt kiểm xem ở lượt ấy.`
 /** [ĐX] */
 export const LOCKED_BANNER = "Lần xét đã khoá: em trúng đang giữ chỗ chỉ tiêu. Muốn sửa thì phải mở khoá trước."
 /** [ĐX] */
@@ -551,6 +553,9 @@ export const RATE_LIMITED_MESSAGE = `${RATE_LIMITED} — chờ ít phút rồi t
 /** [ĐX] — 401 lọt qua cơ chế làm mới phiên. */
 const UNAUTHORIZED = "Phiên đăng nhập đã hết hạn"
 export const UNAUTHORIZED_MESSAGE = `${UNAUTHORIZED} — đăng nhập lại rồi thử lại.`
+/** Máy chủ bận hay mạng đứt đúng lúc gia hạn phiên, ứng dụng vẫn giữ phiên: đăng nhập lại là thừa mà còn mất bản đang soạn. [ĐX] */
+const SESSION_NOT_RENEWED = "Chưa gia hạn được phiên đăng nhập"
+export const SESSION_NOT_RENEWED_MESSAGE = `${SESSION_NOT_RENEWED} — chờ ít phút rồi thử lại.`
 /** Mất kết nối / 502 / 504 · 5xx khác không có mã đã biết · phản hồi 2xx sai hợp đồng (Zod) hoặc lỗi không phải HTTP. [ĐX] */
 export const NETWORK_DOWN = "Không kết nối được máy chủ"
 export const SERVER_FAILED = "Máy chủ gặp lỗi"
@@ -667,10 +672,12 @@ export interface ReviewErrorView {
   validation: { loc: string[]; msg: string }[]
 }
 
-const ACCESS_LOST_KINDS: ReadonlySet<ReviewErrorKind> = new Set(["unauthorized", "forbidden", "not_found"])
-/** Máy chủ từ chối chính người đang xem: hết phiên, hết quyền, không còn thấy lần xét. Mạng, 429, 5xx là trục trặc lúc gọi, không tính. */
+/**
+ * Máy chủ từ chối chính người đang xem: hết quyền, hoặc không còn thấy lần xét. Mạng, 429, 5xx là trục trặc lúc gọi, không tính. 401 cũng
+ * không: phiên hết thật thì ứng dụng tự chuyển sang trang đăng nhập, 401 tới được màn là phiên chưa gia hạn được lúc ấy.
+ */
 export function isAccessLost(view: ReviewErrorView): boolean {
-  return ACCESS_LOST_KINDS.has(view.kind)
+  return view.kind === "forbidden" || view.kind === "not_found"
 }
 
 /**
@@ -694,6 +701,11 @@ export function describeReviewSessionError(
       ? own(kind, readFailedMessage(what, retryButton), `${what}.`)
       : { ...own(kind, writeUncertainMessage(what), WRITE_UNCERTAIN_FACT), outcomeUnknown: true }
 
+  // Yêu cầu bị chặn ngay ở cửa vì phiên, chưa được xử lý. Cờ giữ phiên còn gắn lên mọi lỗi của yêu cầu thuộc phiên cũ, kể cả mất kết nối ⇒ một
+  // mình nó chưa đủ để nói "chưa được ghi".
+  if (isSessionKeptAliveError(error) && (e.status === 401 || isRefreshFailure(error))) {
+    return own("unauthorized", SESSION_NOT_RENEWED_MESSAGE, `${SESSION_NOT_RENEWED}.`)
+  }
   if (!e.isAxios) return broken("bad_response", BAD_RESPONSE)
   if (e.frozen) return own("frozen", FROZEN_MESSAGE)
   if (!e.hasResponse || e.status === 502 || e.status === 504) {

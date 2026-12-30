@@ -41,7 +41,7 @@ import {
   FROZEN_MESSAGE,
   NETWORK_DOWN,
   SESSION_NOT_FOUND_MESSAGE,
-  UNAUTHORIZED_MESSAGE,
+  SESSION_NOT_RENEWED_MESSAGE,
   readFailedMessage,
 } from "@/lib/review-sessions/messages"
 import { mocCoMenu } from "@/test/navigation-test-helpers"
@@ -580,7 +580,6 @@ describe("S1 — máy chủ từ chối khi ghi", () => {
   }
 
   it.each([
-    ["phiên đăng nhập hết hạn", 401],
     ["hết quyền xem", 403],
     ["không còn thấy lần xét", 404],
   ])("trang bị từ chối đọc lúc hộp dán đang mở (%s) ⇒ số CCCD đã dán bị xoá, đọc lại được thì hộp không hiện lại", async (_ten, status) => {
@@ -596,6 +595,7 @@ describe("S1 — máy chủ từ chối khi ghi", () => {
     ["máy chủ báo hỏi quá nhiều", () => HttpResponse.json({ detail: "x" }, { status: 429 })],
     ["máy chủ lỗi", () => HttpResponse.json({ detail: "x" }, { status: 500 })],
     ["mất kết nối", () => HttpResponse.error()],
+    ["phiên chưa gia hạn được", () => HttpResponse.json({ detail: "x" }, { status: 401 })],
   ])("trang tải hỏng lúc hộp dán đang mở (%s) ⇒ danh sách đã dán còn, đọc lại được thì hộp hiện lại", async (_ten, tra) => {
     await danVaXemTruoc()
     const dungLai = await trangDocHong(tra)
@@ -628,7 +628,6 @@ describe("S1 — máy chủ từ chối khi ghi", () => {
     ],
     ["hết quyền", () => HttpResponse.json({ detail: "x" }, { status: 403 }), FORBIDDEN_MESSAGE],
     ["không còn thấy lần xét", () => HttpResponse.json({ detail: "x" }, { status: 404 }), SESSION_NOT_FOUND_MESSAGE],
-    ["phiên đăng nhập hết hạn", () => HttpResponse.json({ detail: "x" }, { status: 401 }), UNAUTHORIZED_MESSAGE],
   ]
 
   /** Hộp đã đóng, câu của máy chủ nằm ở thông báo nổi, trang tự đọc lại; mở hộp lại thì ô dán trống. */
@@ -657,18 +656,29 @@ describe("S1 — máy chủ từ chối khi ghi", () => {
   it.each(HET_QUYEN)("xem trước bị từ chối vì %s ⇒ đóng hộp, xoá số CCCD đã dán, trang đọc lại", async (_ten, tra, cau) => {
     await danVaXemTruoc()
     const doc = demDocTrang()
-    server.use(http.post(`${RS}/3/members/preview`, tra), KHONG_LAM_MOI_DUOC_PHIEN)
+    server.use(http.post(`${RS}/3/members/preview`, tra))
     fireEvent.click(screen.getByTestId("dan-xem-truoc-nut"))
     await hopDongVaXoaSach(cau, doc, 0)
   })
 
   it.each(HET_QUYEN)("xác nhận thêm bị từ chối vì %s ⇒ đóng hộp, xoá số CCCD đã dán, trang đọc lại", async (_ten, tra, cau) => {
-    server.use(http.post(`${RS}/3/members`, tra), KHONG_LAM_MOI_DUOC_PHIEN)
+    server.use(http.post(`${RS}/3/members`, tra))
     await danVaXemTruoc()
     const doc = demDocTrang()
     fireEvent.click(screen.getByTestId("dan-xac-nhan"))
     // lượt đầu là lượt đọc cờ ngay trước khi gửi
     await hopDongVaXoaSach(cau, doc, 1)
+  })
+
+  it.each([
+    ["xem trước", "dan-xem-truoc-nut", `${RS}/3/members/preview`],
+    ["xác nhận thêm", "dan-xac-nhan", `${RS}/3/members`],
+  ])("%s lúc phiên chưa gia hạn được ⇒ hộp và danh sách đã dán còn, câu lỗi bảo chờ rồi thử lại", async (_ten, nut, duong) => {
+    await danVaXemTruoc()
+    server.use(http.post(duong, () => HttpResponse.json({ detail: "x" }, { status: 401 })), KHONG_LAM_MOI_DUOC_PHIEN)
+    fireEvent.click(screen.getByTestId(nut))
+    expect(await screen.findByTestId("dan-loi")).toHaveTextContent(SESSION_NOT_RENEWED_MESSAGE)
+    expect(screen.getByTestId("dan-ma")).toHaveValue("000000000001\n000000000002")
   })
 
   it("xem trước hỏng vì mất kết nối ⇒ danh sách đã dán còn, câu lỗi bảo bấm đúng nút Xem trước", async () => {

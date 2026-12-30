@@ -156,7 +156,7 @@ BLOCKERS: Tuple[BlockerEntry, ...] = (
     BlockerEntry(
         BLOCK_NEXT_CHOICE_UNAVAILABLE, GROUP_SECRETARY, True, True,
         "Phần mềm chưa xét nguyện vọng kế trong cùng một lần xét. Em muốn học ngành khác thì Quản lý hoặc Admin yêu cầu sửa hồ sơ, cho "
-        'phép đổi ngành. Không thì chọn câu khác, hoặc "Loại khỏi lần này".',
+        'phép đổi ngành. Không thì chọn câu khác, bỏ lựa chọn này, hoặc chọn "Loại khỏi lần này".',
     ),
     BlockerEntry(
         BLOCK_TUITION_MAJOR_MISMATCH, GROUP_PROFILE_OFFICER, True, True,

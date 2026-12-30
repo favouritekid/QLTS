@@ -144,6 +144,13 @@ describe("M1 — tạo lần xét (E1)", () => {
     ])
   })
 
+  it("ô ngày ký không nhận năm quá bốn chữ số", async () => {
+    mayChu(() => HttpResponse.json(sessionGia({ id: 9 }), { status: 201 }))
+    await moHop()
+    fireEvent.click(await screen.findByTestId("tao-pham-vi-list"))
+    expect(screen.getByTestId("tao-qd-ngay")).toHaveAttribute("max", "9999-12-31")
+  })
+
   it("Codex lần 2 R3: máy chủ trước S1 ⇒ không có ô chọn phạm vi; thân gửi không có khoá S1", async () => {
     // Biến thể phá: luôn hiện hai lựa chọn ⇒ chọn "Theo danh sách" là máy chủ cũ trả 422 ⇒ ĐỎ.
     const bo = (o: Record<string, unknown>, khoa: string[]) =>
