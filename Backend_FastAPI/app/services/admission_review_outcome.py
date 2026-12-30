@@ -131,11 +131,15 @@ NEXT_STEP_GROUP_OVER_BY_ADMIN = (
     "Không bớt được thì " + _RAISE_CEILING
 )
 
+#: Danh sách chưa có em nào thì nút chạy kiểm đang khoá.
+NEXT_STEP_EMPTY_LIST = "Thêm em vào danh sách rồi kiểm hồ sơ."
+
 #: MỘT bảng cho mọi điều vướng, đúng thứ tự hiển thị. Không mã nào chặn mà thiếu lối ra. ``nobody_admitted`` thôi chặn bước đề xuất khi còn
-#: em dưới sàn (:func:`app.services.admission_review_session_outcome.session_outcome`).
+#: em dưới sàn (:func:`app.services.admission_review_session_outcome.session_outcome`). Câu chỉ gọi tên nút đang có trên màn, và nêu ai bấm khi
+#: người đứng tên mục ấy không có nút. ``run_missing`` không gọi tên nút: lượt đầu bị hỏng thì nút đã đổi chữ thành "Kiểm lại".
 BLOCKERS: Tuple[BlockerEntry, ...] = (
-    BlockerEntry(BLOCK_RUN_MISSING, GROUP_ADMIN, True, True, 'Bấm "Kiểm hồ sơ".'),
-    BlockerEntry(BLOCK_RUN_OUTDATED, GROUP_ADMIN, True, True, 'Bấm "Kiểm hồ sơ" lại.'),
+    BlockerEntry(BLOCK_RUN_MISSING, GROUP_ADMIN, True, True, "Chạy kiểm hồ sơ."),
+    BlockerEntry(BLOCK_RUN_OUTDATED, GROUP_ADMIN, True, True, 'Bấm "Kiểm lại".'),
     BlockerEntry(BLOCK_QUOTA_TABLE_NOT_LOCKED, GROUP_ADMIN, True, True, "Khoá Bảng chỉ tiêu năm."),
     BlockerEntry(
         BLOCK_PROFILE_INELIGIBLE, None, True, True,
@@ -151,13 +155,13 @@ BLOCKERS: Tuple[BlockerEntry, ...] = (
     ),
     BlockerEntry(
         BLOCK_NEXT_CHOICE_UNAVAILABLE, GROUP_SECRETARY, True, True,
-        "Phần mềm chưa xét nguyện vọng kế trong cùng một lần xét. Em muốn học ngành khác thì yêu cầu bổ sung hồ sơ và cho phép đổi "
-        'ngành. Không thì chọn câu khác, hoặc "Loại khỏi lần này".',
+        "Phần mềm chưa xét nguyện vọng kế trong cùng một lần xét. Em muốn học ngành khác thì Quản lý hoặc Admin yêu cầu sửa hồ sơ, cho "
+        'phép đổi ngành. Không thì chọn câu khác, hoặc "Loại khỏi lần này".',
     ),
     BlockerEntry(
         BLOCK_TUITION_MAJOR_MISMATCH, GROUP_PROFILE_OFFICER, True, True,
-        'Bấm "Yêu cầu bổ sung" kèm "Cho phép đổi ngành" để ngành của khoản học phí trùng nguyện vọng, hoặc Ban thư ký chọn "Loại khỏi '
-        'lần này".',
+        'Quản lý hoặc Admin bấm "Yêu cầu sửa" trong hồ sơ, tích "Cho phép đổi ngành". Cán bộ soát nguyện vọng rồi nộp lại, kế toán xác '
+        'nhận học phí. Không thì Ban thư ký chọn "Loại khỏi lần này".',
     ),
     BlockerEntry(
         BLOCK_SESSION_CAP_MISSING, GROUP_ADMIN, True, True, 'Nhập số em của ngành ở thẻ "Số em theo Quyết định".',
@@ -172,8 +176,8 @@ BLOCKERS: Tuple[BlockerEntry, ...] = (
     ),
     BlockerEntry(
         BLOCK_OCCUPANTS_MAJOR_UNCLEAR, GROUP_PROFILE_OFFICER, True, True,
-        "Em chưa có Quyết định: trả hồ sơ về nháp, chọn lại nguyện vọng đúng ngành, đúng năm rồi nộp lại. Em đã có Quyết định: Admin huỷ "
-        "ghi nhận Quyết định ấy, sửa bộ văn bản rồi ghi nhận lại.",
+        "Em chưa có Quyết định: Admin trả hồ sơ về nháp, cán bộ chọn lại nguyện vọng đúng ngành, đúng năm rồi nộp lại. Em đã có Quyết "
+        "định: Admin huỷ ghi nhận Quyết định ấy, sửa bộ văn bản rồi ghi nhận lại.",
     ),
     BlockerEntry(
         BLOCK_NOBODY_ADMITTED, GROUP_SECRETARY, True, True,

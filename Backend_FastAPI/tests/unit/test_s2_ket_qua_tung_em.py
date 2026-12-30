@@ -653,6 +653,17 @@ def test_dan_kiem_lai_thi_noi_ro_admin_kiem():
     assert [ma for ma, cau in dan.items() if "Admin kiểm lại" not in cau] == []
 
 
+@pytest.mark.parametrize("ma,ai_lam", [
+    ("next_choice_unavailable", "Quản lý hoặc Admin yêu cầu sửa hồ sơ"),
+    ("tuition_major_mismatch", 'Quản lý hoặc Admin bấm "Yêu cầu sửa"'),
+    ("occupants_major_unclear", "Admin trả hồ sơ về nháp"),
+])
+def test_viec_can_nguoi_khac_bam_thi_noi_ro_ai_bam(ma, ai_lam):
+    """Cán bộ không có nút yêu cầu sửa, và chỉ Admin trả được hồ sơ về nháp."""
+    muc = O.BLOCKER_BY_CODE[ma]
+    assert muc.owner_group != "admin" and ai_lam in muc.next_step
+
+
 def test_ham_cu_cua_dich_vu_lua_chon_khong_con_la_nguon_thu_hai():
     """Hai nguồn cho cùng một câu hỏi thì sớm muộn cũng lệch nhau."""
     cu = ("kind_applicability_error", "applicable_selection_kinds", "classify_inactive_row", "inactive_flag_blockers",

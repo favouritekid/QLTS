@@ -35,6 +35,7 @@ from app.services.admission_review_outcome import (
     BLOCK_SESSION_CAP_TOTAL_MISMATCH,
     BLOCKER_BY_CODE,
     BLOCKER_CODES,
+    NEXT_STEP_EMPTY_LIST,
     NEXT_STEP_GROUP_ALREADY_OVER,
     NEXT_STEP_GROUP_OVER_BY_ADMIN,
     WARN_BELOW_FLOOR_ANSWERS_OPEN,
@@ -459,7 +460,8 @@ def session_outcome(facts: SessionFacts) -> SessionOutcome:
         raise ValueError("Không có lượt kiểm dùng được mà vẫn đưa vào kết quả từng em.")
     blockers: List[SessionBlocker] = []
     if facts.run_blocker is not None:
-        blockers.append(_blocker(facts.run_blocker))
+        empty = {} if facts.first_choices else {"next_step": NEXT_STEP_EMPTY_LIST}
+        blockers.append(_blocker(facts.run_blocker, **empty))
     if not facts.quota_table_locked:
         blockers.append(_blocker(BLOCK_QUOTA_TABLE_NOT_LOCKED))
 

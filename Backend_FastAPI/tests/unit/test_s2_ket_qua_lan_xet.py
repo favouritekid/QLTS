@@ -93,6 +93,18 @@ def test_khong_co_luot_kiem_dung_duoc_thi_chi_neu_dieu_khong_can_luot_kiem(ma):
     assert (_ma(kq), kq.undecided) == ([ma, "quota_table_not_locked"], 2)
 
 
+@pytest.mark.parametrize("ma,co_em,mong", [
+    ("run_missing", True, "Chạy kiểm hồ sơ."),
+    ("run_outdated", True, 'Bấm "Kiểm lại".'),
+    ("run_missing", False, "Thêm em vào danh sách rồi kiểm hồ sơ."),
+    ("run_outdated", False, "Thêm em vào danh sách rồi kiểm hồ sơ."),
+])
+def test_danh_sach_trong_thi_dan_them_em_truoc(ma, co_em, mong):
+    """Danh sách trống thì nút chạy kiểm khoá: dặn bấm nó là dặn một việc chưa làm được."""
+    kq = _lan_xet({}, run_blocker=ma, first_choices={1: HV1} if co_em else {})
+    assert (_muc(kq, ma).owner_group, _muc(kq, ma).next_step) == ("admin", mong)
+
+
 def test_chua_kiem_van_so_duoc_so_em_voi_quyet_dinh_cu():
     giay = _giay({1: HV1, 2: HV1}, caps={HV1: 5})
     kq = _lan_xet({}, run_blocker="run_missing", first_choices={1: HV1, 2: HV1}, paper=giay, session_caps={HV1: 5})

@@ -3,8 +3,9 @@
 giao diện coi là "câu của máy chủ viết cho người dùng" (``frontend/src/lib/review-sessions/messages.ts``).
 
 Giao diện đọc loại lựa chọn và câu hỏi bằng danh sách đóng: máy chủ thêm một mã mà giao diện quên thì cả khung chi tiết của em báo lỗi. Mã lỗi
-mà giao diện không nhận ra thì người bấm chỉ thấy "Có lỗi (mã: …)", mất câu nói rõ phải làm gì. Ngoài trang lần xét: mã "em đang giữ chỗ" ở
-trang hồ sơ, và lý do một dòng không ghi nhận được vào Quyết định. Đọc chữ trong tệp, không cần CSDL."""
+mà giao diện không nhận ra thì người bấm chỉ thấy "Có lỗi (mã: …)", mất câu nói rõ phải làm gì. Câu dặn của máy chủ gọi tên nút thì nút ấy phải
+có trên màn. Ngoài trang lần xét: mã "em đang giữ chỗ" ở trang hồ sơ, và lý do một dòng không ghi nhận được vào Quyết định. Đọc chữ trong tệp,
+không cần CSDL."""
 import ast
 import re
 from pathlib import Path
@@ -21,6 +22,7 @@ from app.schemas import admission_review_selection as khuon_chon
 from app.schemas.admission_review import SeatTieOut
 from app.services import admission_review_errors as loi
 from app.services import admission_review_outcome as luat
+from app.services import admission_review_outcome_text as chu
 from app.services import admission_review_selection_service as dich_vu
 from app.services import council_set_gate_service as cong
 from app.utils.exceptions import ProfileHeldByReviewSession
@@ -160,6 +162,38 @@ def test_giao_dien_co_cau_rieng_cho_moi_ma_404():
 
 def test_moi_ma_503_cua_lan_xet_mot_ma_may():
     assert loi.ERROR_CODE_REVIEW_CONFIG_UNAVAILABLE.startswith("REVIEW_") and len(_ma_theo_http()[0][503]) == 2
+
+
+# ═══════════════════════════════════════════ tên nút trong câu của máy chủ ════════════════════
+LAN_XET, HO_SO = "app/(dashboard)/review-sessions/_components/", "app/(dashboard)/admissions/[id]/_components/"
+CHU_THE = "lib/review-sessions/outcome-messages.ts"
+#: Tên trong ngoặc kép ở câu của máy chủ ⇒ chỗ giao diện viết tên ấy.
+TEN_TREN_MAN = {
+    "Kiểm lại": (LAN_XET + "ReviewSessionDetailClient.tsx", r'latest_run !== null \? "Kiểm lại"'),
+    "Yêu cầu sửa": (HO_SO + "tabs/finalize/DecisionActionsPanel.tsx", r"\n\s*Yêu cầu sửa\s*</Button>"),
+    "Cho phép đổi ngành": ("components/admissions/AuditReasonDialog/AuditReasonDialog.tsx", r">Cho phép đổi ngành</span>"),
+    "Số em theo Quyết định": (CHU_THE, r'hasOldDecision \? "Số em theo Quyết định"'),
+    "Đưa nhầm": (CHU_THE, r'MISTAKE_LABEL = "Đưa nhầm"'),
+    "Còn phải xử lý": (CHU_THE, r'BLOCKERS_TITLE = "Còn phải xử lý"'),
+}
+
+
+def _ten_duoc_goi():
+    """Mọi tên trong ngoặc kép ở câu của hai mô-đun kết quả xét, trừ chú thích và nhãn nút trả lời (máy chủ gửi chính nhãn ấy lên màn)."""
+    ra = set()
+    for mo_dun in (luat, chu):
+        cay = ast.parse(Path(mo_dun.__file__).read_text(encoding="utf-8"))
+        chu_thich = {id(n.value) for n in ast.walk(cay) if isinstance(n, ast.Expr)}
+        for nut in ast.walk(cay):
+            if isinstance(nut, ast.Constant) and isinstance(nut.value, str) and id(nut) not in chu_thich:
+                ra |= set(re.findall(r'"([^"]+)"', nut.value))
+    return ra - set(chu.OPTION_LABELS.values())
+
+
+def test_cau_cua_may_chu_chi_goi_ten_nut_dang_co_tren_man():
+    """Dặn bấm một nút không có trên màn thì người đọc không biết bấm vào đâu."""
+    assert _ten_duoc_goi() == set(TEN_TREN_MAN)
+    assert [ten for ten, (tep, mau) in TEN_TREN_MAN.items() if re.search(mau, _doc(tep)) is None] == []
 
 
 # ═══════════════════════════════════════════ ngoài trang lần xét ══════════════════════════════
