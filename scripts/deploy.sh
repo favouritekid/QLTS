@@ -2623,7 +2623,7 @@ _dcg_don_oneoff() {
 }
 
 _dcg_huong_dan() {
-    local s m ds cid tt_nguon oo kq
+    local s m ds cid tt_nguon oo kq backup
     if [ -n "${_DCG_TRAP_HET:-}" ] && [ "$(_dcg_con_lai)" -le 0 ]; then
         # Vòng 6b: HẾT ngân sách ⇒ in NGẮN, KHÔNG đọc Docker/CSDL.
         warn "[cửa ghi] $1"
@@ -2698,7 +2698,7 @@ _dcg_huong_dan() {
     warn "  PHỤC HỒI CÓ ĐỐI SOÁT — theo thứ tự, KHÔNG bỏ bước. CSDL đang giữ MỌI ghi đã commit; đừng phá nó trước khi đối chiếu:"
     warn "   0. Lấy khoá deploy TRƯỚC khi đo, rồi làm mọi bước trong chính cửa sổ lệnh ấy tới khi đo dịch vụ xong. Không giữ khoá thì một lượt deploy hay lùi bản khác chen vào giữa lúc đo và lúc làm:"
     warn "      { [ /proc/self/fd/9 -ef $_KHOA_DEPLOY ] || exec 9>>$_KHOA_DEPLOY; } && flock -n 9 || { echo \"Khoá deploy đang bận: có lượt deploy hoặc đổi bản khác đang chạy. Chờ nó xong — DỪNG\"; exit 1; }"
-    warn "      Khoá bận thì chờ nó xong rồi làm lại từ bước 0. Cửa sổ ấy đóng là khoá nhả: cũng làm lại từ bước 0; đã khôi phục ở bước 5 rồi thì theo lời khối ấy in ra. Số đo in ở TRÊN chỉ để tham khảo, lượt khác có thể đã đổi CSDL hay thay ba container ghi ở đó: quyết định theo số đo của chính các bước dưới. Bước 3 và RUNBOOK §8.5 tự lấy khoá: chạy exec 9>&- trước khi sang đó."
+    warn "      Khoá bận thì chờ nó xong rồi làm lại từ bước 0. Cửa sổ ấy đóng là khoá nhả: cũng làm lại từ bước 0; đã chạy lệnh restore ở bước 5 rồi thì lấy khoá xong hỏi ngay: bash scripts/restore-db.sh status — trả lời xong thì làm bước 4, trả lời khác thì theo lời nó in. Số đo in ở TRÊN chỉ để tham khảo, lượt khác có thể đã đổi CSDL hay thay ba container ghi ở đó: quyết định theo số đo của chính các bước dưới. Bước 3 và RUNBOOK §8.5 tự lấy khoá: chạy exec 9>&- trước khi sang đó."
     warn "   1. Chắc chắn KHÔNG còn migration nào chạy, kể cả của lượt khác (khoá rảnh chưa nói được điều ấy): docker ps --filter label=com.docker.compose.service=backend không được có dòng nào chạy alembic, có thì chờ nó xong. Nó ra một backend mà CID không phải CID ghi ở trên là lượt khác đã mở lại ứng dụng: DỪNG, hỏi người đã chạy lượt ấy. One-off của lượt này: docker inspect -f '{{.State.Status}}' <CID ghi nhận ở trên>; CHỈ khi 'exited' mới docker rm <CID ấy>. KHÔNG dọn one-off nào khác (lượt khác / đang chạy)."
     warn "   2. So vân tay lược đồ với bản 4c (rỗng = KHỚP): docker compose -f docker-compose.yml --profile production --env-file .env.production exec -T postgres psql -X -A -t -q -U ${POSTGRES_USER:-qlts} -d ${POSTGRES_DB:-qlts_production} < $_DCG_VT_SQL | diff $_DCG_VT_4C -"
     case "$_DCG_PHA" in
@@ -2714,7 +2714,11 @@ _dcg_huong_dan() {
     fi
     warn "   4. Vân tay KHỚP chỉ nói về LƯỢC ĐỒ: migration dữ liệu đã AUTOCOMMIT vẫn có thể đã sửa hàng — đọc migration hỏng trước. Mốc trong bảng alembic_version phải có trong mã cũ (git grep -l '<mốc>' <SHA bản cũ> -- Backend_FastAPI/alembic/versions ra tệp); không có thì backend cũ chết lặp lúc khởi động, coi như LỆCH và làm bước 5. Chỉ khi chắc mã cũ chạy đúng trên dữ liệu hiện tại: docker start đủ ba CID ở trên (backend trước; KHÔNG up -d — nó dựng ảnh MỚI)."
     warn "      Sau đó: khởi động lại ĐÚNG CID nginx ở trên (IP backend có thể đã đổi), rồi đo dịch vụ qua SNI thật (curl --resolve $DOMAIN:443:<IP nginx> https://$DOMAIN/health và /login)."
-    warn "   5. Vân tay LỆCH: KHÔNG mở mã cũ bằng bước 4. Đủ ba điều kiện của RUNBOOK §8.5 thì lùi theo mục ấy, CSDL giữ nguyên. Buộc phải LÙI bằng bản sao thì ĐỐI SOÁT TRƯỚC: (a) mọi ghi commit SAU mốc T0 sẽ MẤT — so bộ đếm T0/T1/T2, đo lại nó ngay bây giờ vì T2 là số của lúc in (docker compose -f docker-compose.yml --profile production --env-file .env.production exec -T postgres psql -X -A -t -q -U ${POSTGRES_USER:-qlts} -d ${POSTGRES_DB:-qlts_production} -c \"$_DCG_SQL_DEM\" | diff $_DCG_DEM_T2 -, có dòng nào là có ghi sau lúc ấy), xem phiên đã/đang nối (pg_stat_activity), tra các bảng có cột thời gian (created_at/updated_at > T0) để liệt kê TỪNG khoá; (b) có ghi ⇒ trích chúng ra TRƯỚC để nhập lại; (c) phát lại bằng ĐÚNG khối lệnh ở RUNBOOK §8.1 Step 3, ở đó ghi rõ lấy bản sao nào: nó dọn cả lược đồ, kể cả object migration hỏng tạo thêm (dòng '>' ở bước 2), rồi khôi phục trong một giao dịch, và tự nói CSDL đã khôi phục xong hay còn nguyên. ĐỪNG psql < bản sao: migration đã kịp thêm bảng trỏ vào bảng cũ thì lệnh ấy gỡ khoá ngoại và chỉ mục rồi dừng giữa chừng; (d) khối ấy in KHÔI PHỤC XONG là CSDL đã đúng như bản sao: làm bước 4. ĐỪNG so lại vân tay: khôi phục xong PostgreSQL viết lại chữ của điều kiện IN, nên lược đồ đúng vẫn báo lệch."
+    # Lượt đi tiếp thì bản sao của chính nó chụp khi migration đã chạy dở: không in tên tệp ấy vào lệnh khôi phục.
+    backup="${_BAN_SAO:-<bản sao>}"
+    [ "${_DCG_DI_TIEP:-0}" = "1" ] && backup="backups/pre_deploy_<giờ lượt đỏ ĐẦU TIÊN>.sql"
+    warn "   5. Vân tay LỆCH: KHÔNG mở mã cũ bằng bước 4. Đủ ba điều kiện của RUNBOOK §8.5 thì lùi theo mục ấy, CSDL giữ nguyên. Buộc phải LÙI bằng bản sao thì mọi ghi commit SAU mốc T0 sẽ MẤT, nên ĐỐI SOÁT TRƯỚC: (a) chạy: bash scripts/restore-db.sh check $backup"
+    warn "      Lệnh ấy không đổi gì trong CSDL: nó chụp CSDL đang có ra một tệp, kê từng bảng sẽ mất bao nhiêu dòng, và ghi chính các dòng ấy ra tệp .lost. Bảng migration có sửa và mốc lược đồ (alembic_version) thì lúc nào cũng có mặt; (b) còn lại là ghi của người dùng ⇒ trích TỪNG khoá ra TRƯỚC để nhập lại; (c) chạy đúng dòng restore mà nó in ở cuối: dòng ấy dọn cả lược đồ, kể cả object migration hỏng tạo thêm (dòng '>' ở bước 2), rồi khôi phục trong một giao dịch, và tự nói CSDL đã khôi phục xong hay còn nguyên. Có ghi mới sau lúc check thì nó từ chối khi chưa đổi gì: làm lại từ (a). ĐỪNG psql < bản sao: migration đã kịp thêm bảng trỏ vào bảng cũ thì lệnh ấy gỡ khoá ngoại và chỉ mục rồi dừng giữa chừng; (d) nó in KHÔI PHỤC XONG là CSDL đã đúng như bản sao: làm bước 4. ĐỪNG so lại vân tay: khôi phục xong PostgreSQL viết lại chữ của điều kiện IN, nên lược đồ đúng vẫn báo lệch."
 }
 
 

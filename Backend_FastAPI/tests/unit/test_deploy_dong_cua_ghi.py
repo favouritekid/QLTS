@@ -256,9 +256,10 @@ def test_v3_migration_do_huong_dan_doi_soat_noi_moc_va_duong_tien(tmp_path: Path
     assert "mốc T0 20" in ra, "hướng dẫn không nói mốc T0 của bản sao (ghi SAU mốc ấy sẽ mất nếu phát lại)"
     assert "Ưu tiên ĐI TIẾP" in ra
     assert "ĐỐI SOÁT TRƯỚC" in ra and "TỪNG khoá" in ra
-    assert "phát lại bằng ĐÚNG khối lệnh ở RUNBOOK §8.1 Step 3" in ra
+    ban_sao = re.search(r"\(a\) chạy: bash scripts/restore-db\.sh check (\S+)\n", ra)
+    assert ban_sao and list((goc / "backups").glob("pre_deploy_*.sql")) == [goc / ban_sao[1]], f"lệnh đối soát không trỏ vào bản sao của lượt này: {ban_sao}"
     assert "tự nói CSDL đã khôi phục xong hay còn nguyên" in ra, "hứa CSDL còn nguyên khi chưa hỏi"
-    assert "khối ấy in KHÔI PHỤC XONG là CSDL đã đúng như bản sao: làm bước 4" in ra, "đòi so lại vân tay thì không bao giờ được mở lại mã cũ"
+    assert "nó in KHÔI PHỤC XONG là CSDL đã đúng như bản sao: làm bước 4" in ra, "đòi so lại vân tay thì không bao giờ được mở lại mã cũ"
     assert "Mốc trong bảng alembic_version phải có trong mã cũ" in ra, "mở lại mã cũ trên mốc nó không biết thì backend chết lặp"
     assert "lượt này ĐI TIẾP từ" not in ra, "lượt thường mà dặn lấy tệp của lượt khác"
     assert "Database restored" not in ra, "còn lời khẳng định đã khôi phục"
@@ -283,7 +284,8 @@ def test_v3_migration_do_thi_dan_giu_khoa_truoc_khi_do(tmp_path: Path) -> None:
     lenh_do = re.search(r"\bdocker (?!deploy)", loi)
     assert loi.index("   0. Lấy khoá deploy TRƯỚC khi đo") < lenh.start() < lenh_do.start() < loi.index("   2. So vân tay"), loi
     for dan in ("Số đo in ở TRÊN chỉ để tham khảo", "Cửa sổ ấy đóng là khoá nhả: cũng làm lại từ bước 0", "chạy exec 9>&- trước khi sang đó",
-                "KHÔNG còn migration nào chạy, kể cả của lượt khác", "đo lại nó ngay bây giờ vì T2 là số của lúc in"):
+                "KHÔNG còn migration nào chạy, kể cả của lượt khác",
+                "đã chạy lệnh restore ở bước 5 rồi thì lấy khoá xong hỏi ngay: bash scripts/restore-db.sh status"):
         assert dan in loi, f"thiếu {dan!r}:\n{loi}"
 
 
@@ -1278,6 +1280,7 @@ def test_v4_di_tiep_lai_do_o_migration_thi_dan_lay_tep_cua_luot_do_dau_tien(tmp_
     ra = _ra(ket)
     assert ket.returncode != 0 and _pha_cua(_tt(goc, _TS_TIEP))[-1] == "migrate_do", ra[-2500:]
     assert f"lượt này ĐI TIẾP từ {_tt(goc, _TS_DO)}: vân tay 4c, T0, bộ đếm và bản sao" in ra, "không dặn lấy tệp của lượt đỏ ĐẦU TIÊN"
+    assert "(a) chạy: bash scripts/restore-db.sh check backups/pre_deploy_<giờ lượt đỏ ĐẦU TIÊN>.sql\n" in ra, "bản sao của lượt đi tiếp chụp khi migration đã chạy dở"
     assert _lenh_mo_lai_cu(goc, n0) == [] and _vi_pham_phat_lai(goc, n0) == []
 
 

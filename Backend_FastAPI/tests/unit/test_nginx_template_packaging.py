@@ -2239,6 +2239,8 @@ _SCRIPT_PRODUCTION = [
     "rollback-up.sh",
     # RUNBOOK §8.5: đổi bản mà giữ nguyên dữ liệu.
     "rollback-keep-data.sh",
+    # RUNBOOK §8.1 Step 3: đưa CSDL về một bản sao.
+    "restore-db.sh",
 ]
 
 
@@ -4618,17 +4620,17 @@ def test_kiem_tai_san_rollback_chay_TRUOC_khi_cham_CSDL():
     """Đảo thứ tự này là tự đưa mình vào trạng thái không tiến không lùi.
 
     Bản trước khôi phục CSDL rồi mới đi tìm ảnh cũ. Ảnh không còn (registry đã
-    dọn, tag đã trôi, máy đã prune) thì lúc phát hiện, `pg_restore --clean` đã
-    nạp lại lược đồ CŨ trong khi mã đang chạy vẫn là mã MỚI.
+    dọn, tag đã trôi, máy đã prune) thì lúc phát hiện, lược đồ CŨ đã được nạp
+    lại trong khi mã đang chạy vẫn là mã MỚI.
     """
     assert _PREFLIGHT.is_file(), "thiếu scripts/rollback-preflight.sh"
     dong = _khoi_rollback()
     vt_kiem = next((i for i, (_, d) in enumerate(dong) if "rollback-preflight.sh" in d), -1)
-    vt_db = next((i for i, (_, d) in enumerate(dong) if "pg_restore" in d), -1)
+    vt_db = next((i for i, (_, d) in enumerate(dong) if "restore-db.sh" in d), -1)
     assert vt_kiem != -1, "§8.1 không gọi scripts/rollback-preflight.sh"
     assert vt_db != -1, "§8.1 không còn bước khôi phục CSDL?"
     assert vt_kiem < vt_db, (
-        "kiểm tài sản rollback nằm SAU `pg_restore` — CSDL bị đụng trước khi biết "
+        "kiểm tài sản rollback nằm SAU `restore-db.sh` — CSDL bị đụng trước khi biết "
         "có đường lùi hay không"
     )
 
@@ -4666,6 +4668,8 @@ def test_moi_lenh_sau_khi_lui_deu_giu_tep_rollback():
             continue
         if not any(s in d for s in _SERVICE_PHAI_LUI):
             continue  # nginx build từ cây git là đúng, không cần tệp rollback
+        if re.search(r"--profile production stop ", d):
+            continue  # dừng thì không dựng gì
         if "-f docker-compose.rollback.yml" not in d:
             pham.append(f"{so}: {d.strip()[:90]}")
     # Lượt L1b: §8.1 không còn `up` gõ tay — bốn dịch vụ lùi qua `scripts/rollback-up.sh`.
@@ -7198,11 +7202,11 @@ def _lenh_dau(khoi: str) -> str:
 
 
 def test_doi_ban_deploy_chi_dan_vao_8_1_o_buoc_tu_lay_khoa():
-    """Vào §8.1 từ một bước ở giữa là thay container mà không giữ khoá. Step 0 và Step 3 tự lấy khoá, các bước khác thì không."""
+    """Vào §8.1 từ một bước ở giữa là thay container mà không giữ khoá. Chỉ Step 0 lấy khoá."""
     in_ra = [d.strip() for d in _doc(_DEPLOY).splitlines() if re.match(r"\s*(?:warn|error|log|cutover) ", d)]
     assert sum("§8.5" in d for d in in_ra) >= 3, "phép lọc câu in ra đã mù"
     dan = [buoc for d in in_ra for sau in d.split("§8.1")[1:] for buoc in re.findall(r"Step (\w+)", sau)[:1] or ["không nói bước nào"]]
-    assert set(dan) == {"0", "3"}, dan
+    assert set(dan) == {"0"}, dan
     assert not [d for d in in_ra if "rollback-up.sh" in d], "rollback-up.sh không tự giữ khoá: đừng đưa thẳng lệnh ấy cho người trực"
 
 
@@ -7210,15 +7214,15 @@ def _step_0_cua_8_1() -> str:
     return "#" + _doc(_RUNBOOK).split("\n# Step 0: ", 1)[1].split("\n# Step 1", 1)[0]
 
 
-def test_doi_ban_dong_lay_khoa_o_step_0_step_3_va_loi_cua_deploy_la_mot():
-    """`deploy.sh` đỏ ở migration thì người trực lấy khoá bằng dòng nó in ra, rồi vào thẳng Step 3. Ba nơi khác nhau là ở đâu đó giữa đường
-    khoá bị nhả, hay không được giữ."""
+def test_doi_ban_dong_lay_khoa_o_step_0_deploy_va_restore_db_la_mot():
+    """`deploy.sh` đỏ ở migration thì người trực lấy khoá bằng dòng nó in ra, rồi chạy `restore-db.sh` ngay trong cửa sổ ấy. Ba nơi khác nhau
+    là ở đâu đó giữa đường khoá bị nhả, hay không được giữ."""
     dong = _lenh_dau(_step_0_cua_8_1())
     assert dong.startswith("{ [ /proc/self/fd/9 -ef /run/lock/qlts-deploy.lock ] || exec 9>>/run/lock/qlts-deploy.lock; } && flock -n 9 || "), dong
     in_ra = [d.strip() for d in _doc(_DEPLOY).splitlines() if re.match(r"\s*warn .*flock -n 9 \|\|", d)]
     assert len(in_ra) == 1, in_ra
     cua_deploy = in_ra[0].removeprefix('warn "').removesuffix('"').strip().replace('\\"', '"').replace("$_KHOA_DEPLOY", "/run/lock/qlts-deploy.lock")
-    assert [_lenh_dau(_step_3_cua_8_1()), cua_deploy] == [dong, dong]
+    assert [cua_deploy, *(d for d in _doc(_RESTORE_DB).splitlines() if "flock" in d)] == [dong, dong]
 
 
 def _chay_khoi_step_0(goc: Path, dau: str = "", docker: str = "exit 0", khoa_ban: bool = False):
@@ -7262,171 +7266,526 @@ def test_doi_ban_step_0_cua_8_1_dung_khi_chua_chac_khong_con_ai_dong_vao_csdl(tm
     assert kq.returncode == 1 and loi in kq.stdout and "dung-tep-khoa" not in kq.stdout, _ra(kq)
 
 
+# ---------------------------------------------------------------------------
+# scripts/restore-db.sh: chạy THẬT trên một máy chủ giả có một CSDL giả
+# ---------------------------------------------------------------------------
+# Ba câu hỏi: có ghi nào mất mà người trực chưa được thấy không, script nói CSDL đang ra sao thì có đúng không, và mất cửa sổ ở đâu thì cửa
+# sổ khác có hỏi lại được không. Kết luận đọc từ nội dung CSDL giả, không từ dòng chữ script in ra.
+_RESTORE_DB = _GOC / "scripts" / "restore-db.sh"
 _DUMP, _SQL = "prod_20260101_pre_cutover.dump", "backups/pre_deploy_20260101_220000.sql"
-_SQL_DU = "ban sao\n--\n-- PostgreSQL database dump complete\n--\n\n\\unrestrict x\n\n"  # đúng khuôn mấy dòng cuối của pg_dump
-# `nhan` là những gì psql của lượt khôi phục nhận được, `chu-thich` là chú thích của CSDL. `phien` là phiên khôi phục còn chạy khi lệnh đã
-# đỏ: còn bao nhiêu nhịp, rồi COMMIT, bị huỷ, một lượt khác (`khac`) ghi dấu của nó, hay Docker treo từ đó (`treo`). Mỗi câu SELECT là một
-# nhịp, nên phiên ấy có thể hết đúng vào giữa hai câu.
-_DOCKER_GIA_KHOI_PHUC = r"""#!/usr/bin/env bash
-echo "$*" >> goi
+# CSDL lúc chụp bản sao, và CSDL đang có: bản mới đã thêm một bảng, một cột, sửa một dòng, thêm một dòng.
+_CSDL_CU = {"alembic_version (version_num)": ["moc_cu"], "lead (id, ten, ghi_chu)": ["1\tAn\t\\N", "2\tBinh\tgoi lai"]}
+_CSDL_MOI = {"alembic_version (version_num)": ["moc_moi"], "fee (id, lead_id)": ["7\t1"],
+             "lead (id, ten, ghi_chu, gio_hen)": ["1\tAn\t\\N\t\\N", "2\tBinh\tda gap\t\\N", "3\tChi\t\\N\t8h"]}
+
+
+def _ban_chup(csdl: dict[str, list[str]]) -> str:
+    """Bản chụp dạng chữ, giữ mọi thứ mà script dựa vào: dòng COPY, dòng `\\.`, và mấy dòng cuối đúng khuôn pg_dump."""
+    than = "".join(f"COPY public.{bang} FROM stdin;\n" + "".join(f"{dong}\n" for dong in cac_dong) + "\\.\n\n\n" for bang, cac_dong in csdl.items())
+    return f"--\n-- PostgreSQL database dump\n--\n\n\\restrict cu\n\nSET lock_timeout = 0;\n\n{than}--\n-- PostgreSQL database dump complete\n--\n\n\\unrestrict cu\n\n"
+
+
+def _doc_ban_chup(sql: str) -> dict[str, list[str]]:
+    return {bang: sorted(than.splitlines()) for bang, than in re.findall(r"(?ms)^COPY public\.(.*?) FROM stdin;\n(.*?)^\\\.$", sql)}
+
+
+# `gio` là đồng hồ giả, để giữ nguyên mọi hạn giờ của script mà ca vẫn chạy nhanh, và không tuỳ máy nhanh hay chậm. `docker` giả đang treo
+# (mã 75) thì chỉ bị cắt ở hạn mà `timeout` nhận được, tính cả lúc nó lì với TERM; thiếu `-k` là chạy mãi.
+# `phien` là phiên khôi phục còn chạy khi lệnh đã đỏ: còn bao nhiêu nhịp, rồi COMMIT, bị huỷ, một lượt khác (`khac`) ghi dấu của nó, hay
+# Docker treo từ đó (`treo`). Mỗi câu SELECT là một nhịp, nên phiên ấy có thể hết đúng vào giữa hai câu.
+_LENH_GIA_CSDL = {
+    "bin/flock": '[ "$*" = "-n 9" ] && [ ! -e "$MAY/khoa-ban" ]',
+    "bin/sleep": 'read -r g < "$MAY/gio"; echo $((g + $1)) > "$MAY/gio"',
+    "bin/date": r"""read -r g < "$MAY/gio"
+case "$1" in +%s) echo "$g" ;; +%s%N) echo "$g$RANDOM$RANDOM" ;; *) command -p date "$@" ;; esac""",
+    "bin/timeout": r"""k=9999; [ "$1" != -k ] || { k=$2; shift 2; }
+han=$1; shift
+CO_HAN=1 "$@"; rc=$?
+[ "$rc" = 75 ] || exit "$rc"
+read -r g < "$MAY/gio"; echo $((g + han + k)) > "$MAY/gio"; exit 137""",
+    "bin/docker": r"""echo "$*" >> "$MAY/goi"
+[ -n "$CO_HAN" ] || [[ " $* " == *" stop "* ]] || echo "$*" >> "$MAY/khong-han"
 [ -f docker-compose.yml ] || { echo "docker-compose.yml: no such file or directory" >&2; exit 14; }
-C="compose -f docker-compose.yml --env-file .env.production exec -T"
-commit() { sed -n "s/^COMMENT ON DATABASE \"qlts_production\" IS '\(.*\)'; COMMIT;$/\1/p" nhan > chu-thich; }
+if [ -e "$MAY/treo" ]; then read -r g < "$MAY/gio"; echo "$g treo" >> "$MAY/hoi"; exit 75; fi
+C="compose -f docker-compose.yml --env-file .env.production"
+case "$*" in
+    "$C ps -q postgres") [ -e "$MAY/tat" ] || echo cid-pg ;;
+    'inspect -f {{index .Config.Labels "com.docker.compose.project"}} cid-pg') echo qlts ;;
+    "ps --filter label=com.docker.compose.project=qlts --filter label=com.docker.compose.service="*" --format {{.Names}}")
+        [ "$HONG" != "ps-${5##*=}" ] || exit 1
+        [ ! -e "$MAY/chay/${5##*=}" ] || cat "$MAY/chay/${5##*=}" ;;
+    "$C --profile production stop -t 60 "*) shift 10; for s in "$@"; do rm -f "$MAY/chay/$s"; done ;;
+    "$C exec -T -e "*)
+        if [ -e "$MAY/tat" ]; then read -r g < "$MAY/gio"; echo $((g + GIA_HOI)) > "$MAY/gio"; echo 'service "postgres" is not running' >&2; exit 1; fi
+        shift 7
+        while [ "$1" = -e ]; do export "$2"; shift 2; done
+        [ "$1" = postgres ] || exit 64
+        shift; PATH="$MAY/bin-pg:$PATH" POSTGRES_USER=qlts POSTGRES_DB=qlts_production exec "$@" ;;
+    *) echo "docker giả không biết lệnh này: $*" >&2; exit 64 ;;
+esac""",
+    # Thứ tự dòng của mỗi bảng đảo lại sau từng lần chụp: pg_dump không hứa giữ thứ tự nào.
+    "bin-pg/pg_dump": r"""[ "$PGUSER $*" = "qlts --clean --if-exists" ] || exit 64
+cd "$MAY"; read -r n 2> /dev/null < lan-chup; echo $((n + 1)) > lan-chup
+echo "\\restrict $RANDOM$RANDOM"
+awk -v dao=$((n % 2)) '/^\\(un)?restrict / { next } /^COPY / { bang = 1; k = 0; print; next }
+    bang && $0 == "\\." { for (i = 0; i < k; i++) print dong[dao ? k - 1 - i : i]; bang = 0 }
+    bang { dong[k++] = $0; next } { print }' "csdl/$PGDATABASE/sql"
+[ "$HONG" != chup ] || exit 1
+[ "$HONG" != mat-cua-so ] || kill -9 0
+[ "$HONG" != ghi-luc-do ] || [ -e khoa-bang ] || { sed -i '/^COPY public.lead /a 9\tXen\t\\N\t\\N' "csdl/$PGDATABASE/sql"; : > ghi-chen; }""",
+    "bin-pg/pg_restore": r"""[ "$*" = "-f - --no-owner --no-acl" ] || exit 64
+IFS= read -r dau; [ "$dau" = PGDMP ] || { echo "pg_restore: error: input file does not appear to be a valid archive" >&2; exit 1; }
+read -r n 2> /dev/null < "$MAY/lan-doc"; echo $((n + 1)) > "$MAY/lan-doc"
+cat; [ "$HONG" != "doc-$((n + 1))" ]""",
+    "bin-pg/psql": r"""cd "$MAY"; D="csdl/$PGDATABASE"
+[ -d "$D" ] || { echo "FATAL: database \"$PGDATABASE\" does not exist" >&2; exit 2; }
+commit() { # câu cuối tới nơi trọn vẹn thì mới có gì đổi
+    local cuoi dau; cuoi=$(tail -n 1 nhan)
+    [[ "$cuoi" == *"COMMIT;"* ]] || return 0
+    sed '0,/^DROP SCHEMA public CASCADE; CREATE SCHEMA public;$/d;$d' nhan > "$D/sql"
+    [[ "$cuoi" != "COMMENT ON DATABASE \"$PGDATABASE\" IS '"*"'; COMMIT;" ]] || { dau=${cuoi#*IS \'}; printf %s "${dau%\'; COMMIT;}" > "$D/dau"; }
+}
 nhip() {
     [ -e phien ] || return 0
-    IFS=- read -r con ket < phien; echo "$((con - 1))-$ket" > phien
+    local con ket; IFS=- read -r con ket < phien; echo "$((con - 1))-$ket" > phien
     [ "$con" = 1 ] || return 0
     rm phien
-    case "$ket" in commit) commit ;; khac) echo khoi-phuc-cua-luot-khac > chu-thich ;; treo) touch treo ;; esac
+    case "$ket" in commit) commit ;; khac) printf restore-db-khac > "$D/dau" ;; treo) : > treo ;; esac
 }
-bam() { printf %s "$1" | md5sum | cut -c1-32; }
+bam() { local x; x=$(printf %s "$1" | md5sum); echo "${x%% *}"; }
 DAU="md5(coalesce(shobj_description(oid, 'pg_database'), ''))" CSDL="FROM pg_database WHERE datname = current_database()"
-case "$*" in
-    "$C postgres pg_restore -f - --no-owner --no-acl") cat; [ "$HONG" != pg_restore ] ;;
-    "$C -e PGAPPNAME="*" postgres psql -X -q -v ON_ERROR_STOP=1 -U qlts -d qlts_production")
-        echo "${9#PGAPPNAME=}" > ten-phien; cat > nhan
+case "$PGUSER $*" in
+    "qlts -X -q -v ON_ERROR_STOP=1")
+        rm -f da-giu khong-giu; trap 'read -r g < gio; echo "$g" > luc-xong; rm -f khoa-bang' EXIT
+        mo=
+        while IFS= read -r dong && [[ "$dong" != "SET application_name = '"* ]]; do mo+="$dong"$'\n'; done
+        [ "$HONG" != bi-giu ] || { : > khong-giu; echo "ERROR:  canceling statement due to lock timeout" >&2; exit 3; }
+        [[ "$PGAPPNAME" == restore-db-* ]] || { : > khong-giu; echo "lượt khác không nhận ra được phiên tên '$PGAPPNAME'" >&2; exit 64; }
+        [[ "$mo" != *"lock_timeout"*"BEGIN;"*"LOCK TABLE "*" IN SHARE ROW EXCLUSIVE MODE'"* ]] || : > khoa-bang
+        dong=${dong#*\'}; echo "$PGAPPNAME ${dong%\';}" > da-giu
+        cat > nhan
+        [[ "$mo" == *"BEGIN;"* ]] || ! grep -q "^DROP SCHEMA" nhan || : > "$D/sql"  # không có giao dịch thì gỡ là mất ngay
         case "$HONG" in
-            psql) exit 3 ;;
-            tat-truoc-commit | treo) touch "${HONG%%-*}"; exit 1 ;;
+            sql) exit 3 ;;
+            tat-truoc-commit | treo) : > "${HONG%%-*}"; exit 1 ;;
             phien-*) echo "${HONG#phien-}" > phien; exit 1 ;;
         esac
         commit
-        case "$HONG" in
-            mat-ket-noi) exit 1 ;;
-            tat) touch tat; exit 1 ;;
-        esac ;;
-    "$C postgres psql -X -A -t -v ON_ERROR_STOP=1 -U qlts -d qlts_production -c "*)
-        [ -n "$CO_HAN" ] || echo "$*" >> hoi-khong-han
-        [ ! -e treo ] || exit 75
-        echo 20 >> troi
-        [ ! -e tat ] || { echo 'service "postgres" is not running' >&2; exit 1; }
-        ! rm tat-mot-lan 2> /dev/null || exit 1
-        shift 18
+        case "$HONG" in mat-ket-noi) exit 1 ;; tat) : > tat; exit 1 ;; esac ;;
+    "qlts -X -A -t -v ON_ERROR_STOP=1 -c "*)
+        read -r g < gio; echo "$g $*" >> hoi; echo $((g + GIA_HOI)) > gio
+        shift 5
         for cau in "$@"; do
             case "$cau" in
                 -c) continue ;;
-                "SELECT 'dang-chay' FROM pg_stat_activity WHERE application_name LIKE 'khoi-phuc-%' LIMIT 1") [ ! -e phien ] || echo dang-chay ;;
-                "SELECT $DAU $CSDL") bam "$(cat chu-thich 2> /dev/null)" ;;
-                "SELECT CASE $DAU WHEN md5('"*"') THEN 'xong' WHEN '"*"' THEN 'nguyen' ELSE '"*"' END $CSDL")
-                    moi="${cau#*WHEN md5(\'}" cu="${cau#*THEN \'xong\' WHEN \'}" khac="${cau#*ELSE \'}"
-                    case "$(bam "$(cat chu-thich 2> /dev/null)")" in "$(bam "${moi%%\'*}")") echo xong ;; "${cu%%\'*}") echo nguyen ;; *) echo "${khac%%\'*}" ;; esac ;;
+                "SELECT current_database()") echo "$PGDATABASE" ;;
+                "SELECT 'dang-chay' FROM pg_stat_activity WHERE application_name LIKE 'restore-db-%' LIMIT 1") [ ! -e phien ] || echo dang-chay ;;
+                "SELECT 'locked' FROM pg_stat_activity WHERE application_name = '"*"'")
+                    for _ in {1..200}; do [ ! -e da-giu ] && [ ! -e khong-giu ] || break; command -p sleep 0.05; done
+                    [ -e da-giu ] || : > khong-giu
+                    read -r ten giu 2> /dev/null < da-giu; [[ "$cau" != *"= '$giu'" || "$giu" != "$ten"-* ]] || echo locked ;;
+                "SELECT $DAU $CSDL") [ "$HONG" != dau-cu ] || exit 1; bam "$(cat "$D/dau")" ;;
+                "SELECT CASE $DAU WHEN md5('"*"') THEN 'xong' WHEN '"*"' THEN 'nguyen' ELSE 'luot-khac' END $CSDL")
+                    moi="${cau#*WHEN md5(\'}" cu="${cau#*THEN \'xong\' WHEN \'}"
+                    case "$(bam "$(cat "$D/dau")")" in "$(bam "${moi%%\'*}")") echo xong ;; "${cu%%\'*}") echo nguyen ;; *) echo luot-khac ;; esac ;;
+                "SELECT CASE string_agg(version_num, ',') WHEN '"*"' THEN 'xong' ELSE 'luot-khac' END FROM alembic_version")
+                    moc="${cau#*WHEN \'}"; moc="${moc%%\'*}"
+                    [ "$(sed -n '/^COPY public.alembic_version /,/^\\\.$/p' "$D/sql" | sed '1d;$d' | paste -sd , -)" = "$moc" ] && echo xong || echo luot-khac ;;
                 *) echo "psql giả không hiểu câu này: $cau" >&2; exit 64 ;;
             esac
             nhip
         done ;;
-    *) echo "docker giả không biết lệnh này: $*" >&2; exit 64 ;;
-esac
-"""
-
-
-# Đồng hồ giả, để giữ nguyên mọi hạn giờ của khối mà ca vẫn chạy nhanh, và không tuỳ máy nhanh hay chậm. Bỏ `SECONDS` rồi gán lại thì nó
-# thành một biến thường. Lệnh giả tốn bao nhiêu giây thì ghi vào `troi`, cửa sổ lệnh cộng vào trước câu kế tiếp. `docker` giả đang treo (mã
-# 75) thì chỉ bị cắt ở hạn mà `timeout` nhận được; thiếu `-k` là một lệnh lì chạy mãi. `luc-hua` là lúc khối hứa hỏi trong 5 phút.
-_DONG_HO_GIA = """unset SECONDS; SECONDS=0
-dong_ho() {
-    local t
-    while read -r t; do SECONDS=$((SECONDS + t)); done < troi; : > troi
-    case "$BASH_COMMAND" in *"tối đa 5 phút"*) echo "$SECONDS" > luc-hua ;; esac
+    *) echo "psql giả không biết lệnh này: $PGUSER $*" >&2; exit 64 ;;
+esac""",
 }
-sleep() { SECONDS=$((SECONDS + $1)); }
-: > troi
-trap dong_ho DEBUG
-trap 'dong_ho; echo "$SECONDS" > het-gio' EXIT
-"""
-_TIMEOUT_GIA = """#!/usr/bin/env bash
-k=9999; [ "$1" != -k ] || { k=$2; shift 2; }
-han=$1; shift
-CO_HAN=1 "$@"; rc=$?
-[ "$rc" != 75 ] || { echo "$((han + k))" >> troi; exit 124; }
-exit "$rc"
-"""
 
 
-def _chay_step_3(goc: Path, ban_sao: str = _DUMP, than: str | None = "ban sao\n", hong: str = "", khoa_ban: bool = False):
-    """Chạy nguyên khối Step 3 của sổ, trong một cửa sổ lệnh đang đứng ở thư mục kho, theo đồng hồ giả."""
-    khoi = _step_3_cua_8_1()
-    gan = "\nBAN_SAO=prod_${DATE}_pre_cutover.dump   # lượt deploy thường: BAN_SAO=backups/pre_deploy_<giờ của lượt ấy>.sql\n"
-    assert khoi.count(gan) == khoi.count("/opt/qlts-ops/rollback") == 1, khoi
-    assert khoi.count("/run/lock/qlts-deploy.lock") == 2, khoi
-    if ban_sao != _DUMP:
-        khoi = khoi.replace(gan, f"\nBAN_SAO={ban_sao}\n")
-    khoi = khoi.replace("/run/lock/qlts-deploy.lock", "khoa").replace("/opt/qlts-ops/rollback", "$PWD/ops")
-    for dau_vet in ("backups/deploy_truoc.trang-thai", "ops/last-switch"):  # có sẵn: của lượt deploy đỏ dẫn tới đây, và của Step 2b
-        if not (goc / dau_vet).exists():
-            _ghi_tep(goc / dau_vet, "")
-    if than is not None:
-        _ghi_tep(goc / ban_sao, than)
-    _ghi_tep(goc / "docker-compose.yml", "")
-    for ten, lenh in (("docker", _DOCKER_GIA_KHOI_PHUC), ("flock", f"#!/bin/sh\nexit {int(khoa_ban)}\n"), ("timeout", _TIMEOUT_GIA)):
-        _ghi_tep(goc / "bin" / ten, lenh)
-        (goc / "bin" / ten).chmod(0o755)
-    return subprocess.run([_BASH, "-c", f'PATH="$PWD/bin:$PATH"\n{_DONG_HO_GIA}{khoi}\ntouch di-tiep'], cwd=str(goc), capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=60, env={**os.environ, "DATE": "20260101", "HONG": hong})
+class _MayCsdl:
+    """Script chạy nguyên văn, chỉ hai đường dẫn ghi cứng của máy chủ được thay. Mỗi lần `go` là một cửa sổ lệnh mới."""
+
+    def __init__(self, goc: Path, ban_sao: str = _DUMP):
+        self.goc, self.ban_sao = goc, ban_sao
+        script = _doc(_RESTORE_DB)
+        for that, gia in _DUONG_MAY_CHU.items():
+            assert that in script, that
+            script = script.replace(that, (goc / gia).as_posix())
+        _ghi_tep(goc / "scripts" / "restore-db.sh", script)
+        for ten, lenh in _LENH_GIA_CSDL.items():
+            _ghi_tep(goc / ten, f"#!/usr/bin/env bash\n{lenh}\n")
+            (goc / ten).chmod(0o755)
+        # Có sẵn từ trước: dấu của lượt deploy đỏ dẫn tới đây, và dấu của Step 2b.
+        for ten, than in (("docker-compose.yml", ""), ("gio", "1000\n"), ("cho-khac/x", ""), ("backups/deploy_truoc.trang-thai", ""), ("ops/last-switch", "")):
+            _ghi_tep(goc / ten, than)
+        for csdl in ("qlts_production", "qlts_staging"):
+            self.dat_csdl(_CSDL_MOI, csdl)
+            _ghi_tep(goc / "csdl" / csdl / "dau", "")
+        self.dat_ban_sao(_CSDL_CU)
+
+    def dat_csdl(self, bang: dict, csdl: str = "qlts_production") -> None:
+        _ghi_tep(self.goc / "csdl" / csdl / "sql", _ban_chup(bang))
+
+    def dat_ban_sao(self, bang: dict) -> None:
+        _ghi_tep(self.goc / self.ban_sao, ("PGDMP\n" if self.ban_sao.endswith(".dump") else "") + _ban_chup(bang))
+
+    def csdl(self, ten: str = "qlts_production") -> dict[str, list[str]]:
+        return _doc_ban_chup(_doc(self.goc / "csdl" / ten / "sql"))
+
+    def chay_dich_vu(self, dich_vu: str, *ten: str) -> None:
+        _ghi_tep(self.goc / "chay" / dich_vu, "".join(f"{t}\n" for t in ten))
+
+    def go(self, lenh: str, hong: str = "", gia_hoi: int = 1, **bien) -> subprocess.CompletedProcess:
+        return subprocess.run([_BASH, "-c", f'export MAY="$PWD" PATH="$PWD/bin:$PATH"\n{lenh}'], cwd=str(self.goc), capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=120, start_new_session=True,
+                              env={**os.environ, "HONG": hong, "GIA_HOI": str(gia_hoi), **bien})
+
+    def doi_soat(self, csdl: str = "") -> str:
+        """Chạy `check`, trả về đúng dòng lệnh khôi phục mà nó in ra."""
+        kq = self.go(f"bash scripts/restore-db.sh check {self.ban_sao} {csdl}")
+        assert kq.returncode == 0, _ra(kq)
+        return kq.stdout.splitlines()[-1]
+
+    def status(self) -> str:
+        """Hỏi từ một cửa sổ khác, đứng ở thư mục khác."""
+        return _ket_khoi_phuc(self.go("cd cho-khac && bash ../scripts/restore-db.sh status"))
 
 
-def _ket_cua_step_3(goc: Path, kq) -> str:
-    """Khối lệnh kết luận gì. Chỉ `xong` mới được đi tiếp."""
-    loi = {"xong": "KHÔI PHỤC XONG", "nguyen": "KHÔI PHỤC ĐỎ, CSDL còn nguyên như trước", "chua-biet": "CHƯA BIẾT đã khôi phục hay chưa",
-           "luot-khac": "CSDL KHÔNG phải của lượt này"}
-    ket = [k for k, dong in loi.items() if dong in kq.stdout]
-    assert len(ket) == 1 and (kq.returncode == 0) == (goc / "di-tiep").exists() == (ket == ["xong"]), _ra(kq)
-    # Đỏ là cửa sổ đóng, khoá nhả, ứng dụng có thể được mở lại và có ghi mới: chạy thẳng lại khối này là mất những ghi ấy.
-    for loi_dan, khi in (("làm lại TỪ ĐẦU", ("nguyen", "chua-biet")), ("KHÔNG chạy lại bước này", ("luot-khac", "chua-biet"))):
-        assert (loi_dan in kq.stdout) == (ket[0] in khi), _ra(kq)
+_LOI_DAN_KHOI_PHUC = {"xong": "", "nguyen": "từ Step 0 của RUNBOOK §8.1", "luot-khac": "hỏi người đã chạy lượt kia", "chua-biet": "bash scripts/restore-db.sh status"}
+_LOI_KET_KHOI_PHUC = {
+    "xong": "KHÔI PHỤC XONG", "nguyen": "KHÔI PHỤC ĐỎ, CSDL còn nguyên như trước", "chua-biet": "CHƯA BIẾT đã khôi phục hay chưa",
+    "luot-khac": "CSDL KHÔNG phải của lượt này", "chua-doi-gi": "CHƯA ĐỔI GÌ", "chua-bat-dau": "CHƯA BẮT ĐẦU"}
+
+
+def _ket_khoi_phuc(kq) -> str:
+    """Script kết luận gì. Chỉ `xong` mới được thoát 0."""
+    ket = [k for k, loi in _LOI_KET_KHOI_PHUC.items() if loi in kq.stdout + kq.stderr]
+    assert len(ket) == 1 and (kq.returncode == 0) == (ket == ["xong"]), _ra(kq)
     return ket[0]
 
 
-def _hoi_lai(goc: Path, kq) -> list[str]:
-    """Chạy câu lệnh mà khối in ra ở dòng cuối, trong một cửa sổ khác: thư mục khác, không có biến nào của cửa sổ cũ."""
-    (goc / "tat").unlink(missing_ok=True)
-    (goc / "cho-khac").mkdir(exist_ok=True)
-    lai = subprocess.run([_BASH, "-c", f'PATH="$PWD/../bin:$PATH"\n{kq.stdout.splitlines()[-1]}'], cwd=str(goc / "cho-khac"),
-                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
-    assert lai.returncode == 0, _ra(lai)
-    return lai.stdout.split()
+@_can_bash_va_git
+def test_khoi_phuc_check_ke_tung_bang_se_mat_ma_khong_in_dong_nao(tmp_path):
+    """Người trực quyết định theo bảng kê này: sót một bảng là mất nó im lặng. Màn hình và nhật ký thì không được có dữ liệu cá nhân."""
+    may = _MayCsdl(tmp_path)
+    kq = may.go(f"bash scripts/restore-db.sh check {_DUMP}")
+    mat, _, quay_lai = kq.stdout.partition("SẼ QUAY LẠI")
+    dem = [{bang: int(so) for so, bang in re.findall(r"(?m)^ *(\d+) (public\.\S+)$", doan)} for doan in (mat, quay_lai)]
+    assert dem == [{"public.alembic_version": 1, "public.fee": 1, "public.lead": 2, "public.lead.gio_hen": 1},
+                   {"public.alembic_version": 1, "public.lead": 1}], _ra(kq)
+    assert not re.search(r"Binh|Chi\b|da gap|goi lai|8h", kq.stdout + kq.stderr), _ra(kq)
+    tep = [Path(t) for t in re.findall(r"\S*before_restore_\d{8}_\d{6}\.\w+", kq.stdout)]
+    chup, lost = (tmp_path / "backups" / t.name for t in tep)
+    assert _doc_ban_chup(_doc(chup)) == {b: sorted(d) for b, d in _CSDL_MOI.items()}, "tệp chụp phải là trọn CSDL trước lúc khôi phục"
+    assert _doc(lost).splitlines() == [
+        "public.alembic_version\tversion_num", "public.fee\tid, lead_id", "public.lead\tid, ten, ghi_chu, gio_hen",
+        "public.alembic_version\tmoc_moi", "public.fee\t7\t1", "public.lead\t2\tBinh\tda gap", "public.lead\t3\tChi\t\\N", "public.lead.gio_hen\t8h"]
+    if os.name == "posix":
+        assert [t.stat().st_mode & 0o77 for t in (chup, lost)] == [0, 0], "tệp có dữ liệu cá nhân mà ai cũng đọc được"
+    assert may.csdl() == _doc_ban_chup(_ban_chup(_CSDL_MOI)) and not (tmp_path / "nhan").exists(), "check không được đổi gì trong CSDL"
+    assert not (tmp_path / "backups/.restore-db").exists()
 
 
 @_can_bash_va_git
-@pytest.mark.parametrize("ban_sao, than, hong, csdl_nhan", [
-    pytest.param(_DUMP, "ban sao\n", "", "ban sao\n<chốt>\n", id="tron"),
-    pytest.param(_DUMP, "ban sao\n", "pg_restore", "ban sao\n", id="doc-ban-sao-dut"),
-    pytest.param(_DUMP, "ban sao\n", "psql", "ban sao\n<chốt>\n", id="csdl-bao-loi"),
-    pytest.param(_DUMP, None, "", "", id="mat-ban-sao"),
-    pytest.param(_SQL, _SQL_DU, "", _SQL_DU + "<chốt>\n", id="sql-tron"),
-    pytest.param(_SQL, "ban sao\n", "", "", id="sql-cut"),
-    pytest.param(_SQL, None, "", "", id="sql-mat"),
-    pytest.param("backups/qlts_20260101_030000.sql.gz", _SQL_DU, "", "", id="loai-tep-la"),
+def test_khoi_phuc_ma_xac_nhan_dung_yen_khi_du_lieu_dung_yen(tmp_path):
+    """Mã đổi khi không ai ghi gì thì người trực học cách bỏ qua nó. Bản sao `.sql` hay `.dump` của cùng một lúc cũng phải ra một mã."""
+    dump, sql = _MayCsdl(tmp_path / "a"), _MayCsdl(tmp_path / "b", _SQL)
+    ma = {may.doi_soat().split()[-1] for may in (dump, dump, sql)}
+    assert len(ma) == 1 and re.fullmatch(r"[0-9a-f]{12}", *ma), ma
+
+
+def _sua_csdl(bang: str, dong: list[str]) -> dict:
+    return {**_CSDL_MOI, bang: dong}
+
+
+_LEAD_MOI = "lead (id, ten, ghi_chu, gio_hen)"
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("ghi_moi", [
+    pytest.param(_sua_csdl(_LEAD_MOI, [*_CSDL_MOI[_LEAD_MOI], "4\tDung\t\\N\t\\N"]), id="them-dong"),
+    pytest.param(_sua_csdl(_LEAD_MOI, _CSDL_MOI[_LEAD_MOI][:2]), id="xoa-dong"),
+    # Không dòng nào sẽ mất thêm, nhưng khôi phục là đưa dòng vừa bị xoá quay lại.
+    pytest.param(_sua_csdl(_LEAD_MOI, _CSDL_MOI[_LEAD_MOI][1:]), id="xoa-dong-co-trong-ban-sao"),
+    pytest.param(_sua_csdl(_LEAD_MOI, ["1\tAn\t\\N\t\\N", "2\tBinh\tda gap lan hai\t\\N", "3\tChi\t\\N\t8h"]), id="sua-o"),
+    pytest.param(_sua_csdl(_LEAD_MOI, ["1\tAn\t\t\\N", "2\tBinh\tda gap\t\\N", "3\tChi\t\\N\t8h"]), id="null-thanh-chuoi-rong"),
+    pytest.param(_sua_csdl(_LEAD_MOI, ["1\tAn\t\\N\t9h", "2\tBinh\tda gap\t\\N", "3\tChi\t\\N\t8h"]), id="sua-o-o-cot-moi"),
+    # Sửa trả về đúng như bản sao: số dòng sẽ mất ít đi, nhưng vẫn là một ghi mới mà người trực chưa thấy.
+    pytest.param(_sua_csdl(_LEAD_MOI, ["1\tAn\t\\N\t\\N", "2\tBinh\tgoi lai\t\\N", "3\tChi\t\\N\t8h"]), id="sua-ve-nhu-ban-sao"),
+    pytest.param(_sua_csdl("fee (id, lead_id)", ["7\t2"]), id="sua-o-bang-moi"),
 ])
-def test_doi_ban_buoc_khoi_phuc_csdl_cua_8_1_chi_commit_khi_doc_het_ban_sao(tmp_path, ban_sao, than, hong, csdl_nhan):
-    """Chỉ một phần bản sao vào được CSDL mà vẫn COMMIT, hay đỏ mà vẫn đi tiếp, là mất dữ liệu im lặng."""
-    kq = _chay_step_3(tmp_path, ban_sao, than, hong)
-    nhan = tmp_path / "nhan"  # những gì tới được CSDL
-    assert nhan.exists(), _ra(kq)
-    mo, _, con = _doc(nhan).partition("\n")
-    assert mo.endswith("SET lock_timeout = 60000; BEGIN; DROP SCHEMA public CASCADE; CREATE SCHEMA public;"), f"lệnh mở đầu: {mo}"
-    chot = f"COMMENT ON DATABASE \"qlts_production\" IS '{_doc(tmp_path / 'ten-phien').strip()}'; COMMIT;"
-    assert con == csdl_nhan.replace("<chốt>", chot), f"CSDL nhận: {con!r}"
-    assert _ket_cua_step_3(tmp_path, kq) == ("xong" if csdl_nhan.endswith("<chốt>\n") and not hong else "nguyen"), _ra(kq)
+def test_khoi_phuc_co_ghi_moi_sau_luc_doi_soat_thi_dung_khi_chua_doi_gi(tmp_path, ghi_moi):
+    """Ghi lọt vào sau lúc đối soát mà vẫn khôi phục là mất nó im lặng: không ai biết để nhập lại."""
+    may = _MayCsdl(tmp_path)
+    lenh = may.doi_soat()
+    may.dat_csdl(ghi_moi)
+    kq = may.go(lenh)
+    assert _ket_khoi_phuc(kq) == "chua-doi-gi" and "Chạy lại check" in kq.stderr, _ra(kq)
+    assert may.csdl() == _doc_ban_chup(_ban_chup(ghi_moi)) and "DROP SCHEMA" not in _doc(tmp_path / "nhan"), _ra(kq)
+    # Đối soát lại thì thấy nó, và lúc ấy mới khôi phục được.
+    assert _ket_khoi_phuc(may.go(may.doi_soat())) == "xong" and may.csdl() == _doc_ban_chup(_ban_chup(_CSDL_CU))
+
+
+@_can_bash_va_git
+def test_khoi_phuc_ma_cua_ban_sao_khac_hay_cua_csdl_khac_thi_khong_dung_duoc(tmp_path):
+    may = _MayCsdl(tmp_path)
+    lenh, cua_staging = may.doi_soat(), may.doi_soat("qlts_staging")
+    assert _ket_khoi_phuc(may.go(cua_staging.replace(" qlts_staging", ""))) == "chua-doi-gi"
+    may.dat_ban_sao({**_CSDL_CU, "lead (id, ten, ghi_chu)": ["1\tAn\t\\N"]})
+    assert _ket_khoi_phuc(may.go(lenh)) == "chua-doi-gi"
+    assert may.csdl() == _doc_ban_chup(_ban_chup(_CSDL_MOI))
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("dich_vu, ten", [
+    ("backend", ["qlts-backend-1"]), ("celery-worker", ["qlts-celery-worker-1"]), ("celery-beat", ["qlts-celery-beat-1"]),
+    pytest.param("backend", ["dcg-mig-1", "qlts-backend-run-2"], id="lenh-chay-mot-lan"),
+])
+def test_khoi_phuc_con_gi_ghi_vao_csdl_thi_dung_va_noi_ten(tmp_path, dich_vu, ten):
+    """Celery vẫn ghi khi nginx đã đóng băng, nên mã xác nhận không đứng yên. Đây cũng là chỗ thấy có người vừa mở lại ứng dụng."""
+    may = _MayCsdl(tmp_path)
+    lenh = may.doi_soat()
+    may.chay_dich_vu(dich_vu, *ten)
+    for kq in (may.go(f"bash scripts/restore-db.sh check {_DUMP}"), may.go(lenh)):
+        assert kq.returncode == 1 and f"đang chạy: {' '.join(ten)}. " in kq.stderr, _ra(kq)
+    assert may.csdl() == _doc_ban_chup(_ban_chup(_CSDL_MOI)) and not (tmp_path / "nhan").exists()
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("dich_vu", ["backend", "celery-worker", "celery-beat"])
+def test_khoi_phuc_khong_hoi_duoc_dich_vu_nao_dang_chay_thi_dung(tmp_path, dich_vu):
+    may = _MayCsdl(tmp_path)
+    kq = may.go(f"bash scripts/restore-db.sh check {_DUMP}", hong=f"ps-{dich_vu}")
+    assert kq.returncode == 1 and "Mã xác nhận" not in kq.stdout and dich_vu in kq.stderr, _ra(kq)
+
+
+@_can_bash_va_git
+def test_khoi_phuc_ghi_chen_vao_luc_dang_do_lai_khong_mat_im_lang(tmp_path):
+    """Đo xong mới giữ bảng, hay không giữ, thì ghi rơi vào giữa lúc đo và lúc gỡ lược đồ mất mà mã vẫn khớp."""
+    may = _MayCsdl(tmp_path)
+    assert _ket_khoi_phuc(may.go(may.doi_soat(), hong="ghi-luc-do")) == "xong"
+    assert not (tmp_path / "ghi-chen").exists(), "có ghi lọt vào sau lúc đo, và khôi phục đã xoá nó"
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("ban_sao, hong", [
+    pytest.param(_DUMP, "", id="dump-tron"), pytest.param(_SQL, "", id="sql-tron"),
+    pytest.param(_DUMP, "doc-1", id="doc-ban-sao-dut-luc-do"), pytest.param(_DUMP, "doc-2", id="doc-ban-sao-dut-luc-phat-lai"),
+    pytest.param(_DUMP, "chup", id="chup-csdl-dut"), pytest.param(_DUMP, "sql", id="csdl-bao-loi"), pytest.param(_DUMP, "bi-giu", id="bang-dang-bi-giu"),
+])
+def test_khoi_phuc_chi_commit_khi_doc_het_ban_sao(tmp_path, ban_sao, hong):
+    """Chỉ một phần bản sao vào được CSDL mà vẫn COMMIT, hay đỏ mà vẫn báo xong, là mất dữ liệu im lặng."""
+    may = _MayCsdl(tmp_path, ban_sao)
+    lenh = may.doi_soat()
+    (tmp_path / "lan-doc").unlink(missing_ok=True)
+    kq = may.go(lenh, hong=hong)
+    assert _ket_khoi_phuc(kq) == {"": "xong", "doc-2": "nguyen", "sql": "nguyen"}.get(hong, "chua-doi-gi"), _ra(kq)
+    assert may.csdl() == _doc_ban_chup(_ban_chup(_CSDL_MOI if hong else _CSDL_CU)), _ra(kq)
+    assert may.csdl("qlts_staging") == _doc_ban_chup(_ban_chup(_CSDL_MOI)) and not (tmp_path / "backups/.restore-db").exists()
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("ban_sao, than", [
+    pytest.param(_SQL, _ban_chup(_CSDL_CU)[:-90], id="sql-cut"), pytest.param(_SQL, None, id="khong-co-tep"),
+    pytest.param("backups/qlts_20260101_030000.sql.gz", _ban_chup(_CSDL_CU), id="loai-tep-la"), pytest.param(_DUMP, "khong phai\n", id="dump-hong"),
+    pytest.param(_SQL, _ban_chup({}), id="khong-co-bang-nao"),
+])
+def test_khoi_phuc_ban_sao_khong_dung_duoc_thi_ca_check_lan_restore_deu_tu_choi(tmp_path, ban_sao, than):
+    may = _MayCsdl(tmp_path, ban_sao)
+    may.goc.joinpath(ban_sao).unlink()
+    if than is not None:
+        _ghi_tep(tmp_path / ban_sao, than)
+    kq = may.go(f"bash scripts/restore-db.sh check {ban_sao}")
+    assert kq.returncode == 1 and "Mã xác nhận" not in kq.stdout and not list((tmp_path / "backups").glob("before_restore_*")), _ra(kq)
+    kq = may.go(f"bash scripts/restore-db.sh restore {ban_sao} 0123456789ab")
+    assert kq.returncode == 1 and "KHÔI PHỤC XONG" not in kq.stdout and may.csdl() == _doc_ban_chup(_ban_chup(_CSDL_MOI)), _ra(kq)
 
 
 @_can_bash_va_git
 @pytest.mark.parametrize("hong, ket, hoi_lai", [
-    pytest.param("mat-ket-noi", "xong", None, id="mat-ket-noi-sau-commit"),
-    pytest.param("phien-3-commit", "xong", None, id="phien-con-chay-roi-commit"),
-    pytest.param("phien-3-huy", "nguyen", None, id="phien-con-chay-roi-bi-huy"),
-    pytest.param("phien-3-khac", "luot-khac", None, id="luot-khac-khoi-phuc-de-len"),
-    pytest.param("phien-9999-commit", "chua-biet", ["dang-chay", "nguyen"], id="phien-chay-mai"),
-    pytest.param("tat", "chua-biet", ["xong"], id="postgres-tat-sau-commit"),
-    pytest.param("tat-truoc-commit", "chua-biet", ["nguyen"], id="postgres-tat-truoc-commit"),
+    pytest.param("mat-ket-noi", "xong", "xong", id="mat-ket-noi-sau-commit"),
+    pytest.param("phien-3-commit", "xong", "xong", id="phien-con-chay-roi-commit"),
+    pytest.param("phien-3-huy", "nguyen", "nguyen", id="phien-con-chay-roi-bi-huy"),
+    pytest.param("phien-3-khac", "luot-khac", "luot-khac", id="luot-khac-khoi-phuc-de-len"),
+    pytest.param("phien-9999-commit", "chua-biet", "chua-biet", id="phien-chay-mai"),
+    pytest.param("tat", "chua-biet", "xong", id="postgres-tat-sau-commit"),
+    pytest.param("tat-truoc-commit", "chua-biet", "nguyen", id="postgres-tat-truoc-commit"),
 ])
-def test_doi_ban_lenh_khoi_phuc_do_thi_hoi_csdl_roi_moi_ket_luan(tmp_path, hong, ket, hoi_lai):
+def test_khoi_phuc_lenh_do_thi_hoi_csdl_roi_moi_ket_luan(tmp_path, hong, ket, hoi_lai):
     """Mất kết nối đúng lúc COMMIT thì lệnh đỏ mà CSDL có thể đã khôi phục xong. Nói "còn nguyên" khi chưa biết chắc là người trực làm bước
     sau trên một CSDL khác hẳn cái họ nghĩ."""
-    kq = _chay_step_3(tmp_path, hong=hong)
-    assert _ket_cua_step_3(tmp_path, kq) == ket, _ra(kq)
-    if hoi_lai:
-        assert "còn nguyên" not in kq.stdout + kq.stderr, _ra(kq)
-        assert _hoi_lai(tmp_path, kq) == hoi_lai
+    may = _MayCsdl(tmp_path)
+    kq = may.go(may.doi_soat(), hong=hong, gia_hoi=13)
+    assert _ket_khoi_phuc(kq) == ket and _LOI_DAN_KHOI_PHUC[ket] in kq.stderr, _ra(kq)
+    hoi = int(_doc(tmp_path / "gio")) - int(_doc(tmp_path / "luc-xong"))
+    assert (hoi >= 230) == (ket == "chua-biet"), f"biết rồi thì nói ngay, chưa biết thì hỏi cho hết hạn: {hoi} giây"
+    (tmp_path / "tat").unlink(missing_ok=True)
+    assert may.status() == hoi_lai
+
+
+@_can_bash_va_git
+def test_khoi_phuc_mat_cua_so_khi_con_dang_do_thi_cua_so_moi_biet_csdl_con_nguyen(tmp_path):
+    may = _MayCsdl(tmp_path)
+    lenh = may.doi_soat()
+    kq = may.go(lenh, hong="mat-cua-so")
+    assert "KHÔI PHỤC" not in kq.stdout + kq.stderr and may.csdl() == _doc_ban_chup(_ban_chup(_CSDL_MOI)), _ra(kq)
+    assert may.status() == "nguyen"
+    assert _ket_khoi_phuc(may.go(lenh)) == "xong", "tệp của lượt đã mất cửa sổ không được chặn lượt sau"
+
+
+@_can_bash_va_git
+def test_khoi_phuc_mat_cua_so_roi_co_nguoi_mo_bang_thi_ghi_moi_khong_mat(tmp_path):
+    """Lượt trước chưa COMMIT thì cửa sổ mất, khoá rảnh. Người khác mở băng, có hồ sơ mới. Cần gạt không để lại dấu nào của lượt deploy hay
+    đổi bản, nên `status` vẫn nói CSDL còn nguyên, và như vậy là đúng: thứ phải chặn là lệnh khôi phục cũ."""
+    may = _MayCsdl(tmp_path)
+    lenh = may.doi_soat()
+    assert _ket_khoi_phuc(may.go(lenh, hong="tat-truoc-commit", gia_hoi=60)) == "chua-biet"
+    (tmp_path / "tat").unlink()
+    co_ho_so_moi = _sua_csdl(_LEAD_MOI, [*_CSDL_MOI[_LEAD_MOI], "4\tDung\t\\N\t\\N"])
+    may.dat_csdl(co_ho_so_moi)
+    may.chay_dich_vu("backend", "qlts-backend-1")
+    assert may.status() == "nguyen"
+    kq = may.go(lenh)
+    assert kq.returncode == 1 and "vừa mở lại ứng dụng" in kq.stderr, _ra(kq)
+    (tmp_path / "chay/backend").unlink()
+    assert _ket_khoi_phuc(may.go(lenh)) == "chua-doi-gi" and may.csdl() == _doc_ban_chup(_ban_chup(co_ho_so_moi))
+    kq = may.go(f"bash scripts/restore-db.sh check {_DUMP}")
+    assert re.search(r"(?m)^ *3 public\.lead$", kq.stdout), _ra(kq)
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("lenh", ["check", "restore", "status"])
+def test_khoi_phuc_docker_treo_tu_dau_thi_dung_som_va_moi_lenh_deu_co_han(tmp_path, lenh):
+    """Lệnh treo mà không có hạn thì cửa sổ đóng rồi nó vẫn giữ khoá, không lượt nào sau đó chạy được."""
+    may = _MayCsdl(tmp_path)
+    khoi_phuc = may.doi_soat()
+    if lenh == "status":
+        assert _ket_khoi_phuc(may.go(khoi_phuc)) == "xong"
+    truoc, luc_dau = may.csdl(), int(_doc(tmp_path / "gio"))
+    _ghi_tep(tmp_path / "treo", "")
+    kq = may.go({"check": f"bash scripts/restore-db.sh check {_DUMP}", "restore": khoi_phuc, "status": "bash scripts/restore-db.sh status"}[lenh])
+    assert kq.returncode == 1 and "KHÔI PHỤC XONG" not in kq.stdout and may.csdl() == truoc, _ra(kq)
+    assert int(_doc(tmp_path / "gio")) - luc_dau <= 150, "đợi quá lâu mới nói"
+    assert not (tmp_path / "khong-han").exists(), f"lệnh không có hạn: {_doc(tmp_path / 'khong-han')}"
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("hong", ["tat", "tat-truoc-commit"])
+def test_khoi_phuc_luot_khac_da_khoi_phuc_sau_thi_status_noi_ve_luot_ay(tmp_path, hong):
+    """Lượt trước hỏi không ra, cửa sổ đóng và khoá nhả. Lượt sau khôi phục trọn. Nghe là còn nguyên thì người trực khôi phục thêm lần nữa,
+    xoá hết những gì người dùng vừa nhập."""
+    may = _MayCsdl(tmp_path)
+    assert _ket_khoi_phuc(may.go(may.doi_soat(), hong=hong, gia_hoi=60)) == "chua-biet"
+    (tmp_path / "tat").unlink()
+    assert _ket_khoi_phuc(may.go(may.doi_soat())) == "xong" and may.status() == "xong"
+
+
+@_can_bash_va_git
+def test_khoi_phuc_xong_roi_go_lai_lenh_cu_thi_khong_khoi_phuc_them_lan_nua(tmp_path):
+    """Mũi tên lên rồi Enter ở cửa sổ cũ, lúc ứng dụng đã mở lại và đóng băng: lần khôi phục thứ hai xoá mọi thứ nhập sau lần đầu."""
+    may = _MayCsdl(tmp_path)
+    lenh = may.doi_soat()
+    assert _ket_khoi_phuc(may.go(lenh)) == "xong"
+    assert _ket_khoi_phuc(may.go(lenh)) == "chua-doi-gi" and may.csdl() == _doc_ban_chup(_ban_chup(_CSDL_CU))
+    assert may.status() == "xong", "lượt vừa bị từ chối chưa đổi gì: `status` phải nói về lượt trước nó"
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("hong", ["", "tat"], ids=["da-bao-xong", "chua-biet"])
+@pytest.mark.parametrize("chen_vao, tra_loi", [
+    pytest.param("", "xong", id="khong-ai-chen-vao"),
+    pytest.param("backups/deploy_sau.trang-thai", "luot-khac", id="luot-deploy"),
+    pytest.param("ops/last-switch", "luot-khac", id="luot-doi-ban"),
+    pytest.param("xoa ops", "luot-khac", id="khong-do-duoc"),
+    pytest.param("moc", "luot-khac", id="ung-dung-ban-moi-mo-lai"),
+])
+def test_khoi_phuc_khoa_da_nha_ma_co_luot_khac_chen_vao_thi_dau_con_nguyen_cung_khong_duoc_tin(tmp_path, chen_vao, tra_loi, hong):
+    """Một lượt deploy hay đổi bản đổi được lược đồ mà không đụng tới chú thích của CSDL. Backend của bản mới mở lại thì migration của nó chạy,
+    và nó không để lại tệp nào."""
+    may = _MayCsdl(tmp_path)
+    kq = may.go(may.doi_soat(), hong=hong, gia_hoi=60 if hong else 1)
+    assert _ket_khoi_phuc(kq) == ("chua-biet" if hong else "xong"), _ra(kq)
+    (tmp_path / "tat").unlink(missing_ok=True)
+    if chen_vao == "xoa ops":
+        shutil.rmtree(tmp_path / "ops")
+    elif chen_vao == "moc":
+        may.dat_csdl({**_CSDL_CU, "alembic_version (version_num)": ["moc_moi"]})
+    elif chen_vao:
+        _ghi_tep(tmp_path / chen_vao, "")
+    assert may.status() == tra_loi
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("chu_thich", ["", "restore-db-1", "CSDL 'thật' của \"trường\", đừng xoá\n$(exit) dòng hai"],
+                         ids=["trong", "dau-cua-lan-truoc", "chu-bat-ky"])
+def test_khoi_phuc_csdl_dang_mang_chu_thich_nao_thi_cau_ket_luan_cung_dung(tmp_path, chu_thich):
+    may = _MayCsdl(tmp_path)
+    _ghi_tep(tmp_path / "csdl/qlts_production/dau", chu_thich)
+    lenh = may.doi_soat()
+    assert _ket_khoi_phuc(may.go(lenh, hong="sql")) == "nguyen"
+    assert _ket_khoi_phuc(may.go(lenh, hong="mat-ket-noi")) == "xong"
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("phien, hong", [
+    pytest.param("9-khac", "", id="phien-cua-luot-truoc-con-chay"),
+    pytest.param("2-khac", "", id="phien-cua-luot-truoc-commit-ngay-sau-khi-doc-dau-cu"),
+    pytest.param("", "dau-cu", id="khong-doc-duoc-dau-cu"),
+])
+def test_khoi_phuc_chua_chac_luot_truoc_da_het_thi_luot_sau_khong_bat_dau(tmp_path, phien, hong):
+    """Cửa sổ của lượt trước đóng thì khoá nhả, mà phiên của nó có thể còn chạy. Nó COMMIT trong lúc lượt sau đang chờ khoá bảng rồi lượt
+    sau báo "còn nguyên" là sai."""
+    may = _MayCsdl(tmp_path)
+    lenh = may.doi_soat()
+    if phien:
+        _ghi_tep(tmp_path / "phien", f"{phien}\n")
+    kq = may.go(lenh, hong=hong)
+    assert _ket_khoi_phuc(kq) == "chua-bat-dau" and not (tmp_path / "nhan").exists(), _ra(kq)
+    assert not (tmp_path / "backups/restore-db.state").exists()
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("lenh", ["check", "restore", "status"])
+def test_khoi_phuc_khoa_ban_thi_chua_hoi_gi_docker(tmp_path, lenh):
+    may = _MayCsdl(tmp_path)
+    khoi_phuc = may.doi_soat()
+    (tmp_path / "goi").unlink()
+    _ghi_tep(tmp_path / "khoa-ban", "")
+    kq = may.go({"check": f"bash scripts/restore-db.sh check {_DUMP}", "restore": khoi_phuc, "status": "bash scripts/restore-db.sh status"}[lenh])
+    assert kq.returncode == 1 and "Khoá deploy đang bận" in kq.stdout and not (tmp_path / "goi").exists(), _ra(kq)
+
+
+@_can_bash_va_git
+def test_khoi_phuc_status_khi_chua_co_luot_nao(tmp_path):
+    kq = _MayCsdl(tmp_path).go("bash scripts/restore-db.sh status")
+    assert kq.returncode == 1 and "chưa lượt khôi phục nào của script này đổi gì trong CSDL" in kq.stderr, _ra(kq)
+
+
+@_can_bash_va_git
+def test_khoi_phuc_lam_dung_step_3_cua_8_1_la_xong(tmp_path):
+    """Chạy nguyên các lệnh của Step 3 rồi chạy dòng mà `check` in ra. Sổ quên dừng một dịch vụ, hay gọi sai cách, thì dừng ở đây."""
+    may = _MayCsdl(tmp_path)
+    for dich_vu in _BA_DICH_VU_GHI:
+        may.chay_dich_vu(dich_vu, f"qlts-{dich_vu}-1")
+    khoi = _step_3_cua_8_1()
+    gan = "\nBAN_SAO=prod_${DATE}_pre_cutover.dump   # lượt deploy thường: BAN_SAO=backups/pre_deploy_<giờ của lượt ấy>.sql\n"
+    assert khoi.count(gan) == 1 and "exit" not in "".join(d for d in khoi.splitlines() if not d.startswith("#")), khoi
+    kq = may.go(khoi, DATE="20260101")
+    assert kq.returncode == 0 and not list((tmp_path / "chay").iterdir()), _ra(kq)
+    assert _ket_khoi_phuc(may.go(kq.stdout.splitlines()[-1])) == "xong" and may.csdl() == _doc_ban_chup(_ban_chup(_CSDL_CU))
+
+
+@_can_bash_va_git
+def test_khoi_phuc_dien_tap_o_5_5_dung_lenh_cua_8_1_va_khong_dung_toi_csdl_chinh(tmp_path):
+    """§5.5 đo khôi phục được không và mất bao lâu: đo một lệnh khác thì kết quả ấy không nói gì về lúc lùi thật."""
+    muc = _doc(_RUNBOOK).split("\n### 5.5. ", 1)[1].split("\n# Step 2: Verify count", 1)[0].split("```bash\n", 1)[1]
+    truoc, cho_ma, sau = muc.partition('MA="<mã xác nhận mà lệnh trên in ra>"\n')
+    assert cho_ma, muc
+    may = _MayCsdl(tmp_path)
+    kq = may.go(truoc, DATE="20260101")
+    ma = re.search(r"(?m)^Mã xác nhận: (\w+)\.", kq.stdout)
+    assert ma, _ra(kq)
+    kq = may.go(f"{truoc}MA={ma[1]}\n{sau}\necho \"mat ${{RESTORE_TIME}}\"", DATE="20260101")
+    assert "KHÔI PHỤC XONG" in kq.stdout and re.search(r"(?m)^mat \d+$", kq.stdout), _ra(kq)
+    assert [may.csdl("qlts_staging"), may.csdl()] == [_doc_ban_chup(_ban_chup(b)) for b in (_CSDL_CU, _CSDL_MOI)]
 
 
 @_can_bash_va_git
@@ -7446,127 +7805,37 @@ def test_doi_ban_step_5b_cua_8_1_ap_dung_anh_nginx(tmp_path, gan, rc_ap, ap):
     assert (_doc(tmp_path / "ap").split() if (tmp_path / "ap").exists() else None) == (ap and ["ten-mien", ap]), _ra(kq)
 
 
-@_can_bash_va_git
-@pytest.mark.parametrize("hong", ["treo", "phien-9999-commit", "phien-18-treo"], ids=["docker-treo", "phien-chay-mai", "docker-treo-sat-han"])
-def test_doi_ban_hoi_lai_csdl_khong_qua_5_phut_nhu_da_hua(tmp_path, hong):
-    """Docker treo mà câu hỏi không có hạn, hay có hạn quá dài, thì người trực ngồi trước một màn hình đứng im trong lúc ứng dụng đang dừng.
-    Lâu nhất là khi nó treo từ sau câu thứ chín: câu thứ mười bắt đầu ở giây 225, ngay trước hạn 230, rồi mới bị cắt."""
-    kq = _chay_step_3(tmp_path, hong=hong)
-    assert _ket_cua_step_3(tmp_path, kq) == "chua-biet" and "tối đa 5 phút" in kq.stdout, _ra(kq)
-    assert not (tmp_path / "hoi-khong-han").exists(), f"câu hỏi không có hạn: {_doc(tmp_path / 'hoi-khong-han')}"
-    giay = int(_doc(tmp_path / "het-gio")) - int(_doc(tmp_path / "luc-hua"))
-    assert 230 <= giay <= 300, f"hỏi mất {giay} giây"
-
-
-@_can_bash_va_git
-def test_doi_ban_docker_treo_tu_dau_thi_step_3_dung_som_va_chua_dung_toi_csdl(tmp_path):
-    """Hai câu hỏi trước lúc khôi phục cũng phải có hạn."""
-    _ghi_tep(tmp_path / "treo", "")
-    kq = _chay_step_3(tmp_path)
-    assert kq.returncode == 1 and "CHƯA BẮT ĐẦU" in kq.stdout and not (tmp_path / "nhan").exists(), _ra(kq)
-    assert not (tmp_path / "hoi-khong-han").exists(), f"câu hỏi không có hạn: {_doc(tmp_path / 'hoi-khong-han')}"
-    assert int(_doc(tmp_path / "het-gio")) <= 150, f"đợi {_doc(tmp_path / 'het-gio').strip()} giây mới nói"
-
-
-@_can_bash_va_git
-@pytest.mark.parametrize("hong", ["tat", "tat-truoc-commit"])
-def test_doi_ban_luot_khac_da_khoi_phuc_sau_thi_luot_truoc_khong_duoc_bao_la_con_nguyen(tmp_path, hong):
-    """Lượt trước hỏi không ra, cửa sổ đóng và khoá nhả. Lượt sau khôi phục trọn rồi mở ứng dụng. Lúc này lượt trước hỏi lại mà nghe là còn
-    nguyên thì nó khôi phục thêm lần nữa, xoá hết những gì người dùng vừa nhập."""
-    truoc = _chay_step_3(tmp_path, hong=hong)
-    assert _ket_cua_step_3(tmp_path, truoc) == "chua-biet", _ra(truoc)
-    (tmp_path / "tat").unlink()
-    assert _ket_cua_step_3(tmp_path, _chay_step_3(tmp_path)) == "xong"
-    assert _hoi_lai(tmp_path, truoc) == ["luot-khac"]
-
-
-@_can_bash_va_git
-@pytest.mark.parametrize("hong", ["", "tat"], ids=["da-bao-xong", "chua-biet"])
-@pytest.mark.parametrize("chen_vao, tra_loi", [
-    pytest.param("", "xong", id="khong-ai-chen-vao"),
-    pytest.param("backups/deploy_sau.trang-thai", "luot-khac", id="luot-deploy"),
-    pytest.param("ops/last-switch", "luot-khac", id="luot-doi-ban"),
-    pytest.param("xoa ops", "luot-khac", id="khong-do-duoc"),
-])
-def test_doi_ban_khoa_da_nha_ma_co_luot_khac_chen_vao_thi_dau_con_nguyen_cung_khong_duoc_tin(tmp_path, chen_vao, tra_loi, hong):
-    """Một lượt deploy hay đổi bản đổi được lược đồ mà không đụng tới chú thích của CSDL. Dấu còn nguyên thì chỉ nói chưa ai khôi phục đè lên."""
-    kq = _chay_step_3(tmp_path, hong=hong)
-    assert _ket_cua_step_3(tmp_path, kq) == ("chua-biet" if hong else "xong"), _ra(kq)
-    if chen_vao == "xoa ops":
-        shutil.rmtree(tmp_path / "ops")
-    elif chen_vao:
-        _ghi_tep(tmp_path / chen_vao, "")
-    assert _hoi_lai(tmp_path, kq) == [tra_loi]
-
-
-@_can_bash_va_git
-@pytest.mark.parametrize("chu_thich", ["", "khoi-phuc-1", "CSDL 'thật' của \"trường\", đừng xoá\n$(exit) dòng hai"],
-                         ids=["trong", "dau-cua-lan-truoc", "chu-bat-ky"])
-def test_doi_ban_csdl_dang_mang_chu_thich_nao_thi_cau_ket_luan_cung_dung(tmp_path, chu_thich):
-    _ghi_tep(tmp_path / "chu-thich", chu_thich)
-    kq = _chay_step_3(tmp_path, hong="psql")
-    assert _ket_cua_step_3(tmp_path, kq) == "nguyen", _ra(kq)
-    kq = _chay_step_3(tmp_path, hong="mat-ket-noi")
-    assert _ket_cua_step_3(tmp_path, kq) == "xong", _ra(kq)
-
-
-@_can_bash_va_git
-@pytest.mark.parametrize("tep, than", [
-    pytest.param("phien", "9-khac", id="phien-cua-luot-truoc-con-chay"),
-    pytest.param("phien", "1-khac", id="phien-cua-luot-truoc-commit-ngay-sau-khi-doc-dau-cu"),
-    pytest.param("tat", "", id="khong-hoi-duoc-csdl"),
-    pytest.param("tat-mot-lan", "", id="khong-doc-duoc-dau-cu"),
-])
-def test_doi_ban_chua_chac_luot_khoi_phuc_truoc_da_het_thi_luot_sau_khong_bat_dau(tmp_path, tep, than):
-    """Cửa sổ của lượt trước đóng thì khoá nhả, mà phiên của nó có thể còn chạy. Nó COMMIT trong lúc lượt sau đang chờ khoá bảng rồi lượt
-    sau báo "còn nguyên" là sai."""
-    _ghi_tep(tmp_path / tep, than)
-    kq = _chay_step_3(tmp_path)
-    assert kq.returncode != 0 and "CHƯA BẮT ĐẦU" in kq.stdout and "làm lại TỪ ĐẦU" in kq.stdout and not (tmp_path / "nhan").exists(), _ra(kq)
-    assert not (tmp_path / "di-tiep").exists() and "KHÔI PHỤC" not in kq.stdout, _ra(kq)
-
-
-@_can_bash_va_git
-def test_doi_ban_khoa_ban_thi_buoc_khoi_phuc_csdl_chua_dung_toi_csdl(tmp_path):
-    kq = _chay_step_3(tmp_path, khoa_ban=True)
-    assert kq.returncode != 0 and "Khoá deploy đang bận" in kq.stdout and not (tmp_path / "goi").exists(), _ra(kq)
-    assert not (tmp_path / "di-tiep").exists()
-
-
 @_can_khoa_that
 def test_doi_ban_dong_lay_khoa_go_lai_trong_cua_so_dang_giu_khoa_van_duoc(tmp_path):
-    """Step 3 chạy ngay trong cửa sổ đã chạy Step 0. Cửa sổ khác thì phải bị chặn. Dòng cuối giữ cho cửa sổ đầu còn sống: không có nó
-    thì bash thay luôn mình bằng lệnh đứng cuối, tức là cửa sổ đang giữ khoá đã đóng."""
-    dong = _lenh_dau(_step_3_cua_8_1()).replace("/run/lock/qlts-deploy.lock", str(tmp_path / "khoa"))
-    kq = subprocess.run([_BASH, "-c", f'{dong}\n{dong}\necho giu-duoc\nbash -c "$1; echo chen-duoc"\necho cua-so-dau-con-song', "x", dong],
+    """Cửa sổ đang giữ khoá chạy lại dòng ấy, hay chạy một script có dòng ấy, thì vẫn đi tiếp. Cửa sổ khác thì phải bị chặn. Dòng cuối giữ
+    cho cửa sổ đầu còn sống: không có nó thì bash thay luôn mình bằng lệnh đứng cuối, tức là cửa sổ đang giữ khoá đã đóng."""
+    khoa, dong = str(tmp_path / "khoa"), _lenh_dau(_step_0_cua_8_1())
+    dong = dong.replace("/run/lock/qlts-deploy.lock", khoa)
+    kq = subprocess.run([_BASH, "-c", f'{dong}\n{dong}\nbash -c "$1; echo giu-duoc"\n(exec 9>&-; bash -c "$1; echo chen-duoc")\necho cua-so-dau-con-song', "x", dong],
                         capture_output=True, text=True, timeout=30)
     assert "giu-duoc" in kq.stdout and "Khoá deploy đang bận" in kq.stdout and "chen-duoc" not in kq.stdout, _ra(kq)
     assert "cua-so-dau-con-song" in kq.stdout, _ra(kq)
 
 
 @_can_khoa_that
-def test_doi_ban_dong_lay_khoa_go_lai_khong_co_luc_nao_nha_khoa(tmp_path):
-    """Một lượt khác đang đứng chờ đúng khoá ấy: khoá hở ra dù chỉ một chốc là nó chen vào."""
-    khoa, dong = str(tmp_path / "khoa"), _lenh_dau(_step_3_cua_8_1())
-    lenh = dong.replace("/run/lock/qlts-deploy.lock", khoa)
-    with subprocess.Popen([_BASH, "-c", f"{lenh}\necho giu\nread -r\n{lenh}\necho giu-lai\nread -r"], stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, text=True) as cua_so:
+def test_khoi_phuc_chay_trong_cua_so_dang_giu_khoa_khong_co_luc_nao_nha_khoa(tmp_path):
+    """Một lượt khác đang đứng chờ đúng khoá ấy: khoá hở ra dù chỉ một chốc là nó chen vào, và ghi mới lọt vào giữa `check` và `restore`."""
+    may = _MayCsdl(tmp_path)
+    (tmp_path / "bin/flock").unlink()
+    khoa, dong = (tmp_path / "khoa").as_posix(), _lenh_dau(_step_0_cua_8_1())
+    lenh = (f'export MAY="$PWD" PATH="$PWD/bin:$PATH"\n{dong.replace("/run/lock/qlts-deploy.lock", khoa)}\necho giu\nread -r\n'
+            f'bash scripts/restore-db.sh check {_DUMP} > ra-check\nbash -c "$(tail -n 1 ra-check)" > ra-restore\necho "$?"\nread -r')
+    with subprocess.Popen([_BASH, "-c", lenh], cwd=str(tmp_path), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                          env={**os.environ, "HONG": "", "GIA_HOI": "1"}) as cua_so:
         assert cua_so.stdout.readline() == "giu\n"
         with subprocess.Popen(["flock", khoa, "touch", str(tmp_path / "chen-vao")]) as cho:
             time.sleep(1)  # cho nó kịp đứng vào hàng chờ khoá
             print(file=cua_so.stdin, flush=True)
-            assert cua_so.stdout.readline() == "giu-lai\n", "dòng ấy gõ lại trong cửa sổ đang giữ khoá mà không giữ được khoá"
+            assert cua_so.stdout.readline() == "0\n", _doc(tmp_path / "ra-check")
             time.sleep(1)
             assert cho.poll() is None and not (tmp_path / "chen-vao").exists(), "khoá đã nhả ra giữa chừng"
             print(file=cua_so.stdin, flush=True)
             assert cho.wait(30) == 0  # cửa sổ đóng thì khoá mới nhả
-
-
-def test_dien_tap_khoi_phuc_o_5_5_dung_nguyen_lenh_cua_8_1():
-    """§5.5 đo khôi phục được không và mất bao lâu: đo một lệnh khác thì kết quả ấy không nói gì về lúc lùi thật."""
-    lenh = re.findall(r"(?ms)^DAU=[^\n]*|^\( set -o pipefail.*?^\) \|\| \{", _doc(_RUNBOOK))
-    o_5_5 = [doan.replace("${DB_USER}", "${POSTGRES_USER:-qlts}").replace("${STAGING_DB}", "${POSTGRES_DB:-qlts_production}") for doan in lenh[:2]]
-    assert len(lenh) == 4 and o_5_5 == lenh[2:], lenh
 
 
 def _chuyen_han_sang_tag(may, tu: str, sang: str) -> None:
