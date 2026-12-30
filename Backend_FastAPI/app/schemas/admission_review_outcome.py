@@ -60,10 +60,12 @@ class CapIn(BaseModel):
 
 class PaperOnlyIn(BaseModel):
     """Ngành có trên giấy mà phần mềm không còn học vụ của năm. Tên: gộp khoảng trắng, một dạng chữ có dấu ⇒ hai cách gõ của cùng một tên
-    không thành hai dòng."""
+    không thành hai dòng. ``offering_academic_info_id``: học vụ gốc của dòng (``PaperOnlyOut``), số vẫn lưu theo học vụ ấy; ``null`` ở dòng
+    ghi theo tên. Bắt buộc có khoá: bỏ sót mà hiểu ngầm là ``null`` thì mất học vụ gốc."""
 
     major_label: str
     max_admissions: int = Field(..., ge=0, le=CAP_MAX)
+    offering_academic_info_id: Optional[int] = Field(..., ge=1, le=INT4_MAX)
 
     model_config = ConfigDict(extra="forbid")
 
@@ -211,8 +213,8 @@ class CapRowOut(MajorRefOut):
 
 
 class PaperOnlyOut(BaseModel):
-    """``from_removed_major``: số đã nhập theo học vụ mà học vụ ấy nay không còn hợp lệ; tên điền sẵn, lưu lại là thành dòng theo tên.
-    ``offering_academic_info_id``: học vụ gốc của dòng ấy, ``null`` ở dòng nhập theo tên. Trong một danh sách không có hai tên trùng nhau."""
+    """``from_removed_major``: số đã nhập theo học vụ mà học vụ ấy nay không còn hợp lệ; tên điền sẵn. ``offering_academic_info_id``: học vụ
+    gốc của dòng ấy, phải gửi lại cùng số; ``null`` ở dòng nhập theo tên. Trong một danh sách không có hai tên trùng nhau."""
 
     major_label: str
     max_admissions: int

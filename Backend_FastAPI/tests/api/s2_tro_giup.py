@@ -204,19 +204,29 @@ async def so_giay(client, h, sid: int) -> dict:
 
 
 async def luu_so(
-    client, h, sid: int, *, hoc_vu: Optional[Mapping[int, int]] = None, theo_ten: Iterable[Tuple[str, int]] = (),
-    version: Optional[int] = None,
+    client, h, sid: int, *, hoc_vu: Optional[Mapping[int, int]] = None, theo_ten: Iterable[tuple] = (), version: Optional[int] = None,
 ):
-    """Thay toàn bộ số trên giấy; ``version`` bỏ trống ⇒ phiên bản đang có."""
+    """Thay toàn bộ số trên giấy. ``theo_ten``: (tên, số) của dòng ghi theo tên, hoặc (tên, số, học vụ gốc). ``version`` bỏ trống ⇒ phiên bản
+    đang có."""
     return await client.put(
         f"{P}/{sid}/caps",
         headers=h,
         json={
             "version": await phien_ban(sid) if version is None else version,
             "caps": [{"offering_academic_info_id": ai, "max_admissions": n} for ai, n in (hoc_vu or {}).items()],
-            "paper_only": [{"major_label": ten, "max_admissions": n} for ten, n in theo_ten],
+            "paper_only": [
+                {"major_label": ten, "max_admissions": n, "offering_academic_info_id": goc[0] if goc else None} for ten, n, *goc in theo_ten
+            ],
         },
     )
+
+
+def nhu_man(man: Mapping) -> dict:
+    """Tham số của :func:`luu_so` khi mở màn nhập số ra rồi bấm lưu, không sửa gì."""
+    return {
+        "hoc_vu": {r["offering_academic_info_id"]: r["max_admissions"] for r in man["rows"] if r["max_admissions"] is not None},
+        "theo_ten": [(p["major_label"], p["max_admissions"], p["offering_academic_info_id"]) for p in man["paper_only"]],
+    }
 
 
 async def bo_em(client, h, sid: int, pid: int, *, dua_nham: Optional[bool] = None) -> dict:

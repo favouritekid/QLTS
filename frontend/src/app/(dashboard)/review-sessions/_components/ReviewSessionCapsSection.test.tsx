@@ -175,7 +175,7 @@ describe("thẻ số em — soạn", () => {
         { offering_academic_info_id: 41, max_admissions: 5 },
         { offering_academic_info_id: 57, max_admissions: 0 },
       ],
-      paper_only: [{ major_label: "Ngành trên giấy", max_admissions: 2 }],
+      paper_only: [{ major_label: "Ngành trên giấy", max_admissions: 2, offering_academic_info_id: null }],
     })
     await waitFor(() => expect(screen.queryByTestId("so-em-soan")).toBeNull())
   })
@@ -425,7 +425,7 @@ describe("mốc và câu lỗi ở thẻ số em", () => {
     expect(than[0]).toEqual({
       version: 2,
       caps: [],
-      paper_only: [{ major_label: ten, max_admissions: 7 }],
+      paper_only: [{ major_label: ten, max_admissions: 7, offering_academic_info_id: 41 }],
     })
   })
 })

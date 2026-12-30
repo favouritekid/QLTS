@@ -30,7 +30,8 @@ export function inListText(inList: number, removed: number): string {
 }
 export const PAPER_TITLE = "Ngành khác trên giấy"
 export const PAPER_NOTE = "Dành cho ngành có trên Quyết định mà phần mềm không còn."
-export const PAPER_FROM_REMOVED = "Ngành này không còn hợp lệ, lưu lại sẽ thành dòng ghi theo tên."
+/** [ĐX] */
+export const PAPER_FROM_REMOVED = "Ngành này không còn hợp lệ. Số vẫn được giữ và vẫn cộng vào tổng."
 export function totalsText(t: CapTotals): string {
   const base = `Cộng ${t.paper_total} em, danh sách có ${t.member_count} em, đã bỏ có lý do ${t.removed_counted} em`
   return t.removed_as_mistake > 0 ? `${base} và ${t.removed_as_mistake} em đưa nhầm, không tính.` : `${base}.`

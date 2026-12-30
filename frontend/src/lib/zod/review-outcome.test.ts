@@ -55,7 +55,7 @@ describe("số em trên Quyết định cũ", () => {
 })
 
 describe("thân gửi đi", () => {
-  const SO = { version: 2, caps: [{ offering_academic_info_id: 41, max_admissions: 3 }], paper_only: [{ major_label: "Kế toán", max_admissions: 0 }] }
+  const SO = { version: 2, caps: [{ offering_academic_info_id: 41, max_admissions: 3 }], paper_only: [{ major_label: "Kế toán", max_admissions: 0, offering_academic_info_id: null }] }
   const DAU = { version: 2, as_mistake: true, reason: "lý do" }
 
   it("đối chứng: thân đúng gửi được; hai danh sách rỗng = xoá hết", () => {
@@ -77,12 +77,18 @@ describe("thân gửi đi", () => {
 
   it.each<[number, boolean]>([[-1, false], [0, true], [9999, true], [10000, false], [1.5, false]])("số em %s ⇒ gửi được: %s", (so, mong) => {
     expect(duoc(capsPutBodySchema, { ...SO, caps: [{ offering_academic_info_id: 41, max_admissions: so }] })).toBe(mong)
-    expect(duoc(capsPutBodySchema, { ...SO, paper_only: [{ major_label: "Kế toán", max_admissions: so }] })).toBe(mong)
+    expect(duoc(capsPutBodySchema, { ...SO, paper_only: [{ ...SO.paper_only[0], max_admissions: so }] })).toBe(mong)
   })
 
   it("tên ngành đếm sau khi gộp khoảng trắng, như máy chủ", () => {
-    const ten = (major_label: string) => duoc(capsPutBodySchema, { ...SO, paper_only: [{ major_label, max_admissions: 1 }] })
+    const ten = (major_label: string) => duoc(capsPutBodySchema, { ...SO, paper_only: [{ ...SO.paper_only[0], major_label }] })
     expect([ten("   "), ten("ạ".repeat(255)), ten("ạ".repeat(256)), ten(`  ${"a".repeat(200)}${" ".repeat(100)}b  `)]).toEqual([false, true, false, true])
+  })
+
+  it("ngành gốc của dòng theo tên: null hoặc một mã", () => {
+    const goc = (offering_academic_info_id: unknown) =>
+      duoc(capsPutBodySchema, { ...SO, paper_only: [{ ...SO.paper_only[0], offering_academic_info_id }] })
+    expect([goc(null), goc(41), goc(0), goc("41")]).toEqual([true, true, false, false])
   })
 
   it("lý do sửa dấu: 1 tới 500 ký tự sau khi cắt khoảng trắng", () => {

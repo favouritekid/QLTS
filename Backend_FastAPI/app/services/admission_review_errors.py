@@ -410,11 +410,12 @@ def run_input_outdated() -> ReviewConflict:
 
 
 # ── S2 — số em trên Quyết định cũ, dấu "đưa nhầm" ───────────────────────────────────────────────────────────────────────
-def review_cap_duplicate(offering_academic_info_ids: Iterable[int], major_labels: Iterable[str]) -> ReviewValidationError:
-    """400 — lưu số em: một học vụ, hoặc một tên ngành (không phân biệt hoa thường), xuất hiện nhiều lần."""
+def review_cap_duplicate(offering_academic_info_ids: Iterable[int], paper_only_rows: Iterable[int]) -> ReviewValidationError:
+    """400 — lưu số em: một học vụ, hoặc một tên ngành (không phân biệt hoa thường), xuất hiện nhiều lần. ``paper_only_rows``: vị trí, đếm từ
+    0, của mọi dòng ``paper_only`` có tên trùng; không trả lại chữ người dùng đã gõ."""
     return ReviewValidationError(
         REVIEW_CAP_DUPLICATE,
-        {"offering_academic_info_ids": _ids(offering_academic_info_ids), "major_labels": sorted(set(major_labels))},
+        {"offering_academic_info_ids": _ids(offering_academic_info_ids), "paper_only_rows": sorted(paper_only_rows)},
     )
 
 

@@ -153,7 +153,7 @@ def _than():
     return {
         o.CapsPutIn: {"version", "caps", "paper_only"},
         o.CapIn: {"offering_academic_info_id", "max_admissions"},
-        o.PaperOnlyIn: {"major_label", "max_admissions"},
+        o.PaperOnlyIn: {"major_label", "max_admissions", "offering_academic_info_id"},
         chon.SelectionClearIn: {"question", "supersedes_id"},
         chon.AdjustmentPut: {"kind", "choice_id", "note", "based_on_run_id", "based_on_row_hash", "supersedes_id"},
         chon.AdjustmentClearIn: {"supersedes_id"},
@@ -178,19 +178,31 @@ def test_giao_dien_cu_khong_gui_dau_dua_nham_van_bo_em_duoc():
     assert MemberRemoveIn(reason="Lý do giả", version=2).as_mistake is False
 
 
-@pytest.mark.parametrize("go, luu", [("  Đông   y ", "Đông y"), ("Y\u0323 ho\u0323c", "\u1ef4 h\u1ecdc"), ("A\t\nB", "A B")])
-def test_ten_nganh_tren_giay_gop_khoang_trang_va_mot_dang_chu_co_dau(go, luu):
+def _dong_giay(**doi):
+    """Một dòng "ngành khác trên giấy" đủ khoá: thiếu khoá thì ca từ chối nào cũng đỏ vì khoá ấy, không vì điều đang thử."""
     from app.schemas.admission_review_outcome import PaperOnlyIn
 
-    assert PaperOnlyIn(major_label=go, max_admissions=1).major_label == luu
+    return PaperOnlyIn(**{"major_label": "A", "max_admissions": 1, "offering_academic_info_id": None, **doi})
+
+
+@pytest.mark.parametrize("go, luu", [("  Đông   y ", "Đông y"), ("Y\u0323 ho\u0323c", "\u1ef4 h\u1ecdc"), ("A\t\nB", "A B")])
+def test_ten_nganh_tren_giay_gop_khoang_trang_va_mot_dang_chu_co_dau(go, luu):
+    assert _dong_giay(major_label=go).major_label == luu
 
 
 @pytest.mark.parametrize("ten", ["", "   ", "x" * 256])
 def test_ten_nganh_tren_giay_1_toi_255_ky_tu(ten):
-    from app.schemas.admission_review_outcome import PaperOnlyIn
-
     with pytest.raises(ValidationError):
-        PaperOnlyIn(major_label=ten, max_admissions=1)
+        _dong_giay(major_label=ten)
+
+
+@pytest.mark.parametrize("hoc_vu, nhan", [(None, True), (1, True), (2_147_483_647, True), (0, False), (2_147_483_648, False)])
+def test_hoc_vu_goc_cua_dong_tren_giay_la_null_hoac_so_cot_nhan_duoc(hoc_vu, nhan):
+    if nhan:
+        assert _dong_giay(offering_academic_info_id=hoc_vu).offering_academic_info_id == hoc_vu
+    else:
+        with pytest.raises(ValidationError):
+            _dong_giay(offering_academic_info_id=hoc_vu)
 
 
 def _dong_theo_ten(theo_ten=(), da_xoa=()):
@@ -223,12 +235,11 @@ def _dong_theo_ten(theo_ten=(), da_xoa=()):
 )
 def test_ten_dien_san_cua_nganh_da_xoa_khong_trung_va_gui_lai_duoc(theo_ten, da_xoa, mong):
     """Cổng lưu từ chối hai tên trùng nhau: điền sẵn tên trùng là khoá cả màn nhập. Tên điền sẵn phải đúng dạng mà cổng lưu sẽ lưu."""
-    from app.schemas.admission_review_outcome import PaperOnlyIn
     from app.services.admission_review_caps_service import duplicate_caps
 
     ten = [dong["major_label"] for dong in _dong_theo_ten(theo_ten, da_xoa)]
     assert ten == mong and duplicate_caps([], ten) == ([], [])
-    assert [PaperOnlyIn(major_label=t, max_admissions=1).major_label for t in ten] == ten
+    assert [_dong_giay(major_label=t).major_label for t in ten] == ten
 
 
 def test_dong_cua_nganh_da_xoa_kem_hoc_vu_goc_dong_theo_ten_thi_khong():
@@ -238,16 +249,14 @@ def test_dong_cua_nganh_da_xoa_kem_hoc_vu_goc_dong_theo_ten_thi_khong():
 
 
 def test_ten_nganh_tren_giay_dem_do_dai_sau_khi_gop_khoang_trang():
-    from app.schemas.admission_review_outcome import PaperOnlyIn
-
-    assert len(PaperOnlyIn(major_label=" " * 50 + "x" * 255, max_admissions=1).major_label) == 255
+    assert len(_dong_giay(major_label=" " * 50 + "x" * 255).major_label) == 255
 
 
 @pytest.mark.parametrize("so, nhan", [(0, True), (9999, True), (-1, False), (10000, False)])
 def test_so_em_tren_giay_tu_0_toi_9999(so, nhan):
-    from app.schemas.admission_review_outcome import CapIn, PaperOnlyIn
+    from app.schemas.admission_review_outcome import CapIn
 
-    for dung in (lambda: CapIn(offering_academic_info_id=1, max_admissions=so), lambda: PaperOnlyIn(major_label="A", max_admissions=so)):
+    for dung in (lambda: CapIn(offering_academic_info_id=1, max_admissions=so), lambda: _dong_giay(max_admissions=so)):
         if nhan:
             assert dung().max_admissions == so
         else:
@@ -260,7 +269,7 @@ def test_moi_danh_sach_so_tren_giay_toi_da_500_dong():
 
     def _gui(so_dong, ten):
         goc = {"version": 1, "caps": [], "paper_only": []}
-        dong = {"caps": {"offering_academic_info_id": 1, "max_admissions": 1}, "paper_only": {"major_label": "A", "max_admissions": 1}}
+        dong = {"caps": {"offering_academic_info_id": 1, "max_admissions": 1}, "paper_only": _dong_giay().model_dump()}
         return CapsPutIn(**{**goc, ten: [dong[ten]] * so_dong})
 
     for ten in ("caps", "paper_only"):

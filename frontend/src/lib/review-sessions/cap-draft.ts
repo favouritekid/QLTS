@@ -4,8 +4,9 @@
  * Bản soạn chỉ giữ THỨ NGƯỜI DÙNG ĐÃ SỬA; ô và dòng chưa đụng tới đọc từ bản `caps` mới nhất. Nhờ vậy số người khác vừa thêm vẫn
  * hiện ra sau khi tải lại và được gửi lại nguyên, không bị xoá lặng lẽ.
  *
- * Số của một ngành đi theo MÃ học vụ chứ không theo chỗ nó đang nằm: ngành bị xoá khỏi danh mục thì máy chủ chuyển số sang dòng ghi theo
- * tên, khôi phục thì trả về ô của ngành. Số đã gõ, số đã bỏ ở chỗ này phải còn nguyên khi ngành chuyển sang chỗ kia.
+ * Số của một ngành đi theo MÃ học vụ chứ không theo chỗ nó đang nằm: ngành bị xoá khỏi danh mục thì số hiện ở dòng ghi theo tên, khôi
+ * phục thì về lại ô của ngành. Số đã gõ, số đã bỏ ở chỗ này phải còn nguyên khi ngành chuyển sang chỗ kia. Thân gửi luôn kèm mã ấy: thiếu
+ * nó thì lưu xong số chỉ còn là một dòng theo tên, và người đang soạn số của chính ngành ấy gửi thành hai số.
  */
 import { newDraftId } from "@/lib/review-sessions/draft-id"
 import type { WriteError } from "@/lib/review-sessions/member-messages"
@@ -147,7 +148,21 @@ export interface PaperDraftRow extends PaperText {
     /** số của một ngành không còn trong danh mục; người dùng chưa đặt tên nên tên do phần mềm điền */
     | { kind: "major"; majorId: number }
     | { kind: "own" }
+  /** ngành mà số ở dòng này thuộc về, gửi kèm khi lưu; `null` = dòng chỉ ghi theo tên */
+  majorId: number | null
   fromRemovedMajor: boolean
+}
+
+const hasOldName = (own: OwnPaperRow) => own.from !== null && normalizeLabel(own.label) === normalizeLabel(own.from.label)
+
+/**
+ * Dòng đã đổi tên rồi gõ lại đúng tên cũ thì số lại thuộc về ngành ấy, trừ khi người dùng đã nhập số khác cho ngành. Mỗi ngành chỉ một
+ * dòng: hai dòng cùng mang một mã thì máy chủ từ chối cả bản.
+ */
+function majorOfOwnRow(draft: CapDraft, own: OwnPaperRow): number | null {
+  if (own.from === null || !draft.dropped.includes(own.from.majorId)) return null
+  const id = own.from.majorId
+  return draft.paperOwn.find((r) => r.from?.majorId === id && hasOldName(r))?.id === own.id ? id : null
 }
 
 const catalogIds = (caps: ReviewCaps) =>
@@ -170,6 +185,7 @@ export function paperDraftRows(caps: ReviewCaps, draft: CapDraft): PaperDraftRow
       source: { kind: "own" },
       label: own.label,
       count: own.count,
+      majorId: majorOfOwnRow(draft, own),
       fromRemovedMajor: own.from !== null && !inCatalog.has(own.from.majorId),
     })
   /** Mọi dòng của một ngành đứng liền nhau: đổi tên một dòng thì nó ở nguyên chỗ đang gõ. */
@@ -177,7 +193,7 @@ export function paperDraftRows(caps: ReviewCaps, draft: CapDraft): PaperDraftRow
     placed.add(majorId)
     for (const own of draft.paperOwn) if (own.from?.majorId === majorId) placeOwn(own)
     if (count === undefined || draft.dropped.includes(majorId)) return
-    rows.push({ id: majorRowId(draft, majorId), source: { kind: "major", majorId }, label, count, fromRemovedMajor: true })
+    rows.push({ id: majorRowId(draft, majorId), source: { kind: "major", majorId }, label, count, majorId, fromRemovedMajor: true })
   }
 
   const savedLabels = new Set<string>()
@@ -196,12 +212,14 @@ export function paperDraftRows(caps: ReviewCaps, draft: CapDraft): PaperDraftRow
       source: { kind: "saved", key },
       label: own?.label ?? key,
       count: own?.count ?? String(p.max_admissions),
+      majorId: null,
       fromRemovedMajor: p.from_removed_major,
     })
   }
   // Dòng đã sửa mà người khác vừa xoá: giữ chữ đã gõ.
   for (const [key, own] of Object.entries(draft.paperEdits)) {
-    if (!savedLabels.has(key)) rows.push({ id: `luu:${key}`, source: { kind: "saved", key }, ...own, fromRemovedMajor: false })
+    if (savedLabels.has(key)) continue
+    rows.push({ id: `luu:${key}`, source: { kind: "saved", key }, ...own, majorId: null, fromRemovedMajor: false })
   }
   // Ngành không có dòng ở máy chủ: số đã gõ mà ngành đã rời danh mục, và dòng đã đổi tên.
   const rest = [...Object.keys(draft.typed).map(Number), ...draft.paperOwn.flatMap((r) => (r.from === null ? [] : [r.from.majorId]))]
@@ -326,7 +344,7 @@ export function buildCapsPlan(caps: ReviewCaps, draft: CapDraft, version: number
     else if (codePointLength(label) > CAP_LABEL_MAX_LENGTH) paperErrors[r.id] = "label_too_long"
     else if (v.kind === "empty") paperErrors[r.id] = "count_missing"
     else if ((seen.get(key) ?? 0) > 1) paperErrors[r.id] = "duplicate"
-    else paper.push({ major_label: label, max_admissions: v.value })
+    else paper.push({ major_label: label, max_admissions: v.value, offering_academic_info_id: r.majorId })
   }
 
   return {
@@ -372,14 +390,18 @@ function majorConflicts(caps: ReviewCaps, draft: CapDraft): CapConflict[] {
     const renamed = draft.paperOwn.filter((r) => r.from?.majorId === id)
     const label = labels.get(id) ?? renamed[0]?.from?.label ?? draft.names[id] ?? `#${id}`
     const row = { id: `nganh:${id}`, target: major ?? label, saved: before }
+    const asSaved = (count: string) => {
+      const v = parseCap(count)
+      return (v.kind === "ok" && v.value === before) || (v.kind === "empty" && before === null)
+    }
     if (draft.dropped.includes(id)) {
+      if (renamed.length === 1 && majorOfOwnRow(draft, renamed[0]) === id && asSaved(renamed[0].count)) return []
       // Dòng đã đổi tên: số của ngành nay nằm ở dòng ấy.
       if (renamed.length > 0) return [{ ...row, mine: renamed.map(paperText).join("; ") }]
       return before === null ? [] : [{ ...row, mine: major === undefined ? null : "" }]
     }
     const count = draft.typed[id] ?? ""
-    const v = parseCap(count)
-    if ((v.kind === "ok" && v.value === before) || (v.kind === "empty" && before === null)) return []
+    if (asSaved(count)) return []
     return [{ ...row, mine: major === undefined ? paperText({ label, count }) : count }]
   })
 }

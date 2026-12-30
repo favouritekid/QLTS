@@ -70,8 +70,8 @@ HOP_DONG_5 = [
      {"reason_code": "review_export_not_ready"}),
     ("s1_dau_vao_da_doi", e.run_input_outdated, 409, "RUN_INPUT_OUTDATED", {"reason_code": "run_input_outdated"}),
     # ── S2: số em trên Quyết định cũ, dấu "đưa nhầm" ──
-    ("s2_so_tren_giay_trung_nganh", lambda: e.review_cap_duplicate([7, 5, 7], ["Đông y"]), 400, "VALIDATION_ERROR",
-     {"reason_code": "review_cap_duplicate", "offering_academic_info_ids": [5, 7], "major_labels": ["Đông y"]}),
+    ("s2_so_tren_giay_trung_nganh", lambda: e.review_cap_duplicate([7, 5, 7], [2, 0]), 400, "VALIDATION_ERROR",
+     {"reason_code": "review_cap_duplicate", "offering_academic_info_ids": [5, 7], "paper_only_rows": [0, 2]}),
     ("s2_so_tren_giay_sai_nganh", lambda: e.review_cap_bad_member([9, 4], 2026), 400, "VALIDATION_ERROR",
      {"reason_code": "review_cap_bad_member", "offering_academic_info_ids": [4, 9]}),
     ("s2_dau_khong_phai_lan_bo_gan_nhat", e.member_mark_not_latest, 409, "MEMBER_MARK_NOT_LATEST",
