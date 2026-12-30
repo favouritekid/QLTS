@@ -3,7 +3,7 @@
 cuối, của số trên giấy, và của cạnh mở bảng chỉ tiêu. Tầng chủ sở hữu = trigger CSDL: bắt mọi đường ghi, kể cả SQL tay. Dịch vụ kiểm
 trước để trả lỗi nghiệp vụ rõ (lớp phụ).
 
-Năm trigger MỚI, năm hàm RIÊNG:
+Sáu trigger MỚI; năm cái đầu có hàm RIÊNG:
 
 * ``admission_quota_table`` — ``BEFORE UPDATE`` (:data:`SQLSTATE_QUOTA_TABLE_UNLOCK`): bảng rời ``locked`` thì năm ấy không được còn lần
   xét ``locked``. Đầu kia của cùng bất biến nằm ở trigger lần xét (khoá lần xét thì bảng phải đang khoá); cả hai xin cùng một khoá năm
@@ -17,8 +17,8 @@ Năm trigger MỚI, năm hàm RIÊNG:
   trúng; giữ được dòng hồ sơ của mọi em và hồ sơ đúng năm của lần xét; không em nào đang giữ chỗ ở lần xét khác); ``locked`` → ``draft``
   đòi bộ ba mở khoá mới và ``version + 1``, và đó là chỗ DUY NHẤT ghi được bộ ba ấy; đang ``locked`` thì không sửa cột nào khác, không huỷ.
   "Không gì đổi từ lúc đề xuất" gồm cả dấu chỉ tiêu từng ngành, tính lại từ bảng học vụ bằng đúng công thức của
-  ``admission_quota_table_service.quota_fingerprint_of`` (có ca khoá hai bên): bảng khoá thì trigger chặn thêm và sửa chỉ tiêu, còn câu xoá
-  hẳn một học vụ chưa ai dùng thì không ai chặn mà trạng thái và số phiên bản của bảng vẫn y nguyên. Khoá năm chỉ nối tiếp các lần xét CÙNG
+  ``admission_quota_table_service.quota_fingerprint_of`` (có ca khoá hai bên): bảng đang khoá vẫn thêm, xoá được học vụ CHƯA có chỉ tiêu, mà
+  trạng thái và số phiên bản của bảng thì y nguyên. Khoá năm chỉ nối tiếp các lần xét CÙNG
   năm; dòng hồ sơ mới là thứ hai lần xét khác năm tranh nhau khi có chung một em, nên phải giữ nó trước khi hỏi điều cuối. Giữ kiểu
   ``SKIP LOCKED``: em đang có người khác giữ thì từ chối, không chờ (lý do như khoá năm ở dưới).
 
@@ -32,6 +32,11 @@ Năm trigger MỚI, năm hàm RIÊNG:
 
 * ``admission_review_session_cap`` — ``BEFORE INSERT OR UPDATE OR DELETE`` (:data:`SQLSTATE_REVIEW_SESSION_CAP`): chỉ khi lần xét nháp
   (hàm kiểm chung của GĐ2-B ⇒ ``QLC02``) và là ``list``.
+
+* ``offering_academic_info`` — ``BEFORE DELETE OR UPDATE OF id``, chỉ học vụ CÓ chỉ tiêu (``QLC01``; dùng lại hàm chặn theo năm của
+  ``admission_quota_ddl``): bảng chỉ tiêu đã khoá thì không xoá hẳn, không đổi ``id``. Trigger GĐ2-F1 đã canh thêm, sửa chỉ tiêu, đổi năm và
+  xoá mềm. Thiếu nó thì câu xoá chưa commit vẫn hiện trong ảnh chụp của bước khoá lần xét: dấu tính lại còn khớp, rồi câu xoá commit trước. Câu
+  xoá bắt đầu lúc bảng còn nháp thì giữ dòng bảng ``FOR SHARE``, nên câu khoá bảng chờ nó xong.
 
 Hàm chung ``admission_review_take_year_lock``: đòi ``read committed`` (mức cao hơn đọc ảnh chụp từ câu đầu của giao dịch, chờ xong vẫn thấy
 số cũ) rồi xin khoá năm ĐỘC QUYỀN kiểu KHÔNG CHỜ — trigger chạy khi câu ``UPDATE`` đã giữ dòng, chờ khoá năm ở đây là khép vòng với các
@@ -630,6 +635,12 @@ FOR EACH ROW EXECUTE FUNCTION admission_review_row_outcome_guard()
 CREATE TRIGGER trg_admission_review_session_cap_guard
 BEFORE INSERT OR UPDATE OR DELETE ON admission_review_session_cap
 FOR EACH ROW EXECUTE FUNCTION admission_review_session_cap_guard()
+""",
+    """
+CREATE TRIGGER trg_offering_academic_info_quota_lock_guard
+BEFORE DELETE OR UPDATE OF id ON offering_academic_info
+FOR EACH ROW WHEN (OLD.annual_admission_quota IS NOT NULL)
+EXECUTE FUNCTION chan_sua_nhom_chi_tieu_khi_bang_khoa()
 """,
 )
 

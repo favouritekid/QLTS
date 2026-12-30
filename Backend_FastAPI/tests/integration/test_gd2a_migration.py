@@ -113,6 +113,7 @@ GO_S2_LOCK = (
     "DROP TRIGGER trg_admission_review_run_lock_guard ON admission_review_run",
     "DROP TRIGGER trg_admission_review_row_outcome_guard ON admission_review_row",
     "DROP TRIGGER trg_admission_review_session_cap_guard ON admission_review_session_cap",
+    "DROP TRIGGER trg_offering_academic_info_quota_lock_guard ON offering_academic_info",
     "DROP FUNCTION admission_quota_table_unlock_guard()",
     "DROP FUNCTION admission_review_session_lock_guard()",
     "DROP FUNCTION admission_review_run_lock_guard()",

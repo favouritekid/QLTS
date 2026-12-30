@@ -349,7 +349,10 @@ async def _bang_mo_roi_khoa_lai(c, n):
     return sid, luot, n.A
 
 
-async def _hoc_vu_co_chi_tieu(c, n, chi_tieu: int) -> int:
+XOA_HOC_VU = "DELETE FROM offering_academic_info WHERE id = :a"
+
+
+async def hoc_vu_co_chi_tieu(c, n, chi_tieu: int) -> int:
     """Học vụ có chỉ tiêu mà chưa ai dùng (không đường xét, không nhóm, không điểm sàn): mở bảng, thêm, khoá lại."""
     await _x(c, MO_BANG % ", version = version + 1")
     ai = await _hoc_vu_moi(c, n, 9, annual_admission_quota=chi_tieu)
@@ -357,13 +360,13 @@ async def _hoc_vu_co_chi_tieu(c, n, chi_tieu: int) -> int:
     return ai
 
 
-async def _xoa_han_hoc_vu_co_chi_tieu(c, n):
-    """Câu DELETE học vụ không bị trigger của bảng chỉ tiêu bắt: bảng vẫn khoá, vẫn số phiên bản cũ, chỉ dấu chỉ tiêu khác."""
-    ai = await _hoc_vu_co_chi_tieu(c, n, 7)
+async def _xoa_han_hoc_vu_trong_chi_tieu(c, n):
+    """Bảng đang khoá vẫn xoá được học vụ chưa có chỉ tiêu: bảng vẫn khoá, vẫn số phiên bản cũ, chỉ dấu chỉ tiêu khác."""
+    ai = await _hoc_vu_moi(c, n, 9)
     sid = await lan_xet(c, n)
     _, _, luot = await san_khoa(c, n, sid)
     truoc = await _bang(c)
-    await _x(c, "DELETE FROM offering_academic_info WHERE id = :a", a=ai)
+    await _x(c, XOA_HOC_VU, a=ai)
     assert await _bang(c) == truoc and truoc[0] == "locked"
     return sid, luot, n.A
 
@@ -466,7 +469,7 @@ async def _de_xuat_moi_con_do(c, n):
 @pytest.mark.parametrize("dung", [
     _doi_san, _doi_so, _doi_so_nganh_khac, _them_em_sau_de_xuat, _danh_sach_rong_hon_luc_de_xuat, _thieu_em, _thua_em, _ma_bam_khac,
     _em_chua_kiem, _khong_em_trung, _ban_thu_ky_chon_them, _bang_con_nhap, _bang_con_nhap_luc_de_xuat, _bang_mo_roi_khoa_lai,
-    _xoa_han_hoc_vu_co_chi_tieu, _them_hoc_vu_trong_chi_tieu,
+    _xoa_han_hoc_vu_trong_chi_tieu, _them_hoc_vu_trong_chi_tieu,
     _lan_xet_tang_phien_ban, _luot_khoa_tinh_cho_phien_cu, _bang_luot_kiem, _bang_de_xuat, _luot_khoa_chua_xong, _muon_luot_khoa,
     _ghi_ten_nguoi_khac, _theo_de_xuat_cu, _de_xuat_moi_con_do, _em_da_trung_o_lan_khoa_khac, _ho_so_khac_nam,
 ], ids=lambda f: f.__name__.lstrip("_"))
@@ -719,6 +722,20 @@ async def test_dau_chi_tieu_cua_trigger_bang_dau_cua_phan_mem(c, n):
     sid = await lan_xet(c, n)
     _, _, luot = await san_khoa(c, n, sid)
     assert await khoa(c, sid, luot, n.A) is None
+
+
+@pytest.mark.parametrize("cau", [
+    XOA_HOC_VU, "DELETE FROM program_offering WHERE id = (SELECT offering_id FROM offering_academic_info WHERE id = :a)",
+    "UPDATE offering_academic_info SET id = id + 1000000 WHERE id = :a",
+], ids=["xoa_han", "xoa_day_chuyen_tu_nganh", "doi_id"])
+@pytest.mark.parametrize("bang, chi_tieu, duoc", [("khoa", 7, False), ("khoa", 0, False), ("khoa", None, True), ("nhap", 7, True)],
+                         ids=["bang_khoa", "chi_tieu_0", "chua_co_chi_tieu", "bang_nhap"])
+async def test_hoc_vu_co_chi_tieu_khong_bien_mat_khi_bang_da_khoa(c, n, cau, bang, chi_tieu, duoc):
+    """Ba câu cùng làm một học vụ có chỉ tiêu rời khỏi bảng số mà không đụng cột nào trigger GĐ2-F1 theo dõi. Chỉ tiêu 0 khác chưa có."""
+    ai = await _hoc_vu_moi(c, n, 9) if chi_tieu is None else await hoc_vu_co_chi_tieu(c, n, chi_tieu)
+    if bang == "nhap":
+        await _x(c, MO_BANG % ", version = version + 1")
+    assert await _loi(c, cau, a=ai) == (None if duoc else (QLC01, None))
 
 
 DOI_NAM = "UPDATE offering_academic_info SET academic_year = 2027 WHERE id = :a"

@@ -18,24 +18,28 @@ from sqlalchemy.exc import DBAPIError
 import app.database as csdl
 from app.core.advisory_lock_keys import REVIEW_YEAR_NS
 from app.repositories.council_decision_repository import db_error_codes
+from app.services.admission_quota_table_service import read_quota_fingerprint
 from tests.api.gd2b_lan_xet_tro_giup import bi_chan_boi
 from tests.fixtures.hoi_dong_seed import chen, danh_muc
 from tests.fixtures.lan_xet_da_khoa import CAU_KHOA, biet_pham_vi, khoa_bang_chi_tieu, them_em
 from tests.integration.test_quota_occupancy_db import _x
 from tests.integration.test_s2_khoa_trigger_db import (
     NAM,
+    QLC01,
     QLC02,
     QLC22,
     QLC36,
     QLC37,
     QLC39,
     SO_MOI,
+    XOA_HOC_VU,
     chay,
     chon,
     dat_quyet_dinh,
     dung_nen,
     ghi_san,
     ghi_so,
+    hoc_vu_co_chi_tieu,
     lan_xet,
     luot_kiem,
     mo_de_xuat,
@@ -215,6 +219,43 @@ async def test_hai_lan_xet_khac_nam_khong_cung_giu_mot_em(n):
         await t2.commit()
     assert await _mot_giao_dich(CAU_KHOA.format(them=""), **khoa_sau) == QLC36
     assert (await _trang_thai(sid), await _trang_thai(sau)) == ("locked", "draft")
+
+
+# ═══════════════════════════════════════════ xoá học vụ có chỉ tiêu lúc bước khoá đang chạy ═══════════════════════════════════════════
+async def _dau_chi_tieu(sid=None) -> str:
+    """Dấu chỉ tiêu của năm bây giờ, hoặc dấu mà lượt khoá của lần xét ``sid`` đã chụp."""
+    async with csdl.engine.connect() as c:
+        if sid is None:
+            return await read_quota_fingerprint(c, NAM)
+        doc = "SELECT inputs -> 'quota_table' ->> 'quota_fingerprint' FROM admission_review_run WHERE session_id = :s AND kind = 'lock'"
+        return (await _x(c, doc, s=sid)).scalar_one()
+
+
+async def test_cau_xoa_hoc_vu_khong_chen_duoc_vao_buoc_khoa(n):
+    """Câu xoá CHƯA commit vẫn hiện trong ảnh chụp của bước khoá, nên tính lại dấu không thấy nó: phải chặn ngay ở câu xoá."""
+    async with csdl.engine.begin() as c:
+        ai = await hoc_vu_co_chi_tieu(c, n, 7)
+    ((sid, luot),) = await _dung(n)
+    async with _phien() as tay, _phien() as khoa:
+        xoa = _ma(await chay(tay, XOA_HOC_VU, a=ai))
+        assert await _khoa(khoa, n, sid, luot) is None
+        await tay.commit()
+        await khoa.commit()
+    assert (xoa, await _dau_chi_tieu()) == (QLC01, await _dau_chi_tieu(sid))
+
+
+async def test_cau_xoa_hoc_vu_do_dang_thi_khoa_bang_phai_cho(n):
+    """Câu xoá bắt đầu lúc bảng còn nháp: nó giữ dòng bảng, nên bảng chỉ khoá được sau khi nó xong và không lần xét nào kịp chụp số cũ."""
+    async with csdl.engine.begin() as c:
+        ai = await hoc_vu_co_chi_tieu(c, n, 7)
+        await _x(c, MO_BANG)
+    async with _phien() as tay, _phien() as khoa:
+        assert await chay(tay, XOA_HOC_VU, a=ai) is None
+        cho = asyncio.create_task(khoa_bang_chi_tieu(khoa, NAM, n.A))
+        assert await bi_chan_boi(await _pid(tay), cho) is not None
+        await tay.commit()
+        await cho
+        await khoa.commit()
 
 
 async def test_cau_sql_tay_khong_khep_vong_cho_voi_duong_ghi_cua_phan_mem(n):

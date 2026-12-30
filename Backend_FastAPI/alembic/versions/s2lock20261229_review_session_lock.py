@@ -1,4 +1,4 @@
-"""S2 "Ban thư ký quyết, Admin điều chỉnh, rồi khoá" — cột, ràng buộc, bảng số trên giấy, tám hàm, năm trigger, ba dòng Casbin.
+"""S2 "Ban thư ký quyết, Admin điều chỉnh, rồi khoá" — cột, ràng buộc, bảng số trên giấy, tám hàm, sáu trigger, ba dòng Casbin.
 
 Revision ID: s2lock20261229
 Revises: kpihist20261227
@@ -12,10 +12,10 @@ thì không còn gì dở dang, phiên bản Alembic chưa đổi, chạy lại 
 ghi ấy là một giao dịch KHÁC) thì lần chạy lại so từng đối tượng với :data:`EXPECTED_OBJECTS`.
 
 Khác S1 ở một chỗ: bốn CHECK và hai hàm CÓ TỪ TRƯỚC bị thay chữ (:data:`REPLACED_OBJECTS`), nên "chưa cài" không phải là "không thấy cái nào".
-Tám trigger có từ trước trên các bảng này không đổi chữ nhưng luật mới dựa vào chúng (:data:`KEPT_TRIGGERS`): thay chữ một hàm mà trigger gọi
+Mười trigger có từ trước trên các bảng này không đổi chữ nhưng luật mới dựa vào chúng (:data:`KEPT_TRIGGERS`): thay chữ một hàm mà trigger gọi
 nó đang tắt thì hàng rào vẫn không chạy. Chỉ nhận đúng hai trạng thái (:data:`INSTALLED_STATE`):
 
-* CŨ: mọi đối tượng mới đều vắng, cả sáu đối tượng bị thay đang đúng chữ CŨ, tám trigger kia đủ và đang bật ⇒ cài;
+* CŨ: mọi đối tượng mới đều vắng, cả sáu đối tượng bị thay đang đúng chữ CŨ, mười trigger kia đủ và đang bật ⇒ cài;
 * MỚI: đủ :data:`INSTALLED_TOTAL` đối tượng, đúng chữ mới ⇒ bỏ qua phần cài, vẫn bù và đếm dòng Casbin;
 * khác cả hai ⇒ ``RAISE`` (SQLSTATE :data:`SQLSTATE_HALF_INSTALLED`), không đoán, không vá, câu lỗi nêu tên cái lệch.
 
@@ -27,7 +27,7 @@ Trong câu ấy:
    ``UpgradeLockTimeout``. Bảng điểm sàn không bị chạm nên không bị khoá.
 1. cột, bảng ``admission_review_session_cap``, ràng buộc, chỉ mục (:data:`SCHEMA_STATEMENTS`): thêm cột có mặc định hằng, PostgreSQL chỉ sửa
    catalog, không viết lại bảng. Khoá ngoại của lần xét tới lượt khoá đứng sau UNIQUE của bảng lượt mà nó trỏ vào;
-2. tám hàm (hai hàm thay chữ) và năm trigger: chép NGUYÊN từ ``app/models/admission_review_lock_ddl.py``. Vừa cài xong thì so lại đủ định nghĩa;
+2. tám hàm (hai hàm thay chữ) và sáu trigger: chép NGUYÊN từ ``app/models/admission_review_lock_ddl.py``. Vừa cài xong thì so lại đủ định nghĩa;
    lệch ⇒ ``RAISE`` (SQLSTATE :data:`SQLSTATE_INSTALL_MISMATCH`) ⇒ rollback;
 3. ba dòng Casbin cho Ban thư ký (:data:`CASBIN_POLICIES`, khoá bằng ``policy_templates.GD2C_S2_SECRETARY_OBJECTS``): chèn ``WHERE NOT EXISTS`` rồi
    đếm; lệch ⇒ ``RAISE`` (SQLSTATE :data:`SQLSTATE_CASBIN_COUNT`) ⇒ rollback. Đủ cả ba dù có route mở sau: dòng thừa không mở được gì.
@@ -802,6 +802,12 @@ CREATE TRIGGER trg_admission_review_session_cap_guard
 BEFORE INSERT OR UPDATE OR DELETE ON admission_review_session_cap
 FOR EACH ROW EXECUTE FUNCTION admission_review_session_cap_guard()
 """,
+    """
+CREATE TRIGGER trg_offering_academic_info_quota_lock_guard
+BEFORE DELETE OR UPDATE OF id ON offering_academic_info
+FOR EACH ROW WHEN (OLD.annual_admission_quota IS NOT NULL)
+EXECUTE FUNCTION chan_sua_nhom_chi_tieu_khi_bang_khoa()
+""",
 )
 
 STATEMENTS = (
@@ -984,6 +990,16 @@ KEPT_TRIGGERS = (
         "trigger", "trg_chan_xoa_bang_chi_tieu_da_khoa",
         "CREATE TRIGGER trg_chan_xoa_bang_chi_tieu_da_khoa BEFORE DELETE ON admission_quota_table "
         "FOR EACH ROW EXECUTE FUNCTION chan_xoa_bang_chi_tieu_da_khoa()",
+    ),
+    (
+        "trigger", "trg_chan_sua_chi_tieu_nganh_khi_bang_khoa",
+        "CREATE TRIGGER trg_chan_sua_chi_tieu_nganh_khi_bang_khoa BEFORE INSERT OR UPDATE OF annual_admission_quota, academic_year, is_deleted "
+        "ON offering_academic_info FOR EACH ROW EXECUTE FUNCTION chan_sua_chi_tieu_nganh_khi_bang_khoa()",
+    ),
+    (
+        "trigger", "trg_chan_sua_hoc_vu_da_tham_chieu",
+        "CREATE TRIGGER trg_chan_sua_hoc_vu_da_tham_chieu BEFORE DELETE OR UPDATE OF offering_id, academic_year ON offering_academic_info "
+        "FOR EACH ROW EXECUTE FUNCTION chan_sua_hoc_vu_da_tham_chieu()",
     ),
 )
 #: ``(loại, tên, định nghĩa)`` của MỌI đối tượng migration này thêm, thay hoặc dựa vào, đúng chữ PostgreSQL 16 in ra, và giữ nguyên qua một vòng
@@ -1189,6 +1205,11 @@ EXPECTED_OBJECTS = (
         "CREATE TRIGGER trg_admission_review_session_cap_guard BEFORE INSERT OR DELETE OR UPDATE ON admission_review_session_cap "
         "FOR EACH ROW EXECUTE FUNCTION admission_review_session_cap_guard()",
     ),
+    (
+        "trigger", "trg_offering_academic_info_quota_lock_guard",
+        "CREATE TRIGGER trg_offering_academic_info_quota_lock_guard BEFORE DELETE OR UPDATE OF id ON offering_academic_info "
+        "FOR EACH ROW WHEN ((old.annual_admission_quota IS NOT NULL)) EXECUTE FUNCTION chan_sua_nhom_chi_tieu_khi_bang_khoa()",
+    ),
     *KEPT_TRIGGERS,
 )
 INSTALLED_TOTAL = len(EXPECTED_OBJECTS)
@@ -1307,7 +1328,7 @@ ACTUAL_OBJECTS = f"""SELECT 'table'::text AS kind, r.relname::text AS name,
            || CASE WHEN t.tgenabled IN ('O', 'A') THEN '' ELSE ' DISABLED' END
       FROM pg_trigger t
      WHERE NOT t.tgisinternal
-       AND t.tgrelid IN ({_TABLES}, {_regclass("admission_quota_table")})"""
+       AND t.tgrelid IN ({_TABLES}, {_regclass("admission_quota_table")}, {_regclass("offering_academic_info")})"""
 
 #: Ghim ``search_path`` về lược đồ đang giữ bảng lần xét trong SUỐT câu ``DO`` (khuôn và lý do: ``s1list20261223``). ``pg_temp`` nêu rõ và đứng
 #: CUỐI, nếu không PostgreSQL luôn tra nó TRƯỚC. Không thấy bảng lần xét ⇒ đường tìm RỖNG ⇒ :data:`BASE_CHECK` dừng.
@@ -1634,6 +1655,7 @@ DROP_TRIGGERS = (
     "DROP TRIGGER trg_admission_review_run_lock_guard ON admission_review_run",
     "DROP TRIGGER trg_admission_review_row_outcome_guard ON admission_review_row",
     "DROP TRIGGER trg_admission_review_session_cap_guard ON admission_review_session_cap",
+    "DROP TRIGGER trg_offering_academic_info_quota_lock_guard ON offering_academic_info",
 )
 #: Đưa lược đồ về ĐÚNG bản trước. Khoá ngoại của lần xét tới lượt khoá gỡ trước UNIQUE của bảng lượt mà nó trỏ vào.
 DROP_STATEMENTS = (

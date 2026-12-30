@@ -44,8 +44,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 TRUOC = "kpihist20261227"
 SAU = "s2lock20261229"
 CO = "S2_LOCK_DOWNGRADE_DROP_DATA_ENABLED"
-#: Sáu bảng của lần xét, và bảng chỉ tiêu (chỉ thêm một trigger).
-BAY_BANG = [*SAU_BANG, "admission_quota_table"]
+#: Sáu bảng của lần xét, và hai bảng chỉ thêm một trigger: bảng chỉ tiêu, bảng học vụ.
+TAM_BANG = [*SAU_BANG, "admission_quota_table", "offering_academic_info"]
 NAM_BANG_CU = [LAN_XET, LUOT, DONG, DANH_SACH, LUA_CHON]
 HAM = sorted(h.split("(")[0] for h in HAM_MOI + HAM_THAY_CHU)
 #: Cột mới mang giá trị khác NULL ở hàng ghi từ trước.
@@ -83,12 +83,12 @@ async def _nang(ten):
 
 
 async def _luoc_do(k):
-    """Lược đồ THẬT của bảy bảng, đọc theo cách khác với phép so của chính migration; kèm THỨ TỰ cột."""
-    ra = await s1._luoc_do(k, BAY_BANG, HAM, SO_TREN_GIAY + "_id_seq")
+    """Lược đồ THẬT của tám bảng, đọc theo cách khác với phép so của chính migration; kèm THỨ TỰ cột."""
+    ra = await s1._luoc_do(k, TAM_BANG, HAM, SO_TREN_GIAY + "_id_seq")
     thu_tu = await k.fetch(
         "SELECT attrelid::regclass::text, attname FROM pg_attribute WHERE attrelid::regclass::text = ANY($1) AND attnum > 0 "
         "AND NOT attisdropped ORDER BY 1, attnum",
-        BAY_BANG,
+        TAM_BANG,
     )
     ra["thứ tự cột"] = [tuple(r) for r in thu_tu]
     return ra
@@ -309,7 +309,7 @@ async def _dua_nham(k, dong):
 
 # ── nâng cấp ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 async def test_nang_cap_luoc_do_bang_luoc_do_dung_tu_model(csdl_truoc_s2, k):
-    """Phép khoá "migration = model" trên lược đồ THẬT của cả sáu bảng (và trigger trên bảng chỉ tiêu). Model luôn mang trạng thái head ⇒ nâng
+    """Phép khoá "migration = model" trên lược đồ THẬT của cả sáu bảng (và trigger trên hai bảng kia). Model luôn mang trạng thái head ⇒ nâng
     tới đúng bản này rồi nâng nốt tới head mới so."""
     assert await k.fetchval("SELECT to_regclass($1)", SO_TREN_GIAY) is None  # tiền đề: đã gỡ thật
     await _nang(csdl_truoc_s2)
@@ -329,7 +329,7 @@ async def test_nang_cap_luoc_do_bang_luoc_do_dung_tu_model(csdl_truoc_s2, k):
     that = await _luoc_do(k)
     for phan in mau:
         assert that[phan] == mau[phan], phan
-    assert {c[0] for c in mau["cột"]} == set(BAY_BANG) and len(mau["hàm"]) == 8, "tiền đề: CSDL mẫu có phần S2"
+    assert {c[0] for c in mau["cột"]} == set(TAM_BANG) and len(mau["hàm"]) == 8, "tiền đề: CSDL mẫu có phần S2"
 
 
 async def test_du_lieu_co_san_khong_doi_hang_nao(csdl_truoc_s2, k):
@@ -469,6 +469,20 @@ def _lam_hong(mig) -> dict:
             s1._thay_trigger("trg_admission_review_session_lock_guard", LAN_XET, "BEFORE UPDATE", "admission_review_session_lock_guard"),
             "trigger trg_admission_review_session_lock_guard",
         ),
+        "trigger_bot_dieu_kien": (  # nới cho học vụ chưa có chỉ tiêu thì người cấu hình học phí bị chặn vô cớ
+            s1._thay_trigger(
+                "trg_offering_academic_info_quota_lock_guard", "offering_academic_info", "BEFORE DELETE OR UPDATE OF id",
+                "chan_sua_nhom_chi_tieu_khi_bang_khoa",
+            ),
+            "trigger trg_offering_academic_info_quota_lock_guard",
+        ),
+        "trigger_cu_thieu_mot_cot": (
+            s1._thay_trigger(
+                "trg_chan_sua_chi_tieu_nganh_khi_bang_khoa", "offering_academic_info",
+                "BEFORE INSERT OR UPDATE OF annual_admission_quota, academic_year", "chan_sua_chi_tieu_nganh_khi_bang_khoa",
+            ),
+            "trigger trg_chan_sua_chi_tieu_nganh_khi_bang_khoa",
+        ),
         "ham_rong_ruot": (
             "CREATE OR REPLACE FUNCTION admission_review_row_outcome_guard() RETURNS TRIGGER AS $$ BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql",
             "function admission_review_row_outcome_guard()",
@@ -571,7 +585,7 @@ async def test_doi_tuong_con_ten_ma_khac_dinh_nghia_thi_dung_va_neu_dung_no(k, c
 @CHIEU
 async def test_ban_cu_lech_mot_chu_thi_dung_khong_cai(k, chieu):
     """Sáu đối tượng bị thay phải đang ĐÚNG chữ cũ. Sai thì ai đó đã sửa tay: đè chữ mới lên là mất dấu, và hạ cấp sẽ trả lại một chữ chưa từng
-    có trên máy ấy. Biến thể nhẹ nhất: CHECK y nguyên chữ nhưng chưa kiểm dữ liệu cũ; hàm khác một dấu cách trong câu báo lỗi. Tám trigger giữ
+    có trên máy ấy. Biến thể nhẹ nhất: CHECK y nguyên chữ nhưng chưa kiểm dữ liệu cũ; hàm khác một dấu cách trong câu báo lỗi. Mười trigger giữ
     nguyên phải đủ và đang bật: cài hàm mới lên một trigger đang tắt thì lần xét khoá rồi mà lựa chọn vẫn ghi được."""
     mig = _mig()
     pha, can = {}, {}
@@ -591,7 +605,7 @@ async def test_ban_cu_lech_mot_chu_thi_dung_khong_cai(k, chieu):
     for ten, (bang, *_) in TRIGGER_CU.items():
         pha["thiếu " + ten], pha["tắt " + ten] = "DROP TRIGGER %s ON %s" % (ten, bang), "ALTER TABLE %s DISABLE TRIGGER %s" % (bang, ten)
         can["thiếu " + ten], can["tắt " + ten] = "trigger %s: thiếu" % ten, "trigger %s: khác bản cũ" % ten
-    assert len(pha) == 28
+    assert len(pha) == 32
     khoi = _khoi(mig, chieu)
     assert {ca: await _thu(k, khoi, c) for ca, c in pha.items()} == {ca: ("QLC48", lech) for ca, lech in can.items()}
 
@@ -662,7 +676,7 @@ async def test_alembic_noi_ten_loi_va_cai_lech_phien_ban_khong_doi(csdl_truoc_s2
 
 # ── hậu điều kiện: khối tự thấy mình cài / gỡ thiếu ──────────────────────────────────────────────────────────────────────
 async def test_cai_sot_mot_cau_thi_khoi_tu_thay_va_lui(k):
-    """Bỏ bớt từng câu mà các câu còn lại vẫn chạy được: năm trigger, hàm khoá năm, hai hàm thay chữ, chỉ mục."""
+    """Bỏ bớt từng câu mà các câu còn lại vẫn chạy được: sáu trigger, hàm khoá năm, hai hàm thay chữ, chỉ mục."""
     co, can = {}, {}
     for cau in (*_mig().STATEMENTS, _mig().SCHEMA_STATEMENTS[-1]):
         mig = _mig()
@@ -675,7 +689,7 @@ async def test_cai_sot_mot_cau_thi_khoi_tu_thay_va_lui(k):
     can["ix_admission_review_row_admitted_profile"] = ("QLC50", "index ix_admission_review_row_admitted_profile: thiếu")
     for ham in HAM_THAY_CHU:
         can[ham.split("(")[0]] = ("QLC50", "function %s: khác định nghĩa" % ham)
-    assert co == can and len(co) == 14
+    assert co == can and len(co) == 15
 
 
 async def test_ha_cap_sot_mot_cau_thi_khong_bao_xong_khi_chua_ve_ban_cu(k):
@@ -714,13 +728,13 @@ async def test_ha_cap_quen_bat_lai_trigger_thi_lui_tron(k):
 
 # ── CSDL khôi phục từ bản sao lưu ────────────────────────────────────────────────────────────────────────────────────────
 async def _dung_lai_tu_chu_da_in(k) -> None:
-    """Dựng lại CHECK, chỉ mục, trigger, giá trị mặc định của bảy bảng từ chính chữ PostgreSQL in ra — đúng việc ``pg_dump`` rồi khôi phục làm."""
+    """Dựng lại CHECK, chỉ mục, trigger, giá trị mặc định của tám bảng từ chính chữ PostgreSQL in ra — đúng việc ``pg_dump`` rồi khôi phục làm."""
     cau = [
         s1._thay_check(ten, chu, bang)
         for bang, ten, chu in await k.fetch(
             "SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE contype = 'c' "
             "AND conrelid::regclass::text = ANY($1)",
-            BAY_BANG,
+            TAM_BANG,
         )
     ]
     cau += [
@@ -728,7 +742,7 @@ async def _dung_lai_tu_chu_da_in(k) -> None:
         for ten, chu in await k.fetch(
             "SELECT i.indexrelid::regclass::text, pg_get_indexdef(i.indexrelid) FROM pg_index i WHERE i.indrelid::regclass::text = ANY($1) "
             "AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = i.indexrelid)",
-            BAY_BANG,
+            TAM_BANG,
         )
     ]
     cau += [
@@ -736,7 +750,7 @@ async def _dung_lai_tu_chu_da_in(k) -> None:
         for bang, ten, chu in await k.fetch(
             "SELECT tgrelid::regclass::text, tgname, pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal "
             "AND tgrelid::regclass::text = ANY($1)",
-            BAY_BANG,
+            TAM_BANG,
         )
     ]
     cau += [
@@ -744,7 +758,7 @@ async def _dung_lai_tu_chu_da_in(k) -> None:
         for r in await k.fetch(
             "SELECT d.adrelid::regclass::text, a.attname, pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d "
             "JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum WHERE d.adrelid::regclass::text = ANY($1)",
-            BAY_BANG,
+            TAM_BANG,
         )
     ]
     for c in cau:
@@ -884,7 +898,8 @@ async def test_muc_khoa_khai_ngay_tu_dau_bang_muc_ma_cac_cau_se_xin(k, chieu):
         cau, khai = (*mig.SCHEMA_STATEMENTS, *mig.STATEMENTS, *mig.CASBIN_INSERTS), mig.UPGRADE_LOCKS
     else:
         await k.execute(mig._upgrade_sql())
-        cau, khai = (*mig.DROP_TRIGGERS, *mig._purge_statements(), *mig.DROP_STATEMENTS[5:], *mig.CASBIN_DELETE), mig.DOWNGRADE_LOCKS
+        con_lai = mig.DROP_STATEMENTS[len(mig.DROP_TRIGGERS) :]
+        cau, khai = (*mig.DROP_TRIGGERS, *mig._purge_statements(), *con_lai, *mig.CASBIN_DELETE), mig.DOWNGRADE_LOCKS
     giu = {}
     async with _lui(k):
         for c in cau:

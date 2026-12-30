@@ -192,8 +192,13 @@ TRIGGER = {
     "trg_admission_review_session_cap_guard": (
         SO_TREN_GIAY, "BEFORE INSERT OR UPDATE OR DELETE", "admission_review_session_cap_guard",
     ),
+    "trg_offering_academic_info_quota_lock_guard": (
+        "offering_academic_info", "BEFORE DELETE OR UPDATE OF id", "chan_sua_nhom_chi_tieu_khi_bang_khoa",
+    ),
 }
-#: Trigger CÓ TỪ TRƯỚC trên các bảng mà S2 sửa: tên → (bảng, lúc chạy, hàm). S2 không đổi chữ cái nào nhưng dựa vào cả tám.
+#: Trigger chỉ chạy với một phần các dòng: tên → điều kiện. Học vụ chưa có chỉ tiêu thì lúc nào cũng xoá được.
+DIEU_KIEN_TRIGGER = {"trg_offering_academic_info_quota_lock_guard": "OLD.annual_admission_quota IS NOT NULL"}
+#: Trigger CÓ TỪ TRƯỚC trên các bảng mà S2 sửa: tên → (bảng, lúc chạy, hàm). S2 không đổi chữ cái nào nhưng dựa vào cả mười.
 TRIGGER_CU = {
     "trg_admission_review_session_guard": (LAN_XET, "BEFORE UPDATE OR DELETE", "admission_review_session_guard"),
     "trg_admission_review_session_scope_guard": (LAN_XET, "BEFORE UPDATE", "admission_review_session_scope_guard"),
@@ -205,7 +210,19 @@ TRIGGER_CU = {
     "trg_admission_review_row_guard": (DONG, "BEFORE INSERT OR UPDATE OR DELETE", "admission_review_row_guard"),
     "trg_admission_review_selection_guard": (LUA_CHON, "BEFORE INSERT OR UPDATE OR DELETE", "admission_review_selection_guard"),
     "trg_chan_xoa_bang_chi_tieu_da_khoa": ("admission_quota_table", "BEFORE DELETE", "chan_xoa_bang_chi_tieu_da_khoa"),
+    "trg_chan_sua_chi_tieu_nganh_khi_bang_khoa": (
+        "offering_academic_info", "BEFORE INSERT OR UPDATE OF annual_admission_quota, academic_year, is_deleted",
+        "chan_sua_chi_tieu_nganh_khi_bang_khoa",
+    ),
+    "trg_chan_sua_hoc_vu_da_tham_chieu": (
+        "offering_academic_info", "BEFORE UPDATE OF offering_id, academic_year OR DELETE", "chan_sua_hoc_vu_da_tham_chieu",
+    ),
 }
+#: Một câu ``CREATE TRIGGER`` đã gộp khoảng trắng: (tên, lúc, việc, bảng, điều kiện, hàm).
+MAU_TRIGGER = (
+    r"CREATE (?:OR REPLACE )?TRIGGER (\w+) (BEFORE|AFTER) ([A-Za-z_, ]+?) ON (\w+) FOR EACH ROW (?:WHEN \((.+?)\) )?"
+    r"EXECUTE FUNCTION (\w+)\(\)"
+)
 #: Mã lỗi CSDL → số câu ``RAISE`` mang mã ấy ở từng câu ``CREATE FUNCTION`` (mã truyền qua tham số của hàm khoá năm thì tính riêng).
 SQLSTATE = {
     "admission_review_take_year_lock": {},
@@ -355,14 +372,13 @@ def test_ham_dung_danh_sach_go_tay_moi_ham_mot_lan():
 
 
 def test_trigger_dung_bang_dung_luc_dung_ham():
-    mau = r"CREATE TRIGGER (\w+) (BEFORE [A-Z ]+?) ON (\w+) FOR EACH ROW EXECUTE FUNCTION (\w+)\(\)"
-    co = [re.fullmatch(mau, _gop(c)).groups() for c in ddl.SQL_TRIGGERS]
-    assert co == [(ten, luc, bang, ham) for ten, (bang, luc, ham) in TRIGGER.items()]
+    co = [re.fullmatch(MAU_TRIGGER, _gop(c)).groups() for c in ddl.SQL_TRIGGERS]
+    assert co == [(ten, *luc.split(" ", 1), bang, DIEU_KIEN_TRIGGER.get(ten), ham) for ten, (bang, luc, ham) in TRIGGER.items()]
 
 
 def test_ham_dung_truoc_trigger_va_ham_chung_dung_truoc_ham_goi_no():
     loai = ["ham" if _ten_ham(c) else "trigger" for c in ddl.STATEMENTS]
-    assert loai == ["ham"] * 8 + ["trigger"] * 5
+    assert loai == ["ham"] * 8 + ["trigger"] * 6
     ten = [_ten_ham(c)[0] for c in ddl.STATEMENTS[:8]]
     goi = [i for i, c in enumerate(ddl.STATEMENTS[:8]) if "PERFORM admission_review_take_year_lock(" in c]
     assert goi and ten.index("admission_review_take_year_lock") < min(goi)
@@ -717,10 +733,10 @@ def test_bang_dinh_nghia_phu_dung_moi_doi_tuong_them_hoac_thay():
     can |= {("function", ten) for ten in HAM_MOI + HAM_THAY_CHU} | {("trigger", ten) for ten in (*TRIGGER, *TRIGGER_CU)}
     mig = _mig()
     co = [(loai, ten) for loai, ten, _ in mig.EXPECTED_OBJECTS]
-    assert set(co) == can and len(co) == len(can) == mig.INSTALLED_TOTAL == 81
+    assert set(co) == can and len(co) == len(can) == mig.INSTALLED_TOTAL == 84
 
 
-def test_bang_ban_cu_phu_dung_sau_doi_tuong_bi_thay_va_tam_trigger_giu_nguyen():
+def test_bang_ban_cu_phu_dung_sau_doi_tuong_bi_thay_va_muoi_trigger_giu_nguyen():
     mig = _mig()
     can = [("constraint", ten) for ten in CHECK_THAY_CHU] + [("function", ten) for ten in HAM_THAY_CHU]
     assert sorted((loai, ten) for loai, ten, _ in mig.REPLACED_OBJECTS) == sorted(can)
@@ -734,18 +750,19 @@ def test_bang_ban_cu_phu_dung_sau_doi_tuong_bi_thay_va_tam_trigger_giu_nguyen():
 def test_trigger_co_tu_truoc_phu_moi_trigger_cu_cua_cac_bang_bi_sua():
     """Tắt một trigger cũ thì hàm nó gọi vẫn đúng chữ mà hàng rào không chạy. Danh sách đọc từ mọi câu ``CREATE TRIGGER`` của ứng dụng trên các
     bảng mà migration khoá, nên trigger thêm sau này trên các bảng ấy mà quên khai ở đây cũng đỏ."""
-    mig, mau = _mig(), r"CREATE (?:OR REPLACE )?TRIGGER (\w+) (BEFORE|AFTER) ([A-Z ]+?) ON (\w+) FOR EACH ROW EXECUTE FUNCTION (\w+)\(\)"
+    mig = _mig()
     chay = [_gop(getattr(d, "statement", "")) for d in Base.metadata.dispatch.after_create]
-    co = {m.group(1): m.groups()[1:] for c in chay for m in re.finditer(mau, c) if m.group(4) in mig.BASE_TABLES}
+    # Câu sau thay câu trước cùng tên, đúng thứ tự chạy của ``create_all()``.
+    co = {m.group(1): m.groups()[1:] for c in chay for m in re.finditer(MAU_TRIGGER, c) if m.group(4) in mig.BASE_TABLES}
     assert set(co) == set(TRIGGER) - {"trg_admission_review_session_cap_guard"} | set(TRIGGER_CU)
 
-    def tach(chu):
-        ten, luc, viec, bang, ham = re.fullmatch(mau, chu).groups()
-        return ten, (luc, frozenset(viec.split(" OR ")), bang, ham)
+    def tach(luc, viec, bang, dieu_kien, ham):
+        return luc, frozenset(viec.split(" OR ")), bang, dieu_kien, ham
 
-    can = {ten: (luc.split(" ", 1)[0], frozenset(luc.split(" ", 1)[1].split(" OR ")), bang, ham) for ten, (bang, luc, ham) in TRIGGER_CU.items()}
-    assert dict(tach(chu) for _, _, chu in mig.KEPT_TRIGGERS) == can
-    assert {t: (a, frozenset(b.split(" OR ")), c, d) for t, (a, b, c, d) in co.items() if t in TRIGGER_CU} == can
+    can = {ten: tach(*luc.split(" ", 1), bang, None, ham) for ten, (bang, luc, ham) in TRIGGER_CU.items()}
+    giu = [re.fullmatch(MAU_TRIGGER, chu).groups() for _, _, chu in mig.KEPT_TRIGGERS]
+    assert {ten: tach(*con) for ten, *con in giu} == can
+    assert {ten: tach(*con) for ten, con in co.items() if ten in TRIGGER_CU} == can
 
 
 def test_ham_chi_tra_o_luoc_do_da_ghim():
@@ -767,8 +784,8 @@ def test_nang_cap_chi_cai_khi_dung_trang_thai_cu_va_luon_bu_casbin():
 def test_cai_xong_so_lai_dinh_nghia_trong_cung_cau():
     sql = _gop(_cau_do("cai"))
     tao, so = sql[sql.index("IF n_present = 0 AND") : sql.index("ERRCODE = 'QLC50'")].split("WITH expected", 1)
-    # Năm trigger đều được tạo TRƯỚC câu so (câu so cũng mang chữ ``CREATE TRIGGER`` — là định nghĩa mong đợi).
-    assert tao.count("CREATE TRIGGER trg_") == 5
+    # Sáu trigger đều được tạo TRƯỚC câu so (câu so cũng mang chữ ``CREATE TRIGGER`` — là định nghĩa mong đợi).
+    assert tao.count("CREATE TRIGGER trg_") == 6
     assert "INTO n_present, v_present, v_diff, v_old_diff" in so and "IF v_diff IS NOT NULL THEN" in so
 
 
