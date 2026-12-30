@@ -1105,11 +1105,9 @@ bash scripts/restore-db.sh check "$BAN_SAO"
 # `|| exit 1` dừng khối lệnh: đó là để bạn ĐỌC, không phải lùi hỏng. Đi tiếp như sau:
 #   1. Dòng ấy nói marker cũ "KHÔNG vô hiệu được" ⇒ chạy NGAY lệnh `mv -T … .stale-tay` mà
 #      script vừa in (marker cũ còn nói SHA bản lỗi), trước mọi việc khác.
-#   2. KHÔNG lặp Step 3 / Step 4, KHÔNG `up` tay. Shell đã thoát ⇒ mở shell mới, lấy lại khoá
-#      (Step 0), nạp lại `QLTS_ROLLBACK_TAG` (Step 2) và `DATE`.
-#   3. Chạy tiếp TỪ DÒNG NGAY SAU lệnh apply vừa dừng: sau Step 4 là Step 5; sau Step 5 là
-#      `source .env.production` + Step 5b (BẮT BUỘC — bước duy nhất đưa nginx về ảnh bản lùi);
-#      sau Step 7 là `nginx-apply.sh` + curl.
+#   2. KHÔNG lặp Step 3 / Step 4, KHÔNG `up` tay. Cửa sổ đã đóng ⇒ mở cửa sổ mới, làm như Step 0 dặn.
+#   3. Chạy tiếp TỪ DÒNG NGAY SAU lệnh apply vừa dừng: sau Step 4 là Step 5; sau Step 5 là Step 5b
+#      (BẮT BUỘC — bước duy nhất đưa nginx về ảnh bản lùi); sau Step 7 là khối nginx ngay dưới nó.
 #   4. Sửa nguyên nhân ở dòng `[ĐỎ]` rồi chạy lại `rollback-up.sh apply --no-deps` (nó ghi
 #      marker khi mọi dịch vụ đã đồng bộ); vẫn hỏng ⇒ báo owner.
 bash scripts/rollback-up.sh apply || exit 1
@@ -1123,6 +1121,10 @@ cp env_backup_${DATE}.txt .env
 cp backend_env_backup_${DATE}.txt Backend_FastAPI/.env
 cp frontend_env_backup_${DATE}.txt frontend/.env.local
 cp prod_env_backup_${DATE}.txt .env.production
+# Bản sao ấy chụp lúc chưa đóng băng: hai cờ của nó là false, hay không có. Đóng lại ngay, Step 7 mới mở.
+sed -i -E -e '/^(NGINX_)?ADMISSION_FROZEN=/d' -e '$a\' .env.production && printf 'ADMISSION_FROZEN=true\nNGINX_ADMISSION_FROZEN=true\n' >> .env.production \
+    || { echo "không đóng lại được hai cờ trong .env.production — DỪNG"; exit 1; }
+set -a && source .env.production && set +a   # biến đã nạp ở Step 1 thắng cả `--env-file`, nên nạp lại trước các lệnh dưới
 # Cấu hình nginx đi theo IMAGE: khôi phục = đưa cây về ĐÚNG commit rồi BUILD
 # LẠI. `cp` vào `nginx/conf.d/` là vô nghĩa (thư mục ấy không còn được mount);
 # và `restart nginx` KHÔNG nạp lại biến môi trường.
@@ -1134,9 +1136,9 @@ cp prod_env_backup_${DATE}.txt .env.production
 PRE_SHA=$(awk -F'\t' '$1=="# git-rev"{print $2}' rollback_manifest_${QLTS_ROLLBACK_TAG}.txt)
 [ -n "$PRE_SHA" ] || { echo "manifest thiếu git-rev — DỪNG"; exit 1; }
 
-git checkout "$PRE_SHA" -- nginx/     # đưa mọi tệp được theo dõi về đúng bản cũ
-git clean -fd nginx/                  # xoá tệp CHỈ CÓ ở bản lỗi
-git status --porcelain nginx/         # chỉ để NHÌN; cổng thật là hai dòng dưới
+git checkout --no-overlay "$PRE_SHA" -- nginx/   # về đúng bản cũ; thiếu --no-overlay thì tệp bản lỗi THÊM vào còn nguyên
+git clean -fd nginx/                             # xoá tệp chưa từng vào git
+git status --porcelain nginx/                    # chỉ để NHÌN; cổng thật là hai dòng dưới
 # ⚠️ HAI LUỒNG, HAI PHÉP SO — đừng dùng chung một lệnh cho cả hai.
 #   * Luồng bình thường (§6.1b, Step 1): so với `HEAD`, vì cây PHẢI khớp bản
 #     đang deploy.
@@ -1150,39 +1152,27 @@ git diff --quiet "$PRE_SHA" -- nginx/ || { echo "cây nginx CHƯA khớp $PRE_SH
 # `clean` lẫn `diff` mà `COPY` vẫn nhặt vào image. Nên phải hỏi thẳng, và hỏi
 # KHÔNG kèm `--exclude-standard`.
 [ -z "$(git ls-files --others -- nginx/)" ] || { echo "nginx/ còn tệp UNTRACKED sau git clean — DỪNG"; git ls-files --others -- nginx/; exit 1; }
-# nginx — ĐỔI CHÍNH SÁCH 24-09-2026 (Đường A). Bản kê v2 CÓ tài sản ảnh nginx
-# nên lùi bằng ĐÚNG ẢNH CŨ, KHÔNG build lại. Dựng lại từ nguồn không tương
-# đương lùi ảnh: base image, build-arg và cache đều có thể đã đổi.
+# nginx: bản kê v2 CÓ tài sản ảnh nginx nên lùi bằng ĐÚNG ẢNH CŨ, KHÔNG build lại. Dựng lại từ nguồn không
+# tương đương lùi ảnh: base image, build-arg và cache đều có thể đã đổi.
 NGINX_ANH_GHIM=$(awk -F'	' '$1=="nginx"{print $3}' rollback_manifest_${QLTS_ROLLBACK_TAG}.txt)
 if [ -n "$NGINX_ANH_GHIM" ]; then
-  echo "bản kê CÓ tài sản nginx: $NGINX_ANH_GHIM — KHÔNG build, áp bằng ảnh ghim ở Step 5b"
-  # Phan giai ref ghim thanh IMAGE ID chinh tac, bang MOT lenh chan. Dieu ⑤ cua
-  # Step 7 doi dung hinh dang `VAR=$(docker image inspect --format ...)` — gan
-  # thang "$NGINX_ANH_GHIM" thi guard khong con gi de doi chieu.
-  NGINX_IMG_SAU_BUILD=$(docker image inspect --format '{{.Id}}' "$NGINX_ANH_GHIM") || { echo "ảnh nginx đã ghim KHÔNG có trên máy — DỪNG"; exit 1; }
+  NGINX_ANH_AP=$(docker image inspect --format '{{.Id}}' "$NGINX_ANH_GHIM") || { echo "ảnh nginx đã ghim KHÔNG có trên máy — DỪNG"; exit 1; }
 else
-  echo "⚠️ bản kê LEGACY (v1): KHÔNG có ảnh nginx đã ghim — buộc DỰNG LẠI từ nguồn."
-  echo "   Đây KHÔNG phải rollback ảnh; base image/build-arg/cache có thể đã đổi."
-  docker compose -f docker-compose.yml --env-file .env.production --profile production build nginx
-  NGINX_IMG_SAU_BUILD=$(docker image inspect --format '{{.Id}}' qlts-nginx:local) || { echo "không đọc được image ID của qlts-nginx:local ngay sau build — DỪNG"; exit 1; }
+  echo "⚠️ bản kê LEGACY (v1): KHÔNG có ảnh nginx đã ghim — buộc DỰNG LẠI từ nguồn, đây KHÔNG phải rollback ảnh."
+  docker compose -f docker-compose.yml --env-file .env.production --profile production build nginx || { echo "dựng ảnh nginx hỏng: qlts-nginx:local còn là ảnh của bản lỗi — DỪNG"; exit 1; }
+  NGINX_ANH_AP=$(docker image inspect --format '{{.Id}}' qlts-nginx:local) || { echo "không đọc được image ID của qlts-nginx:local ngay sau build — DỪNG"; exit 1; }
 fi
-# GHI LẠI ID ẢNH VỪA DỰNG. Step 7 CỐ Ý không build lần hai (lý lẽ ở Step 7), nên
-# nó phải chứng minh được `qlts-nginx:local` lúc ấy vẫn là ĐÚNG ảnh này. Một cái
-# TAG không chứng minh gì: `docker tag` tay, một lần build ở shell khác, hay
-# stack E2E (`-p qltsngx`) đều có thể đã trỏ tag ấy sang chỗ khác.
-[ -n "$NGINX_IMG_SAU_BUILD" ] || { echo "image ID rỗng sau build — DỪNG"; exit 1; }
-echo "nginx image sau Step 5: $NGINX_IMG_SAU_BUILD"   # chép vào sổ ca trực
+# Ghi mã ảnh ấy ra đĩa TRƯỚC lệnh `apply` dưới: `apply` chỉ hỏng phần marker thì cửa sổ này cũng đóng. Step 5b và Step 7 chỉ áp đúng ảnh
+# này, không tin tag `qlts-nginx:local`: `docker tag` tay hay một lần build ở cửa sổ khác đều trỏ nó sang ảnh khác được.
+echo "$NGINX_ANH_AP" > rollback_manifest_${QLTS_ROLLBACK_TAG}.nginx.txt || { echo "không ghi được mã ảnh nginx — DỪNG"; exit 1; }
 # Nhưng bốn service ứng dụng thì CÓ: thiếu `-f docker-compose.rollback.yml` ở
 # đây là dựng lại chúng từ mã MỚI, hoàn tác đúng thứ Step 4 vừa làm.
 # ⚠️ Lệnh dưới TẠO LẠI celery-worker: cùng cảnh báo mất việc ACK sớm như ở Step 3, bước 1–2 của mục 6b NGAY TRƯỚC lệnh này.
 bash scripts/rollback-up.sh apply --no-deps || exit 1
-set -a && source .env.production && set +a
-# Step 5b — ÁP nginx. Bản kê v2 ⇒ truyền ảnh ghim; `nginx-apply.sh` vẫn chạy ĐỦ
-# candidate → G1 (nội dung) → nginx-verify.sh (TLS + SNI thật) → G2 rồi mới thay
+
+# Step 5b — ÁP nginx của bản cũ. Khối này chỉ cần `QLTS_ROLLBACK_TAG`, mọi thứ khác nó đọc từ đĩa: làm được từ cửa sổ mới, và nó đỏ
+# thì cửa sổ vẫn còn. `nginx-apply.sh` vẫn chạy ĐỦ candidate → G1 (nội dung) → nginx-verify.sh (TLS + SNI thật) → G2 rồi mới thay
 # container đang phục vụ. KHÔNG có đường tắt nào bỏ verify.
-# ⭐ `git checkout "$PRE_SHA" -- nginx/` ở Step 5 BẮT BUỘC đứng TRƯỚC lệnh này:
-# G1 so nội dung ảnh với cây `nginx/` hiện tại, nên chạy sai thứ tự thì G1 từ
-# chối — đó là hành vi ĐÚNG, không phải lỗi.
 #
 # ⚠️ ẢNH nginx TRƯỚC N17.04 BỊ VERIFY MỚI TỪ CHỐI (PR #718, 01-11-2026). Step 5
 # chỉ lùi `nginx/`; `scripts/nginx-verify.sh` vẫn là bản MỚI, có đầu dò query
@@ -1194,66 +1184,27 @@ set -a && source .env.production && set +a
 # ⇒ Phương án lùi nginx phải được XÉT RIÊNG, TRƯỚC deploy có PR #718 — không
 # quyết giữa cửa sổ rollback. Lùi cả `scripts/nginx-verify.sh` để cho ảnh cũ
 # qua cổng là MỞ LẠI rò PII N17.04: thao tác có chủ đích, cần owner chấp thuận.
-#
-# Bản kê v1 không có ảnh ghim nên gọi không kèm biến ấy: áp ảnh vừa dựng ở Step 5. Cửa sổ mới, chưa có biến, thì phải làm lại Step 5 trước:
-# gọi trần lúc ấy là áp `qlts-nginx:local`, ảnh của bản lỗi.
-[ -n "${NGINX_ANH_GHIM+co}" ] || { echo "Cửa sổ này chưa chạy Step 5 — DỪNG"; exit 1; }
-if [ -n "$NGINX_ANH_GHIM" ]; then
-  QLTS_NGINX_ANH_GHIM="$NGINX_ANH_GHIM" bash scripts/nginx-apply.sh "$DOMAIN" || exit 1
-else
-  bash scripts/nginx-apply.sh "$DOMAIN" || exit 1
-fi
+(
+  BAN_KE=rollback_manifest_${QLTS_ROLLBACK_TAG:?}
+  PRE_SHA=$(awk -F'\t' '$1=="# git-rev"{print $2}' "$BAN_KE.txt") && ANH=$(cat "$BAN_KE.nginx.txt") && [ -n "$PRE_SHA" ] && [ -n "$ANH" ] \
+    && git diff --quiet "$PRE_SHA" -- nginx/ && [ -z "$(git ls-files --others -- nginx/)" ] \
+    || { echo "Step 5 chưa ghi mã ảnh nginx cho tag này, hoặc nginx/ không ở đúng bản cũ: làm lại Step 5 — DỪNG"; exit 1; }
+  set -a && source .env.production && set +a
+  QLTS_NGINX_ANH_GHIM="$ANH" bash scripts/nginx-apply.sh "$DOMAIN" \
+    && curl -s -o /dev/null -w 'POST admissions -> %{http_code}\n' -X POST "https://$DOMAIN/api/admissions/"
+)   # còn đóng băng nên PHẢI 503
 
 # Step 6: Verify smoke
 curl http://localhost:8000/api/admissions/health  # Expect 200
-docker compose -f docker-compose.yml exec -T postgres psql -U ${POSTGRES_USER:-qlts} -d ${POSTGRES_DB:-qlts_production} \
-    -c "SELECT COUNT(*) FROM admission_profile"   # Expect: count match pre-cutover
+docker compose -f docker-compose.yml --env-file .env.production exec -T postgres \
+    sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT COUNT(*) FROM admission_profile"'   # Expect: count match pre-cutover
 
 # Step 7: Unlock (nếu smoke PASS)
 # Edit .env.production: ADMISSION_FROZEN=false + NGINX_ADMISSION_FROZEN=false
-# Theo §6.1b — cùng quy trình với Step 1, phép chứng minh đảo chiều.
-# VẪN mang cả hai `-f`: stack đang chạy ảnh CŨ, và lệnh mở băng này dựng lại
-# backend. Thiếu tệp rollback ở bước cuối cùng là lùi xong rồi tiến lại.
+# KHÔNG dùng lệnh của §6.1b ở đây: nó lấy backend từ `:latest`, ảnh của bản lỗi. Lệnh dưới mang cả hai `-f`, giữ ảnh cũ.
 #
-# ⛔ KHÔNG `build nginx` lần thứ hai ở đây — và đó là một QUYẾT ĐỊNH, không phải
-# một chỗ quên. Step 5 đã `checkout $PRE_SHA`, dọn untracked, build và áp ảnh.
-# Từ đó tới đây chỉ có curl, psql và một lần sửa `.env.production`; không gì
-# chạm `nginx/`. Đổi env thì `up -d` tự recreate vì MODEL lệch — không cần ảnh
-# mới. Build lại giữa cửa sổ rollback vừa thừa vừa thêm một điểm có thể hỏng
-# (và nó build từ CÂY, nên nếu cây đã trôi thì chính nó là đường đưa cái trôi
-# ấy lên, đúng lúc tệ nhất).
-#
-# Cái giá của quyết định ấy là NĂM tiền đề phải còn đúng. Chúng được kiểm bằng
-# LỆNH THOÁT, không bằng `&&` và không bằng một dòng nhắc trong chú thích: nối
-# `&&` chỉ IN ra rồi chạy tiếp — đúng loại cổng đã làm một lần approval trễ 17
-# giây vì nó "xanh" trong khi chẳng chặn gì.
-#
-# ① $PRE_SHA còn tồn tại — và đây còn là phép kiểm "vẫn ĐÚNG shell đã chạy Step
-#    5": mở shell mới lúc 3 giờ sáng thì biến rỗng, và `git diff --quiet ""` sẽ
-#    so với cây làm việc chứ không đỏ.
-#
-#    ⚠️ Cổng này đỏ vì shell mới thì ĐỪNG bỏ qua nó — nạp lại hai biến rồi chạy
-#    lại. Cả hai đều lấy lại được, không phải đi lại từ đầu:
-#      PRE_SHA=$(awk -F'\t' '$1=="# git-rev"{print $2}' rollback_manifest_${QLTS_ROLLBACK_TAG}.txt)
-#      NGINX_IMG_SAU_BUILD=<ID đã in ở Step 5, chép từ sổ ca trực>
-#    KHÔNG lấy `NGINX_IMG_SAU_BUILD` bằng cách hỏi lại `docker image inspect`:
-#    làm thế là so một giá trị với chính nó, cổng ⑤ sẽ xanh với MỌI ảnh.
-[ -n "$PRE_SHA" ] || { echo "PRE_SHA rỗng — đây không phải shell đã chạy Step 5. DỪNG"; exit 1; }
-git rev-parse --verify --quiet "$PRE_SHA^{commit}" >/dev/null || { echo "PRE_SHA không còn phân giải được thành commit — DỪNG"; exit 1; }
-# ② nginx/ vẫn khớp $PRE_SHA — PHÉP SO CỦA LUỒNG ROLLBACK. Ở đây KHÔNG được so
-#    với HEAD: cây `nginx/` đang CỐ Ý khác HEAD kể từ Step 5.
-git diff --quiet "$PRE_SHA" -- nginx/ || { echo "nginx/ đã trôi khỏi $PRE_SHA sau Step 5 — ảnh đang chạy không còn là thứ cây này mô tả. DỪNG"; git diff --stat "$PRE_SHA" -- nginx/; exit 1; }
-# ③ không có untracked dưới nginx/ — `git diff` ở ② mù với chúng.
-[ -z "$(git ls-files --others -- nginx/)" ] || { echo "nginx/ có tệp UNTRACKED mới xuất hiện sau Step 5 — DỪNG"; git ls-files --others -- nginx/; exit 1; }
-# ④ docker-compose.yml không trôi — PHÉP SO CỦA LUỒNG BÌNH THƯỜNG, cố ý khác ②.
-#    Rollback chỉ đưa `nginx/` về bản cũ; `docker-compose.yml` và
-#    `docker-compose.rollback.yml` phải vẫn là bản HEAD đang dùng để lùi.
+# docker-compose.yml không trôi: rollback chỉ đưa `nginx/` về bản cũ, hai tệp này phải vẫn là bản HEAD đang dùng để lùi.
 git diff --quiet HEAD -- docker-compose.yml docker-compose.rollback.yml || { echo "docker-compose*.yml đã trôi khỏi HEAD giữa cửa sổ rollback — DỪNG"; git status --porcelain -- docker-compose.yml docker-compose.rollback.yml; exit 1; }
-# ⑤ ảnh `qlts-nginx:local` vẫn ĐÚNG ID đã ghi ở Step 5. Đây là điều kiện cho
-#    phép bỏ build: nếu tag đã bị trỏ sang chỗ khác thì `nginx-apply.sh` sẽ đo
-#    một ảnh không ai kiểm, và vẫn báo ĐẠT.
-[ -n "$NGINX_IMG_SAU_BUILD" ] || { echo "NGINX_IMG_SAU_BUILD rỗng — Step 5 chưa ghi ID, hoặc shell đã đổi. DỪNG"; exit 1; }
-[ "$(docker image inspect --format '{{.Id}}' qlts-nginx:local)" = "$NGINX_IMG_SAU_BUILD" ] || { echo "qlts-nginx:local KHÔNG còn là ảnh Step 5 đã dựng ($NGINX_IMG_SAU_BUILD) — DỪNG"; exit 1; }
 set -a && source .env.production && set +a
 # L1b: mở băng cũng đi qua `rollback-up.sh apply --no-deps` (không gõ tay `up … backend`).
 # Compose chỉ tạo lại service có MODEL đổi — đổi `.env.production` thì backend VÀ
@@ -1263,10 +1214,19 @@ set -a && source .env.production && set +a
 # chưa chạy ảnh của bản lùi: máy KHÔNG có marker, deploy.sh / setup-ssl.sh sẽ DỪNG — báo owner.
 # Bản kê v1 (không có hàng nginx — xem Step 4): ở ĐÂY cũng KHÔNG ghi được, luôn "marker CHƯA ghi"
 # — không phải lỗi của bước này; đi tiếp hết §8.1 rồi báo owner khởi tạo marker có phê duyệt.
-# Gặp "LÙI ĐẠT — CHỈ MARKER HỎNG" ⇒ làm theo mục cùng tên ở Step 4 (đi tiếp `nginx-apply.sh` + curl).
+# Gặp "LÙI ĐẠT — CHỈ MARKER HỎNG" ⇒ làm theo mục cùng tên ở Step 4 (đi tiếp khối nginx dưới đây).
 bash scripts/rollback-up.sh apply --no-deps || exit 1
-bash scripts/nginx-apply.sh "$DOMAIN"
-curl -s -o /dev/null -w 'POST admissions -> %{http_code}\n' -X POST "https://$DOMAIN/api/admissions/"   # PHẢI THÔI 503
+# nginx: đúng khối của Step 5b, lần này nó nạp cờ vừa sửa. KHÔNG `build nginx` lần nữa: build lấy từ CÂY, nên nó chính là đường đưa một
+# cây đã trôi lên, đúng lúc tệ nhất. Đổi env thì `up -d` tự tạo lại container, không cần ảnh mới.
+(
+  BAN_KE=rollback_manifest_${QLTS_ROLLBACK_TAG:?}
+  PRE_SHA=$(awk -F'\t' '$1=="# git-rev"{print $2}' "$BAN_KE.txt") && ANH=$(cat "$BAN_KE.nginx.txt") && [ -n "$PRE_SHA" ] && [ -n "$ANH" ] \
+    && git diff --quiet "$PRE_SHA" -- nginx/ && [ -z "$(git ls-files --others -- nginx/)" ] \
+    || { echo "Step 5 chưa ghi mã ảnh nginx cho tag này, hoặc nginx/ không ở đúng bản cũ: làm lại Step 5 — DỪNG"; exit 1; }
+  set -a && source .env.production && set +a
+  QLTS_NGINX_ANH_GHIM="$ANH" bash scripts/nginx-apply.sh "$DOMAIN" \
+    && curl -s -o /dev/null -w 'POST admissions -> %{http_code}\n' -X POST "https://$DOMAIN/api/admissions/"
+)   # PHẢI THÔI 503
 
 # Step 8: LOGOUT REGISTRY — bước CUỐI CÙNG, không phải bước tuỳ chọn
 #

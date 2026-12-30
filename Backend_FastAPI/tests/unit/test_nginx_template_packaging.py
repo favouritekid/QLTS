@@ -4769,11 +4769,12 @@ def test_rollback_khoi_phuc_cay_nginx_chinh_xac():
     assert not re.search(r"cp\s+-r\s+\S*nginx_backup\S*\s+nginx/", khoi), (
         "còn `cp -r … nginx/` — chép chồng KHÔNG xoá tệp chỉ có ở bản lỗi"
     )
-    assert re.search(r"git checkout\s+\"?\$\w+\"?\s+--\s+nginx/", khoi), (
-        "phải `git checkout <pre-cutover-sha> -- nginx/` để cây khớp CHÍNH XÁC"
+    assert re.search(r"git checkout --no-overlay\s+\"?\$\w+\"?\s+--\s+nginx/", khoi), (
+        "phải `git checkout --no-overlay <pre-cutover-sha> -- nginx/` để cây khớp CHÍNH XÁC: "
+        "thiếu cờ ấy thì tệp bản lỗi thêm vào vẫn ở lại, và `git clean` không xoá tệp đã được theo dõi"
     )
     assert "git clean -fd nginx/" in khoi, (
-        "thiếu `git clean -fd nginx/` — tệp bản lỗi thêm vào vẫn ở lại"
+        "thiếu `git clean -fd nginx/` — tệp chưa vào git vẫn ở lại"
     )
     # Neo vào LỆNH GHI, không vào chuỗi "git-rev" — chuỗi ấy còn xuất hiện ở
     # dòng `awk` đọc lại và ở chú thích mô tả cột manifest, nên một phép kiểm
@@ -5829,13 +5830,9 @@ def test_moi_loi_goi_nginx_apply_deu_co_build_nginx_dung_truoc():
       * một lệnh git viết lại cây làm việc (`_GIT_VIET_LAI_CAY`) — sau nó, ảnh
         đang có mang cấu hình của cây CŨ.
 
-    Hệ quả đã biết và CHẤP NHẬN: trong phần rollback, Step 7 (mở băng) nằm cùng
-    khối với Step 5 và không có lệnh git nào xen giữa, nên nó được lần build ở
-    Step 5 phủ. Điều đó ĐÚNG khi chạy tuần tự — giữa hai bước chỉ có curl/psql
-    và một lần sửa `.env.production`, không gì chạm `nginx/`, mà đổi env thì
-    `up -d` tự recreate vì model lệch, không cần ảnh mới. Guard này vì thế
-    KHÔNG mô hình hoá ca người trực NHẢY THẲNG vào Step 7; đó là một quyết định
-    còn mở của tài liệu, không phải chỗ guard quên.
+    Trong phần rollback, hai lời gọi ở Step 5b và Step 7 được lần build ở Step 5
+    phủ. Ca này chỉ đọc chữ, không biết người trực có nhảy thẳng vào hai bước ấy
+    từ một cửa sổ mới hay không: `test_doi_ban_8_1_*` chạy thật chúng để canh.
     """
     assert set(_TAI_LIEU_CHAM_PRODUCTION) <= set(_TAI_LIEU_VAN_HANH), (
         "_TAI_LIEU_CHAM_PRODUCTION đã trôi khỏi _TAI_LIEU_VAN_HANH — một tên bị "
@@ -7809,23 +7806,6 @@ def test_khoi_phuc_dien_tap_o_5_5_dung_lenh_cua_8_1_va_khong_dung_toi_csdl_chinh
     assert [may.csdl("qlts_staging"), may.csdl()] == [_doc_ban_chup(_ban_chup(b)) for b in (_CSDL_CU, _CSDL_MOI)]
 
 
-@_can_bash_va_git
-@pytest.mark.parametrize("gan, rc_ap, ap", [
-    pytest.param("NGINX_ANH_GHIM=sha256:cu", 0, "sha256:cu", id="ban-ke-v2"),
-    pytest.param("NGINX_ANH_GHIM=", 0, "khong-co-bien", id="ban-ke-v1"),
-    pytest.param("", 0, None, id="cua-so-moi"),
-    pytest.param("NGINX_ANH_GHIM=sha256:cu", 1, "sha256:cu", id="ap-khong-dat"),
-])
-def test_doi_ban_step_5b_cua_8_1_ap_dung_anh_nginx(tmp_path, gan, rc_ap, ap):
-    """Truyền biến ảnh ghim mà để rỗng, hay gọi trần khi cửa sổ này chưa đọc bản kê, thì thứ được áp là `qlts-nginx:local`: ảnh của bản lỗi."""
-    khoi = _doc(_RUNBOOK).split("# Step 5b — ÁP nginx.")[1].split("# Step 6: Verify smoke")[0]
-    _ghi_tep(tmp_path / "scripts/nginx-apply.sh", f'echo "$1 ${{QLTS_NGINX_ANH_GHIM-khong-co-bien}}" > ap; exit {rc_ap}\n')
-    kq = subprocess.run([_BASH, "-c", f"{gan}\nDOMAIN=ten-mien\n# {khoi}\necho DI-TIEP"], cwd=str(tmp_path), capture_output=True, text=True,
-                        encoding="utf-8", errors="replace", timeout=60, env={k: v for k, v in os.environ.items() if "NGINX_ANH_GHIM" not in k})
-    assert ("DI-TIEP" in kq.stdout) == (rc_ap == 0 and ap is not None), _ra(kq)
-    assert (_doc(tmp_path / "ap").split() if (tmp_path / "ap").exists() else None) == (ap and ["ten-mien", ap]), _ra(kq)
-
-
 @_can_khoa_that
 def test_doi_ban_dong_lay_khoa_go_lai_trong_cua_so_dang_giu_khoa_van_duoc(tmp_path):
     """Cửa sổ đang giữ khoá chạy lại dòng ấy, hay chạy một script có dòng ấy, thì vẫn đi tiếp. Cửa sổ khác thì phải bị chặn. Dòng cuối giữ
@@ -7857,6 +7837,189 @@ def test_khoi_phuc_chay_trong_cua_so_dang_giu_khoa_khong_co_luc_nao_nha_khoa(tmp
             assert cho.poll() is None and not (tmp_path / "chen-vao").exists(), "khoá đã nhả ra giữa chừng"
             print(file=cua_so.stdin, flush=True)
             assert cho.wait(30) == 0  # cửa sổ đóng thì khoá mới nhả
+
+
+# ---------------------------------------------------------------------------
+# RUNBOOK §8.1 Step 5, 5b, 7: đưa nginx về ảnh của bản cũ, làm tiếp được từ cửa sổ khác
+# ---------------------------------------------------------------------------
+# Step 5 đỏ là cửa sổ đóng, kể cả khi chỉ hỏng phần marker. Step 5b và Step 7 chạy trong cửa sổ mới, chỉ có `QLTS_ROLLBACK_TAG`: áp nhầm
+# `qlts-nginx:local` lúc ấy là đưa ảnh của bản lỗi lên lại.
+def _buoc_8_1(ten: str) -> str:
+    """Nguyên văn một bước, từ dòng tiêu đề của nó tới tiêu đề bước kế."""
+    muc = _doc(_RUNBOOK).split("\n### 8.1. ", 1)[1].split("\n### 8.2. ", 1)[0]
+    khoi = re.findall(rf"(?ms)^# Step {ten}(?::| —).*?(?=^# Step \d\w?(?::| —)|^```$)", muc)
+    assert len(khoi) == 1, (ten, khoi)
+    return khoi[0]
+
+
+_LENH_GIA_8_1 = {
+    "bin/tar": "exit 0",
+    "bin/curl": 'echo "curl ${*: -1}" >> goi',
+    "bin/docker": r"""echo "docker $*" >> goi
+case "$*" in
+    "image inspect --format {{.Id}} "*) awk -v ten="${*: -1}" '$1 == ten || $2 == ten { print $2; co = 1; exit } END { exit !co }' tag ;;
+    "compose -f docker-compose.yml --env-file .env.production --profile production build nginx")
+        [ "$HONG" != build ] || exit 1
+        sed -i "s/^qlts-nginx:local .*/qlts-nginx:local sha256:dung-lai-$(cat nginx/nginx.conf)/" tag ;;
+    *) echo "docker giả không biết lệnh này: $*" >&2; exit 64 ;;
+esac""",
+    "scripts/rollback-up.sh": 'echo "rollback-up $*" >> goi; cp .env.production env-luc-apply; echo "$DOMAIN" > domain-luc-apply; [ "$HONG" != marker ]',
+    "scripts/nginx-apply.sh": 'echo "nginx-apply $1 ${QLTS_NGINX_ANH_GHIM-khong-co-bien} dong-bang=$NGINX_ADMISSION_FROZEN" >> goi; [ "$HONG" != ap ]',
+}
+
+
+class _Kho81:
+    """Kho git thật có hai bản, đang ở bản mới. Bản kê v2 ghi ảnh nginx của bản cũ, bản kê v1 thì không."""
+
+    def __init__(self, goc: Path, v2: bool = True):
+        self.goc, self.ban_ke = goc, goc / f"rollback_manifest_{_TAG_LUI}.txt"
+        for ban, cay in (("cu", {"nginx/nginx.conf": "cu"}), ("moi", {"nginx/nginx.conf": "moi", "nginx/templates/chi-ban-moi.template": "moi"})):
+            for ten, than in {".gitignore": "nginx-test.env\n", "docker-compose.yml": ban, "docker-compose.rollback.yml": ban, **cay}.items():
+                _ghi_tep(goc / ten, than)
+            if ban == "cu":
+                _git_8_5(goc, "init", "-q")
+            _git_8_5(goc, "add", "-A")
+            _git_8_5(goc, "commit", "-q", "-m", ban)
+            if ban == "cu":
+                _ghi_tep(self.ban_ke, f"# git-rev\t{_git_8_5(goc, 'rev-parse', 'HEAD')}\nbackend\tcid\tsha256:be\n" + "nginx\tcid\tsha256:cu\n" * v2)
+        for ten, lenh in _LENH_GIA_8_1.items():
+            _ghi_tep(goc / ten, f"#!/usr/bin/env bash\n{lenh}\n")
+            (goc / ten).chmod(0o755)
+        _ghi_tep(goc / "tag", "qlts-nginx:local sha256:cua-ban-loi\nqlts-nginx:pre sha256:cu\n")
+        for ten in ("env", "backend_env", "frontend_env", "prod_env"):
+            _ghi_tep(goc / f"{ten}_backup_20260101.txt", "")
+        for ten in ("Backend_FastAPI/x", "frontend/x"):
+            _ghi_tep(goc / ten, "")
+        self.dat_co("false")  # bản sao chụp lúc chưa đóng băng
+        _ghi_tep(goc / "prod_env_backup_20260101.txt", _doc(goc / ".env.production"))
+        self.dat_co("true")
+
+    def dat_co(self, co: str) -> None:
+        _ghi_tep(self.goc / ".env.production", f"DOMAIN=ten-mien\nADMISSION_FROZEN={co}\nNGINX_ADMISSION_FROZEN={co}\n")
+
+    def go(self, lenh: str, hong: str = "", **bien) -> subprocess.CompletedProcess:
+        """Dán lệnh ấy vào một cửa sổ mới, chỉ có `QLTS_ROLLBACK_TAG` và `DATE`."""
+        env = {k: v for k, v in os.environ.items() if "NGINX" not in k and k not in ("DOMAIN", "PRE_SHA")}
+        return subprocess.run([_BASH, "-c", f'PATH="$PWD/bin:$PATH"\n{lenh}\necho "CUA-SO-CON-SONG rc=$?"'], cwd=str(self.goc), capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=60, env={**env, "HONG": hong, "DATE": "20260101", "QLTS_ROLLBACK_TAG": _TAG_LUI, **bien})
+
+    def da_goi(self, *ten: str) -> list[str]:
+        tep = self.goc / "goi"
+        return [d for d in (_doc(tep).splitlines() if tep.exists() else []) if d.startswith(ten)]
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("v2, anh", [pytest.param(True, "sha256:cu", id="ban-ke-v2"), pytest.param(False, "sha256:dung-lai-cu", id="ban-ke-v1")])
+@pytest.mark.parametrize("hong", ["", "marker"], ids=["tron", "chi-marker-hong"])
+def test_doi_ban_8_1_step_5_xong_hay_chi_hong_marker_thi_cua_so_moi_ap_dung_anh_nginx_cua_ban_cu(tmp_path, v2, anh, hong):
+    kho = _Kho81(tmp_path, v2)
+    kq = kho.go(_buoc_8_1("5"), hong)
+    assert ("CUA-SO-CON-SONG" in kq.stdout) == (not hong) and kho.da_goi("rollback-up", "nginx-apply") == ["rollback-up apply --no-deps"], _ra(kq)
+    _ghi_tep(tmp_path / "tag", "qlts-nginx:local sha256:ai-do-vua-dung-lai\n")  # khoá rảnh giữa hai cửa sổ
+    kq = kho.go(_buoc_8_1("5b"))
+    assert "CUA-SO-CON-SONG rc=0" in kq.stdout and kho.da_goi("nginx-apply") == [f"nginx-apply ten-mien {anh} dong-bang=true"], _ra(kq)
+
+
+def _da_lam_step_5(kho) -> None:
+    kq = kho.go(_buoc_8_1("5"))
+    assert "CUA-SO-CON-SONG rc=0" in kq.stdout, _ra(kq)
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("buoc", ["5b", "7"])
+@pytest.mark.parametrize("canh, bien", [
+    pytest.param(lambda k: None, {}, id="chua-lam-step-5"),
+    # Tệp của lần trước còn đó, mà lượt này chưa đưa `nginx/` về bản cũ.
+    pytest.param(lambda k: _ghi_tep(k.ban_ke.with_suffix(".nginx.txt"), "sha256:cu\n"), {}, id="nginx-con-o-ban-moi"),
+    pytest.param(lambda k: [_da_lam_step_5(k), k.ban_ke.with_suffix(".nginx.txt").unlink()], {}, id="mat-ma-anh"),
+    pytest.param(lambda k: [_da_lam_step_5(k), _ghi_tep(k.ban_ke.with_suffix(".nginx.txt"), "\n")], {}, id="ma-anh-rong"),
+    pytest.param(lambda k: [_da_lam_step_5(k), _ghi_tep(k.goc / "nginx/nginx.conf", "sua tay")], {}, id="nginx-bi-sua"),
+    pytest.param(lambda k: [_da_lam_step_5(k), _ghi_tep(k.goc / "nginx/nginx-test.env", "")], {}, id="nginx-co-tep-la-bi-gitignore"),
+    pytest.param(lambda k: [_da_lam_step_5(k), k.ban_ke.unlink()], {}, id="mat-ban-ke"),
+    pytest.param(_da_lam_step_5, {"QLTS_ROLLBACK_TAG": "pre-khac"}, id="sai-tag"),
+    pytest.param(_da_lam_step_5, {"QLTS_ROLLBACK_TAG": ""}, id="quen-tag"),
+])
+def test_doi_ban_8_1_chua_chac_anh_nginx_cua_ban_cu_thi_khong_ap_gi(tmp_path, buoc, canh, bien):
+    """Áp nhầm ảnh của bản lỗi thì bước trước đó báo gì cũng vô nghĩa. Từ chối thì cửa sổ, tức khoá deploy, vẫn phải còn."""
+    kho = _Kho81(tmp_path)
+    canh(kho)
+    kq = kho.go(_buoc_8_1(buoc), **bien)
+    assert not kho.da_goi("nginx-apply", "curl") and re.search(r"CUA-SO-CON-SONG rc=[1-9]", kq.stdout), _ra(kq)
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("v2, hong, canh", [
+    pytest.param(False, "build", lambda k: None, id="dung-lai-hong"),
+    pytest.param(True, "", lambda k: _ghi_tep(k.goc / "tag", "qlts-nginx:local sha256:cua-ban-loi\n"), id="anh-ghim-khong-con"),
+])
+def test_doi_ban_8_1_step_5_khong_co_anh_nginx_cua_ban_cu_thi_khong_ghi_ma_anh_nao(tmp_path, v2, hong, canh):
+    """Dựng lại hỏng thì `qlts-nginx:local` vẫn là ảnh của bản lỗi: ghi mã của nó xuống là Step 5b áp nó."""
+    kho = _Kho81(tmp_path, v2)
+    canh(kho)
+    kq = kho.go(_buoc_8_1("5"), hong)
+    assert "CUA-SO-CON-SONG" not in kq.stdout and not kho.ban_ke.with_suffix(".nginx.txt").exists() and not kho.da_goi("rollback-up"), _ra(kq)
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("ban_sao", [
+    pytest.param("ADMISSION_FROZEN=false\nNGINX_ADMISSION_FROZEN=false\nDOMAIN=ten-mien\n", id="hai-co-dang-mo"),
+    pytest.param("DOMAIN=ten-mien", id="khong-co-dong-co-nao"),
+])
+def test_doi_ban_8_1_step_5_chep_env_cua_ban_cu_ve_ma_van_dong_bang(tmp_path, ban_sao):
+    """Step 5 dựng lại backend theo tệp vừa chép về: để nguyên hai cờ của bản sao là mở cho ghi ngay giữa cửa sổ lùi."""
+    kho = _Kho81(tmp_path)
+    _ghi_tep(tmp_path / "prod_env_backup_20260101.txt", ban_sao)
+    _da_lam_step_5(kho)
+    luc_apply = sorted(_doc(tmp_path / "env-luc-apply").splitlines())
+    assert luc_apply == ["ADMISSION_FROZEN=true", "DOMAIN=ten-mien", "NGINX_ADMISSION_FROZEN=true"], luc_apply
+
+
+@_can_bash_va_git
+def test_doi_ban_8_1_step_5_khong_de_bien_da_nap_o_step_1_thang_env_vua_chep_ve(tmp_path):
+    _Kho81(tmp_path).go(_buoc_8_1("5"), DOMAIN="ten-mien-cua-ban-moi")
+    luc_apply = _doc(tmp_path / "domain-luc-apply")
+    assert luc_apply == "ten-mien\n", luc_apply
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("hong", ["", "marker"], ids=["tron", "chi-marker-hong"])
+def test_doi_ban_8_1_step_7_mo_bang_tu_cua_so_moi_ma_van_giu_anh_cua_ban_cu(tmp_path, hong):
+    """Không dựng lại nginx giữa cửa sổ lùi: ảnh được áp phải là đúng ảnh Step 5 đã ghi, dù `qlts-nginx:local` nay trỏ đi đâu."""
+    kho = _Kho81(tmp_path)
+    _da_lam_step_5(kho)
+    _ghi_tep(tmp_path / "tag", "qlts-nginx:local sha256:ai-do-vua-dung-lai\n")
+    kho.dat_co("false")
+    (tmp_path / "goi").unlink()
+    kq = kho.go(_buoc_8_1("7"), hong)
+    if hong:  # sổ dặn: chạy tiếp từ dòng ngay sau lệnh vừa dừng, trong cửa sổ mới
+        assert "CUA-SO-CON-SONG" not in kq.stdout and not kho.da_goi("nginx-apply"), _ra(kq)
+        kq = kho.go(_buoc_8_1("7").split("rollback-up.sh apply --no-deps || exit 1\n", 1)[1])
+    assert "CUA-SO-CON-SONG rc=0" in kq.stdout, _ra(kq)
+    assert kho.da_goi("") == ["rollback-up apply --no-deps", "nginx-apply ten-mien sha256:cu dong-bang=false", "curl https://ten-mien/api/admissions/"], _ra(kq)
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("tep", ["docker-compose.yml", "docker-compose.rollback.yml"])
+def test_doi_ban_8_1_step_7_dung_khi_tep_compose_da_troi(tmp_path, tep):
+    kho = _Kho81(tmp_path)
+    _da_lam_step_5(kho)
+    (tmp_path / "goi").unlink()
+    _ghi_tep(tmp_path / tep, "sua tay")
+    kq = kho.go(_buoc_8_1("7"))
+    assert "CUA-SO-CON-SONG" not in kq.stdout and not kho.da_goi(""), _ra(kq)
+
+
+@_can_bash_va_git
+def test_doi_ban_8_1_nginx_khong_ap_duoc_thi_cua_so_van_con_va_khong_do_gi(tmp_path):
+    kho = _Kho81(tmp_path)
+    _da_lam_step_5(kho)
+    kq = kho.go(_buoc_8_1("5b"), "ap")
+    assert "CUA-SO-CON-SONG rc=1" in kq.stdout and kho.da_goi("nginx-apply") and not kho.da_goi("curl"), _ra(kq)
+
+
+def test_doi_ban_8_1_step_5b_va_step_7_dung_mot_khoi_nginx():
+    khoi = [re.findall(r"(?ms)^\(\n.*?^\)", _buoc_8_1(buoc)) for buoc in ("5b", "7")]
+    assert len(khoi[0]) == 1 and khoi[0] == khoi[1], khoi
 
 
 def _chuyen_han_sang_tag(may, tu: str, sang: str) -> None:
@@ -8578,166 +8741,6 @@ def test_moi_build_nginx_deu_co_cong_cay_sach_chan_truoc():
             "_TAI_LIEU_CON_NO_CONG_CAY_SACH sang _TAI_LIEU_BAT_BUOC_CONG_CAY_SACH "
             "để luật áp thật. Đây là tin tốt, không phải hồi quy."
         )
-
-
-# ---------------------------------------------------------------------------
-# Step 7 (mở băng trong rollback): KHÔNG build lại ⇒ phải chứng minh đủ NĂM điều
-# ---------------------------------------------------------------------------
-# Owner chốt phương án B: không build lần hai giữa cửa sổ rollback. Giá của
-# quyết định ấy là năm tiền đề phải còn đúng, và chúng phải được kiểm bằng LỆNH
-# THOÁT. Danh sách dưới đây là đúng năm điều owner nêu, giữ nguyên số hiệu để
-# đọc chéo được với chú thích trong runbook.
-_NAM_PHEP_KIEM_STEP7 = [
-    (
-        "①",
-        re.compile(r"\bgit\s+rev-parse\s+--verify\b[^\n]*PRE_SHA"),
-        "$PRE_SHA còn phân giải được thành commit",
-    ),
-    (
-        "②",
-        re.compile(r"\bgit\s+diff\s+--quiet\s+\"?\$\{?PRE_SHA\}?[^\n]*nginx/"),
-        "nginx/ vẫn khớp $PRE_SHA (phép so của LUỒNG ROLLBACK — không phải HEAD)",
-    ),
-    (
-        "③",
-        re.compile(r"\bgit\s+ls-files\s+--others\b[^\n]*nginx/"),
-        "không có tệp untracked dưới nginx/",
-    ),
-    (
-        "④",
-        re.compile(r"\bgit\s+diff\s+--quiet\s+HEAD\b[^\n]*docker-compose\.yml"),
-        "docker-compose.yml không trôi (phép so của LUỒNG BÌNH THƯỜNG — HEAD)",
-    ),
-    (
-        "⑤",
-        re.compile(r"\bdocker\s+image\s+inspect\b[^\n]*\{\{\.Id\}\}"),
-        "ảnh qlts-nginx:local vẫn ĐÚNG ID đã ghi ở Step 5",
-    ),
-]
-
-# Dòng GHI LẠI image ID ở Step 5. Không có nó thì điều ⑤ không có gì để đối
-# chiếu, và một phép so với biến rỗng sẽ... vẫn xanh nếu viết ẩu.
-_GHI_IMAGE_ID = re.compile(
-    r"^(?P<bien>[A-Za-z_][A-Za-z0-9_]*)=\$\(\s*docker\s+image\s+inspect\b[^)]*\{\{\.Id\}\}"
-)
-
-
-def test_step7_khong_build_lai_thi_phai_chung_minh_du_nam_dieu():
-    """Phương án B chỉ đúng khi năm tiền đề của nó được KIỂM, không được TIN.
-
-    Vùng được soi là đoạn giữa lời gọi `nginx-apply.sh` của Step 5 và lời gọi
-    của Step 7 — cố ý neo vào HAI lời gọi cuối chứ không vào số dòng: một đột
-    biến dời nguyên cụm năm phép kiểm lên ngay sau `build nginx` của Step 5
-    (giữ nguyên từng ký tự, tổng số dòng không đổi) sẽ làm chúng vô nghĩa với
-    Step 7, và cách neo này bắt được đúng ca ấy.
-
-    Vòng 1 đã ghi rằng ca "người trực nhảy thẳng vào Step 7" nằm NGOÀI phạm vi
-    guard. Nay nó có điều kiện chặn thật nên được đưa VÀO: điều ⑤ chính là thứ
-    bắt được ca đó — shell mới thì `$NGINX_IMG_SAU_BUILD` rỗng và cổng đỏ.
-    """
-    d = _RUNBOOK
-    assert d.is_file(), "không còn RUNBOOK — guard mất đối tượng"
-    khoi_cua = _chi_so_khoi(d)
-    lenh = _lenh_ghep_trong_tai_lieu(d)
-
-    # Neo vào `docker-compose.rollback.yml`, KHÔNG vào `rollback-preflight.sh`:
-    # preflight còn được nhắc ở §5.4 (khối khác) nên nó nhận diện ra HAI khối —
-    # đã đo, guard đỏ ngay lần chạy đầu. Tệp override rollback thì chỉ xuất hiện
-    # như một LỆNH ở đúng §8.1.
-    khoi_81 = {
-        khoi_cua.get(so)
-        for so, dong in lenh
-        if "docker-compose.rollback.yml" in dong
-    }
-    assert len(khoi_81) == 1, (
-        "không xác định được DUY NHẤT khối §8.1 (khối có lệnh dùng "
-        f"`docker-compose.rollback.yml`): {sorted(khoi_81)} — guard đang canh hụt"
-    )
-    khoi = khoi_81.pop()
-    trong_khoi = [(so, dong) for so, dong in lenh if khoi_cua.get(so) == khoi]
-
-    apply_o = [so for so, dong in trong_khoi if "scripts/nginx-apply.sh" in dong]
-    assert len(apply_o) >= 2, (
-        f"khối §8.1 chỉ có {len(apply_o)} lời gọi `nginx-apply.sh` — không neo "
-        "được vùng Step 5 ➜ Step 7; guard đang canh hụt"
-    )
-    dau, cuoi = apply_o[-2], apply_o[-1]
-    vung = [(so, dong) for so, dong in trong_khoi if dau < so < cuoi]
-    assert vung, f"vùng Step 5 ➜ Step 7 (dòng {dau}..{cuoi}) rỗng — canh hụt"
-
-    thieu = []
-
-    # Phương án B: KHÔNG build lần hai. Đổi sang A là một quyết định của owner,
-    # và khi đó chính test này phải đổi cùng lúc với chú thích Step 7.
-    build_lai = [so for so, dong in vung if _la_build_nginx(dong)]
-    if build_lai:
-        thieu.append(
-            f"vùng Step 5 ➜ Step 7 có `build nginx` ở dòng {build_lai} — owner "
-            "chốt phương án B (KHÔNG build lần hai). Đổi phương án thì sửa cả "
-            "chú thích Step 7 và test này, đừng sửa một bên"
-        )
-
-    for nhan, mau, mo_ta in _NAM_PHEP_KIEM_STEP7:
-        khop = [(so, dong) for so, dong in vung if mau.search(dong)]
-        if not khop:
-            thieu.append(f"{nhan} VẮNG MẶT: {mo_ta}")
-        elif not any(_la_lenh_chan(dong) for _, dong in khop):
-            thieu.append(
-                f"{nhan} có mặt nhưng KHÔNG CHẶN (chỉ in ra rồi đi tiếp): "
-                f"{mo_ta} — {khop[0][1].strip()[:90]}"
-            )
-
-    # Điều ① còn một vế: biến rỗng nghĩa là shell này KHÔNG phải shell đã chạy
-    # Step 5. `git diff --quiet "" -- nginx/` khi ấy so với cây làm việc và
-    # KHÔNG đỏ — một cổng xanh giả đúng lúc cần nó nhất.
-    if not any(
-        re.search(r"\[\s*-n\s+\"\$\{?PRE_SHA", dong) and _la_lenh_chan(dong)
-        for _, dong in vung
-    ):
-        thieu.append(
-            "① thiếu vế `[ -n \"$PRE_SHA\" ] || … exit`: mở shell mới giữa "
-            "Step 5 và Step 7 thì biến rỗng và mọi phép so sau đó xanh giả"
-        )
-
-    # Cross-link: điều ⑤ phải đối chiếu với ĐÚNG biến mà Step 5 đã ghi.
-    ghi = [
-        (so, m)
-        for so, dong in trong_khoi
-        if so < dau
-        for m in [_GHI_IMAGE_ID.match(dong.strip())]
-        if m
-    ]
-    if not ghi:
-        thieu.append(
-            "Step 5 KHÔNG ghi lại image ID sau `build nginx` "
-            "(`VAR=$(docker image inspect --format '{{.Id}}' …)`) — điều ⑤ "
-            "không còn gì để đối chiếu"
-        )
-    else:
-        so_ghi, m = ghi[-1]
-        bien = m.group("bien")
-        dong_ghi = dict(trong_khoi)[so_ghi]
-        if not _la_lenh_chan(dong_ghi):
-            thieu.append(
-                f"Step 5:{so_ghi}: dòng ghi image ID không chặn — `docker image "
-                "inspect` hỏng thì biến rỗng và Step 7 so với rỗng"
-            )
-        if not any(
-            mau.search(dong) and bien in dong and _la_lenh_chan(dong)
-            for _, mau, _ in _NAM_PHEP_KIEM_STEP7[-1:]
-            for _, dong in vung
-        ):
-            thieu.append(
-                f"điều ⑤ không đối chiếu với biến `{bien}` mà Step 5 ghi — một "
-                "phép `docker image inspect` không so với gì thì chỉ là một "
-                "dòng log"
-            )
-
-    assert not thieu, (
-        "Step 7 bỏ `build nginx` (phương án B) mà KHÔNG chứng minh đủ tiền đề — "
-        "ảnh được áp có thể không còn là ảnh Step 5 đã dựng và đã đo:\n  "
-        + "\n  ".join(thieu)
-    )
 
 
 def test_claude_md_khong_day_lenh_production_cham_nginx():
