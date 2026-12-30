@@ -23,6 +23,7 @@ import {
   SELECTION_CHANGED_FACT,
   SELECTION_CHANGED_RELOADED,
 } from "@/lib/review-sessions/member-messages"
+import { FORBIDDEN_MESSAGE, SESSION_NOT_FOUND_MESSAGE } from "@/lib/review-sessions/messages"
 import { mocCoMenu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
@@ -435,6 +436,26 @@ describe("S2 — bỏ em 'Đưa nhầm' và câu báo trước", () => {
     expect(screen.getByTestId("bo-ly-do")).toHaveValue("<lý do>")
     await xacNhanBo()
     await waitFor(() => expect(than).toEqual([{ reason: "<lý do>", version: 2 }]))
+  })
+
+  it.each([
+    ["hết quyền", 403, FORBIDDEN_MESSAGE],
+    ["không còn thấy lần xét", 404, SESSION_NOT_FOUND_MESSAGE],
+  ])("lượt đọc ngay trước khi bỏ em bị từ chối vì %s ⇒ chưa gửi, câu lỗi nói đúng lý do, không bảo bấm lần nữa", async (_ten, status, cau) => {
+    mayChu(chiTiet(null))
+    await moEm()
+    fireEvent.click(screen.getByTestId("bo-mo"))
+    fireEvent.change(screen.getByTestId("bo-ly-do"), { target: { value: "<lý do>" } })
+    await waitFor(() => expect(screen.getByTestId("bo-xac-nhan")).toBeEnabled())
+    let lan = 0
+    server.use(
+      http.get(`${RS}/3`, () => {
+        lan += 1
+        return lan === 1 ? HttpResponse.json({ detail: "x" }, { status }) : HttpResponse.json(sessionDanhSachGia())
+      }),
+    )
+    fireEvent.click(screen.getByTestId("bo-xac-nhan")) // gửi `POST remove` là đỏ: ca này không khai handler cho nó
+    await waitFor(() => expect(screen.getByTestId("bo-loi").textContent).toBe(cau))
   })
 
   it.each([

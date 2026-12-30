@@ -6,6 +6,7 @@
  * Nhãn câu: câu lấy từ Phụ lục A / câu máy chủ / câu có sẵn trong ứng dụng ghi nguồn ở chú thích; câu MỚI của đợt F0 / F1 / F2 ghi
  * `[ĐX]` — chờ owner duyệt cùng G8 (bàn giao từng đợt liệt kê đủ).
  */
+import { isCSRFError } from "@/lib/api/csrf"
 import { userFacingUnavailableDetail } from "@/lib/api/error-codes"
 import { isRefreshFailure, isSessionKeptAliveError } from "@/lib/api/refresh"
 import { readApiError } from "@/lib/error-handler"
@@ -562,10 +563,13 @@ export const SERVER_FAILED = "Máy chủ gặp lỗi"
 export const BAD_RESPONSE = "Dữ liệu máy chủ trả về không đúng dạng"
 /** Nút đọc lại, có ở mọi thẻ, khung, hộp tự tải số liệu. */
 export const RELOAD_BUTTON = "Tải lại"
-/** Đọc hỏng: bấm lại là an toàn. `button` = chữ trên nút đọc lại của chính chỗ ấy. [ĐX] */
-export function readFailedMessage(what: string, button: string = RELOAD_BUTTON): string {
+/**
+ * Đọc hỏng: bấm lại là an toàn. `button` = chữ trên nút đọc lại của chính chỗ ấy; `null` = nút ấy có thể đã khoá lúc câu hiện ra nên không
+ * gọi tên nút nào. [ĐX]
+ */
+export function readFailedMessage(what: string, button: string | null = RELOAD_BUTTON): string {
   const last = what === BAD_RESPONSE ? "; nếu vẫn lỗi, báo quản trị hệ thống" : ""
-  return `${what} — bấm "${button}" để thử lại${last}.`
+  return `${what} — ${button === null ? "thử lại sau ít phút" : `bấm "${button}" để thử lại`}${last}.`
 }
 /** Ghi hỏng mà không rõ máy chủ đã ghi hay chưa. [ĐX] */
 export const WRITE_UNCERTAIN_FACT = "Chưa rõ thao tác vừa rồi đã ghi hay chưa."
@@ -683,12 +687,13 @@ export function isAccessLost(view: ReviewErrorView): boolean {
 /**
  * Thiết kế §5 — MỘT hàm đọc lỗi cho mọi màn lần xét, dựa trên `readApiError` (một bộ đọc thân lỗi, R11). Rẽ nhánh CHỈ theo
  * `error_code` / `reason_code` / `code` / mã HTTP — KHÔNG theo chữ `detail`. `op`: thao tác đọc hay ghi (mất kết nối ở route
- * ghi ⇒ "chưa rõ đã ghi hay chưa"). `retryButton`: chữ trên nút đọc lại của chỗ đọc, khi nó không phải "Tải lại".
+ * ghi ⇒ "chưa rõ đã ghi hay chưa"). `retryButton`: chữ trên nút đọc lại của chỗ đọc, khi nó không phải "Tải lại"; `null` = câu không gọi
+ * tên nút nào.
  */
 export function describeReviewSessionError(
   error: unknown,
   op: "read" | "write" = "read",
-  retryButton: string = RELOAD_BUTTON,
+  retryButton: string | null = RELOAD_BUTTON,
 ): ReviewErrorView {
   const e = readApiError(error)
   const reasonCode = typeof e.data?.reason_code === "string" ? e.data.reason_code : undefined
@@ -712,6 +717,8 @@ export function describeReviewSessionError(
     return broken(op === "write" ? "uncertain" : "network", NETWORK_DOWN)
   }
   if (e.status === 401) return own("unauthorized", UNAUTHORIZED_MESSAGE, `${UNAUTHORIZED}.`)
+  // Dấu chống giả mạo của phiên bị từ chối, ứng dụng đã gia hạn và gửi lại một lần mà chưa được: chuyện của phiên, không phải của quyền.
+  if (e.status === 403 && isCSRFError(e.errorCode)) return own("unauthorized", SESSION_NOT_RENEWED_MESSAGE, `${SESSION_NOT_RENEWED}.`)
   if (e.status === 403) return own("forbidden", FORBIDDEN_MESSAGE)
   if (e.status === 404) {
     const message = NOT_FOUND_MESSAGE_BY_REASON[reasonCode ?? ""] ?? SESSION_NOT_FOUND_MESSAGE

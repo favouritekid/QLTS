@@ -161,8 +161,8 @@ MESSAGES: Dict[str, str] = {
     RUN_INPUT_OUTDATED: "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi sau lần kiểm nên chưa ghi được.",
     # S2.
     REVIEW_CAP_DUPLICATE: "Có ngành xuất hiện nhiều lần — mỗi ngành chỉ nhập một số.",
-    # Màn nhập số tự chuyển số của ngành ấy xuống phần ghi theo tên và tự dặn bước kế: dặn nhập lại ở đây là thành hai số.
-    REVIEW_CAP_BAD_MEMBER: "Có ngành không thuộc năm {academic_year} (không tồn tại, đã xoá, hoặc khác năm).",
+    # Màn nhập số tự gọi tên ngành (theo `offering_academic_info_ids`) và tự dặn bước kế.
+    REVIEW_CAP_BAD_MEMBER: "Có ngành không thuộc năm {academic_year}.",
     MEMBER_MARK_NOT_LATEST: (
         "Chỉ sửa được dấu ở lần bỏ gần nhất của em đang không có trong danh sách — tải lại rồi xem lại."
     ),
@@ -420,7 +420,8 @@ def review_cap_duplicate(offering_academic_info_ids: Iterable[int], paper_only_r
 
 
 def review_cap_bad_member(offering_academic_info_ids: Iterable[int], academic_year: int) -> ReviewValidationError:
-    """400 — lưu số em: học vụ không có / đã xoá mềm / khác năm (cùng vị từ với điểm sàn). Liệt kê ĐỦ, tăng dần."""
+    """400 — lưu số em: học vụ không có, hoặc khác năm mà lần xét cũng không đang lưu số của nó (``cap_member_accepted``). Liệt kê ĐỦ, tăng
+    dần."""
     return ReviewValidationError(
         REVIEW_CAP_BAD_MEMBER,
         {"offering_academic_info_ids": _ids(offering_academic_info_ids)},

@@ -153,6 +153,13 @@ def floor_member_accepted(academic_info: Any, academic_year: int) -> bool:
     return int(academic_info.academic_year) == int(academic_year) and not academic_info.is_deleted
 
 
+def cap_member_accepted(academic_info: Any, academic_year: int, *, saved: bool) -> bool:
+    """Số em trên giấy nhận học vụ (có hàng) ĐÚNG năm của lần xét, hoặc đang có số ở lần xét này (``saved``). Rộng hơn
+    :func:`floor_member_accepted`: giấy đã ghi ngành ấy thì số phải còn để cộng đủ tổng, dù ngành nay đã xoá hay dời năm. Dời năm mà chưa
+    từng lưu số thì từ chối: số ấy không của ngành nào trong năm."""
+    return saved or int(academic_info.academic_year) == int(academic_year)
+
+
 def round_accepts_new_session(admission_round: Any) -> bool:
     """E1 — đợt nhận lần xét mới ⇔ CHƯA lưu trữ (``archived_at`` trống). Đợt Ngừng (``is_active = false``) VẪN chọn được (owner G1
     24-11, ``QUYET-DINH-OWNER-GIAO-DIEN-GD2-B-CON-LAI-VA-THU-KY-2026-11-24.md`` §1; đính chính thiết kế giao diện §5 "G1 (c)")."""

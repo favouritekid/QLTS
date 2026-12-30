@@ -133,10 +133,10 @@ def test_san_sai_hoc_vu_cau_bao_neu_nam():
     assert "năm 2026" in e.review_floor_bad_member([1], 2026).detail
 
 
-def test_so_tren_giay_sai_hoc_vu_cau_bao_neu_nam_ma_khong_dan_nhap_lai():
-    """Màn nhập số tự chuyển số của ngành ấy xuống phần ghi theo tên: dặn nhập lại là một ngành thành hai số."""
+def test_so_tren_giay_sai_hoc_vu_cau_bao_neu_nam_khong_do_cho_nganh_da_xoa():
+    """Ngành đã xoá mà đúng năm thì cổng lưu nhận, nên câu không được nêu nó làm lý do. Cách gỡ do màn nhập số nói, kèm tên ngành."""
     d = e.review_cap_bad_member([1], 2026).detail
-    assert "năm 2026" in d and "nhập" not in d and "theo tên" not in d
+    assert "năm 2026" in d and "xoá" not in d and "nhập" not in d
 
 
 def test_moi_ma_ly_do_co_cau_bao():

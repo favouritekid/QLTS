@@ -114,7 +114,7 @@ async def bay_duong(client, h, viec) -> dict:
         "xem_so": ("GET", goc + "/caps", None),
         "luu_so": ("PUT", goc + "/caps", {
             "version": await phien_ban(sid), "caps": [],
-            "paper_only": [{"major_label": "Ngành cũ", "max_admissions": 1, "offering_academic_info_id": None}],
+            "paper_only": [{"major_label": "Ngành cũ", "max_admissions": 1}],
         }),
         "dieu_chinh": ("PUT", f"{goc}/adjustments/{b}", {
             "kind": "admin_remove", "choice_id": None, "note": LY_DO, "based_on_run_id": khoi_b["based_on_run_id"],

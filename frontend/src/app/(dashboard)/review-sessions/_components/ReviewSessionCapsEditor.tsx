@@ -39,7 +39,6 @@ import { RELOAD_BUTTON } from "@/lib/review-sessions/messages"
 import {
   CAPS_ADD_LINE,
   CAPS_ADD_MAJOR,
-  CAPS_BAD_MEMBER_HINT,
   CAPS_COL_MINE,
   CAPS_COL_SAVED,
   CAPS_DISCARD,
@@ -58,8 +57,10 @@ import {
   NOT_ENTERED,
   PAPER_ERROR_TEXT,
   PAPER_FROM_REMOVED,
+  PAPER_MAJOR_GONE,
   PAPER_NOTE,
   PAPER_TITLE,
+  capsBadMemberHint,
   inListText,
   majorWithDegree,
 } from "@/lib/review-sessions/outcome-messages"
@@ -67,11 +68,13 @@ import type { ReviewCaps } from "@/lib/zod/review-outcome"
 
 import { ReviewErrorAlert } from "./ReviewErrorAlert"
 
-/** Ngành vừa bị xoá hay dời năm: bản soạn tự chuyển số xuống phần ghi theo tên khi `caps` tải lại, dặn nhập lại là thành hai số. */
-function capsError(error: unknown): WriteError {
-  const { view, at } = writeError(error)
-  if (view.reasonCode !== "review_cap_bad_member") return { view, at }
-  return { view: { ...view, message: `${view.message} ${CAPS_BAD_MEMBER_HINT}` }, at }
+/** Ngành bị từ chối luôn là ngành vừa gõ số. Gọi tên nó ngay lúc nhận lỗi: bỏ dòng ấy rồi thì bản soạn thôi giữ tên. */
+function nameRejectedMajors(failed: WriteError, draft: CapDraft, hasOldDecision: boolean): WriteError {
+  const { view, at } = failed
+  if (view.reasonCode !== "review_cap_bad_member") return failed
+  const ids = view.data?.offering_academic_info_ids
+  const majors = (Array.isArray(ids) ? ids : []).map((id) => draft.names[Number(id)] ?? `#${id}`)
+  return { view: { ...view, message: `${view.message} ${capsBadMemberHint(majors, hasOldDecision)}` }, at }
 }
 
 interface Props {
@@ -95,7 +98,7 @@ export function ReviewSessionCapsEditor({ sessionId, caps, busy, draft, onDraftC
       toast.success(CAPS_SAVED)
     },
     onError: (e, draftId) => {
-      const failed = capsError(e)
+      const failed = writeError(e)
       if (failed.view.errorCode === "REVIEW_SESSION_NOT_DRAFT") {
         onDraftChange(onlyDraft<CapDraft>(draftId, () => null))
         toast.error(failed.view.message)
@@ -103,7 +106,11 @@ export function ReviewSessionCapsEditor({ sessionId, caps, busy, draft, onDraftC
       }
       const stale = failed.view.errorCode === "REVIEW_SESSION_STALE"
       onDraftChange(
-        onlyDraft<CapDraft>(draftId, (d) => ({ ...d, writeError: failed, staleConflict: d.staleConflict || stale })),
+        onlyDraft<CapDraft>(draftId, (d) => ({
+          ...d,
+          writeError: nameRejectedMajors(failed, d, caps.has_old_decision),
+          staleConflict: d.staleConflict || stale,
+        })),
       )
     },
   })
@@ -225,16 +232,22 @@ export function ReviewSessionCapsEditor({ sessionId, caps, busy, draft, onDraftC
             return (
               <div key={r.id} className="space-y-1" data-testid={`so-em-ten-dong-${i}`}>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Input
-                    aria-label={`Tên ngành dòng ${i + 1}`}
-                    aria-invalid={Boolean(error)}
-                    aria-describedby={error ? errorId : undefined}
-                    className="min-w-0 flex-1"
-                    value={r.label}
-                    disabled={off}
-                    onChange={(e) => change((d) => setPaperRow(d, r, { label: e.target.value }))}
-                    data-testid={`so-em-ten-${i}`}
-                  />
+                  {r.source.kind === "major" ? (
+                    <span className="min-w-0 flex-1 text-sm" data-testid={`so-em-ten-${i}`}>
+                      {r.label}
+                    </span>
+                  ) : (
+                    <Input
+                      aria-label={`Tên ngành dòng ${i + 1}`}
+                      aria-invalid={Boolean(error)}
+                      aria-describedby={error ? errorId : undefined}
+                      className="min-w-0 flex-1"
+                      value={r.label}
+                      disabled={off}
+                      onChange={(e) => change((d) => setPaperRow(d, r, { label: e.target.value }))}
+                      data-testid={`so-em-ten-${i}`}
+                    />
+                  )}
                   <Input
                     aria-label={`Số em dòng ${i + 1}`}
                     aria-invalid={Boolean(error)}
@@ -257,7 +270,9 @@ export function ReviewSessionCapsEditor({ sessionId, caps, busy, draft, onDraftC
                     {CAPS_REMOVE_LINE}
                   </Button>
                 </div>
-                {r.fromRemovedMajor ? <p className="text-xs text-muted-foreground">{PAPER_FROM_REMOVED}</p> : null}
+                {r.source.kind === "major" ? (
+                  <p className="text-xs text-muted-foreground">{r.source.saved ? PAPER_FROM_REMOVED : PAPER_MAJOR_GONE}</p>
+                ) : null}
                 {error ? (
                   <p id={errorId} className="text-xs text-destructive" data-testid={errorId}>
                     {PAPER_ERROR_TEXT[error]}

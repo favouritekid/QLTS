@@ -655,13 +655,19 @@ def test_dan_kiem_lai_thi_noi_ro_admin_kiem():
 
 @pytest.mark.parametrize("ma,ai_lam", [
     ("next_choice_unavailable", "Quản lý hoặc Admin yêu cầu sửa hồ sơ"),
-    ("tuition_major_mismatch", 'Quản lý hoặc Admin bấm "Yêu cầu sửa"'),
+    ("tuition_major_mismatch", "Quản lý hoặc Admin mở hồ sơ"),
     ("occupants_major_unclear", "Admin trả hồ sơ về nháp"),
 ])
 def test_viec_can_nguoi_khac_bam_thi_noi_ro_ai_bam(ma, ai_lam):
     """Cán bộ không có nút yêu cầu sửa, và chỉ Admin trả được hồ sơ về nháp."""
     muc = O.BLOCKER_BY_CODE[ma]
     assert muc.owner_group != "admin" and ai_lam in muc.next_step
+
+
+def test_hoc_phi_khac_nganh_ma_ho_so_khong_con_nut_yeu_cau_sua_thi_cau_dan_van_co_loi_ra():
+    """Nút ấy chỉ có khi hồ sơ đã nộp hoặc đã nộp lại, mà điều vướng này nêu cả hồ sơ ở trạng thái khác."""
+    cau = O.BLOCKER_BY_CODE["tuition_major_mismatch"].next_step
+    assert 'Còn nút "Yêu cầu sửa" thì bấm' in cau and 'Không còn nút ấy, hoặc không sửa, thì Ban thư ký chọn "Loại khỏi lần này"' in cau
 
 
 def test_dang_xet_nguyen_vong_ke_ma_con_cho_thi_cau_dan_neu_ca_bo_lua_chon():

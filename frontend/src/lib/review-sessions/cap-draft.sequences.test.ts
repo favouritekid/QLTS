@@ -1,13 +1,13 @@
 /**
  * Bản soạn số em: chuỗi thao tác sinh theo hạt giống cố định, trộn việc của người dùng (gõ số, đổi tên, xoá, thêm, gỡ) với việc của người
- * khác (xoá ngành khỏi danh mục, khôi phục, sửa số, đổi tên dòng, mở ra rồi lưu cả bản). Sau MỖI bước bốn điều sau phải đúng:
+ * khác (xoá ngành khỏi danh mục, khôi phục, sửa số, ghi lại số theo tên, mở ra rồi lưu cả bản). Sau MỖI bước bốn điều sau phải đúng:
  *  1. số người dùng đã bỏ không được gửi lại;
  *  2. một ngành không gửi thành hai số;
  *  3. bảng so nêu đủ mọi chỗ thân gửi khác bản đang lưu;
  *  4. xoá trống ô sai và xoá dòng lỗi thì lưu được.
  *
- * Biến thể phá: thân gửi không kèm mã ngành ⇒ điều 1 và 2 ĐỎ; bảng so bỏ sót dòng của riêng bản soạn ⇒ điều 3 ĐỎ; nhớ số đã bỏ theo TÊN
- * thay vì theo mã học vụ ⇒ điều 1 ĐỎ.
+ * Biến thể phá: số của ngành đã xoá gửi theo tên thay vì theo mã ⇒ điều 1 và 2 ĐỎ; bảng so bỏ sót dòng của riêng bản soạn ⇒ điều 3 ĐỎ; nhớ
+ * số đã bỏ theo TÊN thay vì theo mã học vụ ⇒ điều 1 ĐỎ.
  */
 import { describe, expect, it } from "vitest"
 
@@ -45,7 +45,7 @@ interface World {
   gone: Set<number>
 }
 
-/** Bản `caps` như máy chủ trả: số của ngành đã xoá chuyển sang dòng theo tên. */
+/** Bản `caps` như máy chủ trả: số của ngành đã xoá chuyển sang phần "ngành khác trên giấy", kèm mã. */
 function capsOf(w: World): ReviewCaps {
   const major = (id: number) => ({ offering_academic_info_id: id, major_name: nameOf(id) })
   const live = IDS.filter((id) => !w.deleted.has(id))
@@ -71,15 +71,11 @@ function capsOf(w: World): ReviewCaps {
   )
 }
 
-/** Người khác mở bản đang lưu ra rồi bấm Lưu, không sửa gì. Máy chủ lưu theo mã khi dòng có mã, không thì theo tên. */
+/** Người khác mở bản đang lưu ra rồi bấm Lưu, không sửa gì. */
 function otherSavesAll(w: World): void {
   const { caps, paper_only } = buildCapsPlan(capsOf(w), newCapDraft(1), 1).body
   w.saved = new Map(caps.map((c) => [c.offering_academic_info_id, c.max_admissions]))
-  w.lines = new Map()
-  for (const p of paper_only) {
-    if (p.offering_academic_info_id === null) w.lines.set(p.major_label, p.max_admissions)
-    else w.saved.set(p.offering_academic_info_id, p.max_admissions)
-  }
+  w.lines = new Map(paper_only.map((p) => [p.major_label, p.max_admissions]))
 }
 
 /** Mọi việc làm được ở trạng thái này, kèm lời mô tả để đọc lại chuỗi khi ca đỏ. */
@@ -93,22 +89,18 @@ function actionsOf(w: World): [name: string, run: () => void][] {
     out.push([`người khác lưu ngành ${id} = 20`, () => w.saved.set(id, 20)])
     out.push([`người khác bỏ số ngành ${id}`, () => w.saved.delete(id)])
     if (w.deleted.has(id) && w.saved.has(id)) {
-      out.push([`người khác đổi tên dòng của ngành ${id}`, () => void (w.lines.set("Tên D", w.saved.get(id)!), w.saved.delete(id))])
+      out.push([`người khác bỏ dòng của ngành ${id}, ghi lại theo tên`, () => void (w.lines.set("Tên D", w.saved.get(id)!), w.saved.delete(id))])
     }
   }
   out.push(["người khác mở ra rồi lưu cả bản", () => otherSavesAll(w)])
-  /**
-   * Việc của người dùng. `drops`: bỏ số của ngành `id` ở dòng `line`, hoặc ở ô của ngành khi không nêu dòng. Một dòng khác do chính
-   * người dùng tách ra mà nay mang số của ngành ấy thì số còn trên màn, chưa phải là đã bỏ.
-   */
-  const edit = (name: string, next: () => CapDraft, id: number | null, drops: boolean, line?: string) =>
+  /** Việc của người dùng. `drops`: bỏ số của ngành `id`. */
+  const edit = (name: string, next: () => CapDraft, id: number | null, drops: boolean) =>
     out.push([
       name,
       () => {
         w.draft = next()
         if (id === null) return
-        const kept = paperDraftRows(caps, w.draft).some((r) => r.source.kind === "own" && r.majorId === id && r.id !== line)
-        if (drops && !kept) w.gone.add(id)
+        if (drops) w.gone.add(id)
         else w.gone.delete(id)
       },
     ])
@@ -120,16 +112,13 @@ function actionsOf(w: World): [name: string, run: () => void][] {
     if (row.removable) edit(`gỡ ngành ${id}`, () => removeMajor(w.draft, id), id, false)
   }
   for (const line of paperDraftRows(caps, w.draft)) {
-    const id = line.majorId
-    const from = w.draft.paperOwn.find((r) => r.id === line.id)?.from
-    if (from && line.label !== from.label) {
-      edit(`gõ lại tên cũ dòng ${line.id}`, () => setPaperRow(w.draft, line, { label: from.label }), from.majorId, false)
-    }
+    const id = line.source.kind === "major" ? line.source.majorId : null
     for (const count of ["", "8"]) edit(`gõ số dòng ${line.id} "${count}"`, () => setPaperRow(w.draft, line, { count }), null, false)
-    for (const label of ["Tên A", "Tên B"].filter((x) => x !== line.label)) {
-      edit(`đổi tên dòng ${line.id} "${label}"`, () => setPaperRow(w.draft, line, { label }), id, true, line.id)
+    // Tên của một ngành chỉ để đọc.
+    for (const label of ["Tên A", "Tên B"].filter((x) => id === null && x !== line.label)) {
+      edit(`đổi tên dòng ${line.id} "${label}"`, () => setPaperRow(w.draft, line, { label }), null, false)
     }
-    edit(`xoá dòng ${line.id}`, () => removePaperRow(w.draft, line), id, true, line.id)
+    edit(`xoá dòng ${line.id}`, () => removePaperRow(w.draft, line), id, true)
   }
   for (const m of addableMajors(caps, w.draft)) {
     const id = m.offering_academic_info_id
@@ -160,9 +149,7 @@ function sentFor(w: World, id: number): string[] {
   const named = (label: string) => w.lines.has(label) && (label === nameOf(id) || label.startsWith(`${nameOf(id)} (`))
   return [
     ...caps.filter((c) => c.offering_academic_info_id === id).map((c) => `ô: ${c.max_admissions}`),
-    ...paper_only
-      .filter((p) => p.offering_academic_info_id === id || named(p.major_label))
-      .map((p) => `dòng "${p.major_label}": ${p.max_admissions}`),
+    ...paper_only.filter((p) => named(p.major_label)).map((p) => `dòng "${p.major_label}": ${p.max_admissions}`),
   ]
 }
 
@@ -172,13 +159,8 @@ const resent = (w: World) =>
 const doubled = (w: World) =>
   IDS.filter((id) => sentFor(w, id).length > 1).map((id) => `ngành ${id} gửi thành hai số: ${sentFor(w, id).join(", ")}`)
 
-/** Số của từng ngành sau khi máy chủ lưu thân này: nó lưu theo mã, dù số đi ở ô của ngành hay ở dòng theo tên. */
-const majorsOf = ({ caps, paper_only }: CapsPutBody) =>
-  new Map([...caps, ...paper_only].map((x) => [x.offering_academic_info_id, x.max_admissions]))
-
-/** Dòng máy chủ chỉ lưu được theo tên. */
-const linesOf = ({ paper_only }: CapsPutBody) =>
-  paper_only.filter((p) => p.offering_academic_info_id === null).map((p) => `${p.major_label}: ${p.max_admissions}`)
+const majorsOf = ({ caps }: CapsPutBody) => new Map(caps.map((x) => [x.offering_academic_info_id, x.max_admissions]))
+const linesOf = ({ paper_only }: CapsPutBody) => paper_only.map((p) => `${p.major_label}: ${p.max_admissions}`)
 
 /** Chỗ thân gửi khác bản đang lưu mà bảng so không nêu. Bản soạn trống gửi lại đúng bản đang lưu. */
 function hidden(w: World): string[] {
@@ -190,13 +172,9 @@ function hidden(w: World): string[] {
   const [mine, now] = [majorsOf(plan.body), majorsOf(saved)]
   /** Bảng so có dòng của ngành, và đọc được số sắp gửi ở dòng ấy. */
   const shown = (id: number) =>
-    table.some(({ id: key, mine: text }) => {
-      const count = mine.get(id)
-      const numbers = (text ?? "").split("; ").map((t) => t.slice(t.lastIndexOf(" ") + 1))
-      return key === `nganh:${id}` && (count === undefined || numbers.includes(String(count)))
-    })
+    table.some(({ id: key, mine: text }) => key === `nganh:${id}` && (!mine.has(id) || text === String(mine.get(id))))
   const cells = IDS.filter((id) => mine.get(id) !== now.get(id) && !shown(id))
-  const added = linesOf(plan.body).filter((l) => !linesOf(saved).includes(l) && !table.some((x) => x.mine?.split("; ").includes(l)))
+  const added = linesOf(plan.body).filter((l) => !linesOf(saved).includes(l) && !table.some((x) => x.mine === l))
   const lost = linesOf(saved).filter((l) => !linesOf(plan.body).includes(l) && !table.some((x) => `${x.target}: ${x.saved}` === l))
   return [...cells.map((id) => `số của ngành ${id}`), ...added.map((l) => `thêm "${l}"`), ...lost.map((l) => `mất "${l}"`)]
 }

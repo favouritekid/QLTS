@@ -64,7 +64,13 @@ import { resolveServerTree } from "@/test/server-component"
 
 import ReviewSessionDetailPage from "../[sessionId]/page"
 
-const { push, replace, downloadBlob } = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), downloadBlob: vi.fn() }))
+const { push, replace, downloadBlob, phien } = vi.hoisted(() => ({
+  push: vi.fn(),
+  replace: vi.fn(),
+  downloadBlob: vi.fn(),
+  /** `giaHanDuoc`: lượt gia hạn phiên coi như xong. Gia hạn thật cần kho IndexedDB, jsdom không có. */
+  phien: { giaHanDuoc: false },
+}))
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push, replace }),
   usePathname: () => "/review-sessions/3",
@@ -74,12 +80,17 @@ vi.mock("next/navigation", () => ({
 }))
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock("@/lib/utils/download-blob", () => ({ downloadBlob }))
+vi.mock("@/lib/api/refresh", async (importOriginal) => {
+  const goc = await importOriginal<typeof import("@/lib/api/refresh")>()
+  return { ...goc, refreshAccessToken: () => (phien.giaHanDuoc ? Promise.resolve() : goc.refreshAccessToken()) }
+})
 
 beforeEach(() => {
   mocCoMenu()
   downloadBlob.mockClear()
   push.mockClear()
   vi.mocked(toast.error).mockClear()
+  phien.giaHanDuoc = false
 })
 afterEach(() => server.resetHandlers())
 
@@ -670,6 +681,36 @@ describe("S1 — máy chủ từ chối khi ghi", () => {
     await hopDongVaXoaSach(cau, doc, 1)
   })
 
+  it.each(HET_QUYEN.slice(1))("lượt đọc ngay trước khi thêm bị từ chối vì %s ⇒ chưa gửi, đóng hộp, xoá số CCCD đã dán, trang đọc lại", async (_ten, tra, cau) => {
+    await danVaXemTruoc()
+    let lan = 0
+    server.use(
+      http.get(`${RS}/3`, () => {
+        lan += 1
+        return lan === 1 ? tra() : HttpResponse.json(sessionDanhSachGia())
+      }),
+    )
+    fireEvent.click(screen.getByTestId("dan-xac-nhan")) // gửi `POST members` là đỏ: ca này không khai handler cho nó
+    await hopDongVaXoaSach(cau, () => lan, 1)
+  })
+
+  it("dấu chống giả mạo của phiên bị từ chối, gia hạn rồi gửi lại vẫn vậy ⇒ không phải mất quyền: hộp và danh sách đã dán còn", async () => {
+    await danVaXemTruoc()
+    let lan = 0
+    server.use(
+      http.post(`${RS}/3/members`, () => {
+        lan += 1
+        return HttpResponse.json({ detail: "x", error_code: "CSRF_TOKEN_INVALID" }, { status: 403 })
+      }),
+    )
+    phien.giaHanDuoc = true
+    fireEvent.click(screen.getByTestId("dan-xac-nhan"))
+    expect(await screen.findByTestId("dan-loi")).toHaveTextContent(SESSION_NOT_RENEWED_MESSAGE)
+    expect(lan).toBe(2)
+    expect(screen.getByTestId("dan-ma")).toHaveValue("000000000001\n000000000002")
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
   it.each([
     ["xem trước", "dan-xem-truoc-nut", `${RS}/3/members/preview`],
     ["xác nhận thêm", "dan-xac-nhan", `${RS}/3/members`],
@@ -879,19 +920,30 @@ describe("S1 — máy chủ từ chối khi ghi", () => {
     expect(downloadBlob).not.toHaveBeenCalled()
   })
 
-  it("tải tệp hỏng vì mất kết nối ⇒ câu lỗi gọi đúng tên nút vừa bấm", async () => {
+  it("bỏ bộ lọc trong lúc tải tệp theo bộ lọc, lỗi về sau ⇒ câu lỗi không gọi tên nút nào, vì nút vừa bấm đã khoá", async () => {
     mayChu(sessionDanhSachGia())
-    server.use(http.get(`${RS}/3/members/export`, () => HttpResponse.error()))
+    const giu: { tha?: () => void } = {}
+    server.use(
+      http.get(`${RS}/3/members/export`, async () => {
+        await new Promise<void>((xong) => (giu.tha = xong))
+        return HttpResponse.error()
+      }),
+    )
     await moTrang()
     await screen.findByTestId("em-501")
-    expect(screen.getByTestId("tai-toan-bo")).toHaveTextContent(EXPORT_ALL)
-    fireEvent.click(screen.getByTestId("tai-toan-bo"))
-    expect((await screen.findByTestId("tai-loi")).textContent).toContain(readFailedMessage(NETWORK_DOWN, EXPORT_ALL))
     fireEvent.click(screen.getByTestId("o-dem-action_needed"))
     await waitFor(() => expect(screen.getByTestId("tai-theo-loc")).toBeEnabled())
-    expect(screen.getByTestId("tai-theo-loc")).toHaveTextContent(EXPORT_FILTERED)
     fireEvent.click(screen.getByTestId("tai-theo-loc"))
-    await waitFor(() => expect(screen.getByTestId("tai-loi")).toHaveTextContent(readFailedMessage(NETWORK_DOWN, EXPORT_FILTERED)))
+    fireEvent.click(screen.getByTestId("o-dem-action_needed"))
+    await waitFor(() => expect(giu.tha).toBeDefined())
+    giu.tha?.()
+    const cau = (await screen.findByTestId("tai-loi")).textContent
+    expect(cau).toBe(readFailedMessage(NETWORK_DOWN, null))
+    for (const nut of [EXPORT_ALL, EXPORT_FILTERED, "bấm"]) expect(cau).not.toContain(nut)
+    await waitFor(() => expect(screen.getByTestId("tai-toan-bo")).toBeEnabled())
+    expect(screen.getByTestId("tai-toan-bo")).toHaveTextContent(EXPORT_ALL)
+    expect(screen.getByTestId("tai-theo-loc")).toHaveTextContent(EXPORT_FILTERED)
+    expect(screen.getByTestId("tai-theo-loc")).toBeDisabled()
   })
 })
 

@@ -42,6 +42,7 @@ import {
 } from "@/lib/api/review-sessions"
 import type { DraftId } from "@/lib/review-sessions/draft-id"
 import { NotSentError, RECHECK_FACT, RECHECK_FAILED, RESELECT_FACT, RESELECT_UNSEEN } from "@/lib/review-sessions/member-messages"
+import { describeReviewSessionError, isAccessLost } from "@/lib/review-sessions/messages"
 import type {
   ReviewFloorsPutBody,
   ReviewMemberAddBody,
@@ -378,7 +379,9 @@ export function useCreateReviewRun(sessionId: number) {
  */
 async function assertReselectNoticeSeen(sessionId: number, noticeShown: boolean): Promise<void> {
   if (noticeShown) return
-  const session = await getReviewSession(sessionId).catch(() => {
+  const session = await getReviewSession(sessionId).catch((error: unknown) => {
+    // Mất quyền xem thì chỗ gọi phải biết để dọn bản đang soạn; bấm lần nữa cũng vậy.
+    if (isAccessLost(describeReviewSessionError(error))) throw error
     throw new NotSentError(RECHECK_FAILED, RECHECK_FACT)
   })
   if (session.has_selections) throw new NotSentError(RESELECT_UNSEEN, RESELECT_FACT)

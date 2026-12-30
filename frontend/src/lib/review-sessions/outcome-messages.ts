@@ -30,8 +30,10 @@ export function inListText(inList: number, removed: number): string {
 }
 export const PAPER_TITLE = "Ngành khác trên giấy"
 export const PAPER_NOTE = "Dành cho ngành có trên Quyết định mà phần mềm không còn."
+/** Số vừa gõ, lần xét chưa lưu: chưa cộng vào tổng nào, và ngành đã dời năm thì lưu sẽ bị từ chối. [ĐX] */
+export const PAPER_MAJOR_GONE = "Ngành này không còn hợp lệ."
 /** [ĐX] */
-export const PAPER_FROM_REMOVED = "Ngành này không còn hợp lệ. Số vẫn được giữ và vẫn cộng vào tổng."
+export const PAPER_FROM_REMOVED = `${PAPER_MAJOR_GONE} Số vẫn được giữ và vẫn cộng vào tổng.`
 export function totalsText(t: CapTotals): string {
   const base = `Cộng ${t.paper_total} em, danh sách có ${t.member_count} em, đã bỏ có lý do ${t.removed_counted} em`
   return t.removed_as_mistake > 0 ? `${base} và ${t.removed_as_mistake} em đưa nhầm, không tính.` : `${base}.`
@@ -47,8 +49,14 @@ export const CAPS_REMOVE_MAJOR = "Gỡ"
 export const CAPS_REMOVE_LINE = "Xoá dòng"
 export const CAPS_SAVE = "Lưu"
 export const CAPS_DISCARD = "Bỏ thay đổi"
-/** [ĐX] Sau câu của máy chủ khi có ngành vừa bị xoá hay dời sang năm khác. */
-export const CAPS_BAD_MEMBER_HINT = `Số của ngành ấy chuyển xuống phần “${PAPER_TITLE}”, xem lại rồi bấm ${CAPS_SAVE}.`
+/**
+ * Sau câu của máy chủ khi có ngành vừa bị dời sang năm khác mà lần xét chưa lưu số. Không gọi tên nút lưu: đang có xung đột thì chỉ còn nút
+ * lưu đè. Chỉ dặn ghi theo tên khi có Quyết định cũ: không có thì bỏ dòng cuối là cả phần "Ngành khác trên giấy" không còn. [ĐX]
+ */
+export function capsBadMemberHint(majors: readonly string[], hasOldDecision: boolean): string {
+  const drop = `Bỏ dòng của ngành ${majors.length > 0 ? majors.join("; ") : "ấy"} rồi lưu lại.`
+  return hasOldDecision ? `${drop} Muốn giữ số thì thêm một dòng ghi theo tên.` : drop
+}
 /** [ĐX] */
 export const CAPS_SAVED = "Đã lưu số em."
 /** [ĐX] */

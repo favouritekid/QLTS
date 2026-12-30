@@ -10,13 +10,7 @@ import { toast } from "sonner"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { MEMBER_STALE, MEMBER_STALE_FACT, NOT_WRITTEN, RELOAD_FAILED } from "@/lib/review-sessions/member-messages"
-import {
-  CAPS_BAD_MEMBER_HINT,
-  CAPS_SAVE,
-  CAPS_SAVED,
-  PAPER_FROM_REMOVED,
-  PAPER_TITLE,
-} from "@/lib/review-sessions/outcome-messages"
+import { CAPS_SAVED, PAPER_FROM_REMOVED, PAPER_MAJOR_GONE } from "@/lib/review-sessions/outcome-messages"
 import { mocCoMenu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
@@ -83,6 +77,9 @@ function batPut(traLoi: () => Response = () => HttpResponse.json(capsGia({ sessi
 }
 
 const go = (testId: string, value: string) => fireEvent.change(screen.getByTestId(testId), { target: { value } })
+
+/** Tên ngành 41 như màn hiện. */
+const TEN_NGANH = "<mã> — <tên ngành> (Cao đẳng)"
 
 const STALE_409 = () =>
   HttpResponse.json({ detail: "<x>", error_code: "REVIEW_SESSION_STALE", reason_code: "review_session_stale" }, { status: 409 })
@@ -181,7 +178,7 @@ describe("thẻ số em — soạn", () => {
         { offering_academic_info_id: 41, max_admissions: 5 },
         { offering_academic_info_id: 57, max_admissions: 0 },
       ],
-      paper_only: [{ major_label: "Ngành trên giấy", max_admissions: 2, offering_academic_info_id: null }],
+      paper_only: [{ major_label: "Ngành trên giấy", max_admissions: 2 }],
     })
     await waitFor(() => expect(screen.queryByTestId("so-em-soan")).toBeNull())
   })
@@ -427,9 +424,10 @@ describe("mốc và câu lỗi ở thẻ số em", () => {
       "đã lưu số",
       [{ major_label: "<tên do máy chủ ghi>", max_admissions: 3, from_removed_major: true, offering_academic_info_id: 41 }],
       "<tên do máy chủ ghi>",
+      PAPER_FROM_REMOVED,
     ],
-    ["chưa từng lưu", [], "<mã> — <tên ngành> (Cao đẳng)"],
-  ])("ngành bị xoá khỏi danh mục khi đang soạn (%s) ⇒ số vừa gõ còn trên màn và đi vào thân gửi", async (_ten, paper_only, ten) => {
+    ["chưa từng lưu", [], TEN_NGANH, PAPER_MAJOR_GONE],
+  ])("ngành bị xoá khỏi danh mục khi đang soạn (%s) ⇒ số vừa gõ còn trên màn, tên chỉ để đọc, số gửi theo mã", async (_ten, paper_only, ten, ghi_chu) => {
     const dem = mayChu(sessionDanhSachGia(), capsGia(), capsGia({ rows: [], other_majors: [], paper_only }))
     const than = batPut()
     await moTrang()
@@ -437,55 +435,97 @@ describe("mốc và câu lỗi ở thẻ số em", () => {
     go("so-em-o-41", "7")
     await taiLai(dem)
     expect(screen.queryByTestId("so-em-o-41")).toBeNull()
-    expect(screen.getByTestId("so-em-ten-0")).toHaveValue(ten)
+    const dong = within(screen.getByTestId("so-em-ten-dong-0"))
+    expect(dong.getByTestId("so-em-ten-0").textContent).toBe(ten)
+    expect(dong.getAllByRole("textbox")).toEqual([screen.getByTestId("so-em-so-0")])
     expect(screen.getByTestId("so-em-so-0")).toHaveValue("7")
-    expect(screen.getByTestId("so-em-ten-dong-0")).toHaveTextContent(PAPER_FROM_REMOVED)
+    expect(dong.getByText(ghi_chu)).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("so-em-luu"))
     await waitFor(() => expect(than).toHaveLength(1))
-    expect(than[0]).toEqual({
-      version: 2,
-      caps: [],
-      paper_only: [{ major_label: ten, max_admissions: 7, offering_academic_info_id: 41 }],
-    })
+    expect(than[0]).toEqual({ version: 2, caps: [{ offering_academic_info_id: 41, max_admissions: 7 }], paper_only: [] })
   })
 })
 
-describe("ngành rời danh mục đúng lúc bấm Lưu", () => {
+describe("ngành bị dời sang năm khác lúc đang gõ mà chưa ai lưu số", () => {
   const BAD_MEMBER = () =>
     HttpResponse.json(
-      { detail: "<ngành không hợp lệ>", error_code: "VALIDATION_ERROR", reason_code: "review_cap_bad_member" },
+      {
+        detail: "<ngành khác năm>",
+        error_code: "VALIDATION_ERROR",
+        reason_code: "review_cap_bad_member",
+        offering_academic_info_ids: [41],
+      },
       { status: 400 },
     )
-
-  it("máy chủ từ chối ⇒ câu lỗi chỉ chỗ số đã chuyển tới, không dặn nhập lại; bấm Lưu lần nữa thì chỉ gửi MỘT số cho ngành ấy", async () => {
-    const ten = "<tên do máy chủ ghi>"
-    const paper_only = [{ major_label: ten, max_admissions: 3, from_removed_major: true, offering_academic_info_id: 41 }]
-    mayChu(sessionDanhSachGia(), capsGia(), capsGia({ rows: [], other_majors: [], paper_only }))
-    let lan = 0
-    const than = batPut(() => {
-      lan += 1
-      return lan === 1 ? BAD_MEMBER() : HttpResponse.json(capsGia({ session_version: 3 }))
-    })
+  const BO_DONG = `Bỏ dòng của ngành ${TEN_NGANH} rồi lưu lại.`
+  /** Lượt đọc đầu: ngành còn, chưa có số. Các lượt sau: ngành không còn ở đâu cả. */
+  const haiLuot = (sau: Record<string, unknown> = {}) => [
+    capsGia({ rows: [capRowGia({ max_admissions: null })], other_majors: [], ...sau, session_version: 2 }),
+    capsGia({ rows: [], other_majors: [], ...sau }),
+  ]
+  /** `tra`: câu trả lời của từng lần lưu, hết thì lưu được. */
+  const luuLanLuot = (...tra: (() => Response)[]) => batPut(() => (tra.shift() ?? (() => HttpResponse.json(capsGia())))())
+  async function goRoiLuu() {
     await moTrang()
     await moBanSoan()
     go("so-em-o-41", "7")
     fireEvent.click(screen.getByTestId("so-em-luu"))
-    expect(await screen.findByTestId("so-em-loi")).toHaveTextContent(`<ngành không hợp lệ> ${CAPS_BAD_MEMBER_HINT}`)
-    expect(await screen.findByTestId("so-em-so-0")).toHaveValue("7")
-    // Câu ấy gọi đúng tên phần và nút đang có trên màn.
-    expect(within(screen.getByTestId("so-em-soan")).getByRole("heading", { name: PAPER_TITLE })).toBeInTheDocument()
-    expect(screen.getByTestId("so-em-luu")).toHaveTextContent(CAPS_SAVE)
-    await waitFor(() => expect(screen.getByTestId("so-em-luu")).toBeEnabled())
-    fireEvent.click(screen.getByTestId("so-em-luu"))
-    await waitFor(() => expect(than).toHaveLength(2))
-    expect(than[1]).toEqual({
-      version: 2,
-      caps: [],
-      paper_only: [{ major_label: ten, max_admissions: 7, offering_academic_info_id: 41 }],
-    })
+  }
+  const bam = async (testId: string) => {
+    await waitFor(() => expect(screen.getByTestId(testId)).toBeEnabled())
+    fireEvent.click(screen.getByTestId(testId))
+  }
+
+  it("câu lỗi gọi tên ngành và chỉ lối ra; bỏ dòng ấy, ghi lại theo tên thì lưu được", async () => {
+    mayChu(sessionDanhSachGia(), ...haiLuot())
+    const than = luuLanLuot(BAD_MEMBER)
+    await goRoiLuu()
+    const cau = `<ngành khác năm> ${BO_DONG} Muốn giữ số thì thêm một dòng ghi theo tên.`
+    expect((await screen.findByTestId("so-em-loi")).textContent).toBe(cau)
+    // Tên trong câu là tên đang hiện ở dòng ấy; dòng không hứa giữ một số chưa lưu.
+    expect((await screen.findByTestId("so-em-ten-0")).textContent).toBe(TEN_NGANH)
+    expect(screen.getByTestId("so-em-ten-dong-0")).not.toHaveTextContent(PAPER_FROM_REMOVED)
+    await bam("so-em-xoa-0")
+    expect(screen.getByTestId("so-em-loi").textContent).toBe(cau)
+    fireEvent.click(screen.getByTestId("so-em-them-dong"))
+    go("so-em-ten-0", "Dược cũ")
+    go("so-em-so-0", "7")
+    await bam("so-em-luu")
+    await waitFor(() => expect(screen.queryByTestId("so-em-soan")).toBeNull())
+    expect(than).toEqual([
+      { version: 2, caps: [{ offering_academic_info_id: 41, max_admissions: 7 }], paper_only: [] },
+      { version: 2, caps: [], paper_only: [{ major_label: "Dược cũ", max_admissions: 7 }] },
+    ])
   })
 
-  it("máy chủ từ chối vì lý do khác ⇒ không kèm câu chỉ chỗ ấy", async () => {
+  it("đang có xung đột, chỉ còn nút lưu đè ⇒ câu lỗi không gọi tên nút Lưu; bỏ dòng rồi lưu đè được", async () => {
+    mayChu(sessionDanhSachGia(), ...haiLuot({ session_version: 3 }))
+    const than = luuLanLuot(STALE_409, BAD_MEMBER)
+    await goRoiLuu()
+    await bam("so-em-luu-de")
+    await waitFor(() => expect(screen.getByTestId("so-em-loi")).toHaveTextContent(BO_DONG))
+    expect(screen.queryByTestId("so-em-luu")).toBeNull()
+    expect(screen.getByTestId("so-em-loi")).not.toHaveTextContent(/bấm|“|"/)
+    await bam("so-em-xoa-0")
+    await bam("so-em-luu-de")
+    await waitFor(() => expect(screen.queryByTestId("so-em-soan")).toBeNull())
+    expect(than[2]).toEqual({ version: 3, caps: [], paper_only: [] })
+  })
+
+  it("không có Quyết định cũ ⇒ không dặn ghi theo tên, vì bỏ dòng xong thì phần ấy không còn", async () => {
+    mayChu(sessionDanhSachGia({ old_decision: null }), ...haiLuot({ has_old_decision: false }))
+    const than = luuLanLuot(BAD_MEMBER)
+    await goRoiLuu()
+    expect((await screen.findByTestId("so-em-loi")).textContent).toBe(`<ngành khác năm> ${BO_DONG}`)
+    await screen.findByTestId("so-em-ten-0")
+    await bam("so-em-xoa-0")
+    expect(screen.queryByTestId("so-em-them-dong")).toBeNull()
+    await bam("so-em-luu")
+    await waitFor(() => expect(than).toHaveLength(2))
+    expect(than[1]).toEqual({ version: 2, caps: [], paper_only: [] })
+  })
+
+  it("máy chủ từ chối vì lý do khác ⇒ không kèm lời dặn ấy", async () => {
     mayChu()
     batPut(() =>
       HttpResponse.json({ detail: "<trùng>", error_code: "VALIDATION_ERROR", reason_code: "review_cap_duplicate" }, { status: 400 }),

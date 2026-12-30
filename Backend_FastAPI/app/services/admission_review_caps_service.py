@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from typing import AbstractSet, Any, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -137,8 +137,8 @@ def other_on_paper_out(other: Optional[PaperOther]) -> Optional[Dict[str, Any]]:
 
 
 def _free_label(name: str, taken: Set[str]) -> str:
-    """``name`` dưới dạng lưu; đã có trong ``taken`` (tên viết thường) thì thêm " (2)", " (3)"… ở cuối, vẫn trong ``CAP_LABEL_MAX``. Cổng lưu từ
-    chối hai tên trùng nhau, nên tên điền sẵn mà trùng là khoá cả màn nhập."""
+    """``name`` dưới dạng lưu; đã có trong ``taken`` (tên viết thường) thì thêm " (2)", " (3)"… ở cuối, vẫn trong ``CAP_LABEL_MAX``: hai dòng
+    cùng tên thì người nhập không biết dòng nào của ngành nào."""
     base, n = normalized_cap_label(name), 1
     label = normalized_cap_label(base[:CAP_LABEL_MAX])
     while label.casefold() in taken:
@@ -150,8 +150,8 @@ def _free_label(name: str, taken: Set[str]) -> str:
 
 def _paper_only(board: PaperBoard) -> List[Dict[str, Any]]:
     """Các dòng theo tên, rồi các dòng theo học vụ mà học vụ nay không còn hợp lệ, tên điền sẵn. Giữ chúng ở đây để tổng trên màn luôn đủ,
-    và để người nhập không phải gõ lại số đã có. Dòng sau kèm học vụ gốc: màn nhập gửi lại mã ấy thì số vẫn là của học vụ, và người khác
-    đang soạn số của chính học vụ ấy vẫn nối được vào đúng dòng."""
+    và để người nhập không phải gõ lại số đã có. Dòng sau kèm học vụ gốc: màn nhập gửi số ấy ở ``caps`` nên nó vẫn là của học vụ, và người
+    khác đang soạn số của chính học vụ ấy vẫn nối được vào đúng dòng."""
     out: List[Dict[str, Any]] = [
         {"major_label": label, "max_admissions": n, "from_removed_major": False, "offering_academic_info_id": None}
         for label, n in board.caps.by_label
@@ -249,12 +249,10 @@ def _caps_json(caps: review_repo.SessionCaps) -> Dict[str, Any]:
 
 
 class PaperLine(NamedTuple):
-    """Một dòng "ngành khác trên giấy" vừa gửi lên; tên đã chuẩn hoá ở khuôn thân gửi. ``offering_academic_info_id``: học vụ gốc của dòng,
-    ``None`` ở dòng ghi theo tên."""
+    """Một dòng ghi theo tên vừa gửi lên; tên đã chuẩn hoá ở khuôn thân gửi."""
 
     major_label: str
     max_admissions: int
-    offering_academic_info_id: Optional[int]
 
 
 def duplicate_caps(academic_info_ids: Iterable[int], labels: Iterable[str]) -> Tuple[List[int], List[int]]:
@@ -269,22 +267,6 @@ def duplicate_caps(academic_info_ids: Iterable[int], labels: Iterable[str]) -> T
     )
 
 
-def _caps_to_store(
-    caps: Mapping[int, int], paper_only: Sequence[PaperLine], *, known: AbstractSet[int]
-) -> review_repo.SessionCaps:
-    """Số sẽ lưu. Dòng trên giấy có học vụ gốc thì vẫn lưu theo học vụ, kể cả học vụ đã xoá mềm hay đã dời sang năm khác: đổi nó thành dòng
-    theo tên là mất dấu, người đang soạn số của học vụ ấy không nối lại được và gửi thành hai số. Học vụ không còn trong CSDL (``known``: các
-    học vụ còn) thì lưu theo tên."""
-    by_academic_info, by_label = dict(caps), []
-    for line in paper_only:
-        ai = line.offering_academic_info_id
-        if ai in known:
-            by_academic_info[ai] = line.max_admissions
-        else:
-            by_label.append((line.major_label, line.max_admissions))
-    return review_repo.SessionCaps(by_academic_info, tuple(by_label))
-
-
 async def replace_caps(
     db: AsyncSession,
     session_id: int,
@@ -294,23 +276,25 @@ async def replace_caps(
     paper_only: Sequence[PaperLine],
     actor_user_id: int,
 ) -> Tuple[Dict[str, Any], member_service.AfterCommit]:
-    """Thay TOÀN BỘ số trên giấy (hai danh sách rỗng = xoá hết); ``version`` + 1. Lỗi đúng thứ tự: 400 ``review_cap_duplicate`` → 404 → 409
-    phạm vi → 409 không còn nháp → 409 ``REVIEW_SESSION_STALE`` → 400 ``review_cap_bad_member`` (``caps`` có học vụ mà cổng nhập điểm sàn
-    không nhận; đọc dưới khoá năm)."""
-    origins = [p.offering_academic_info_id for p in paper_only if p.offering_academic_info_id is not None]
-    twice, rows_twice = duplicate_caps([*(ai for ai, _ in caps), *origins], [p.major_label for p in paper_only])
+    """Thay TOÀN BỘ số trên giấy (hai danh sách rỗng = xoá hết); ``version`` + 1. ``caps``: số theo học vụ, ``paper_only``: số theo tên; không
+    dòng nào mang cả hai. Lỗi đúng thứ tự: 400 ``review_cap_duplicate`` → 404 → 409 phạm vi → 409 không còn nháp → 409
+    ``REVIEW_SESSION_STALE`` → 400 ``review_cap_bad_member`` (``cap_member_accepted``; đọc dưới khoá năm)."""
+    twice, rows_twice = duplicate_caps((ai for ai, _ in caps), [p.major_label for p in paper_only])
     if twice or rows_twice:
         raise errors.review_cap_duplicate(twice, rows_twice)
     year, session = await member_service._locked_list_session(db, session_id, review_service.ACTION_EDIT_CAPS)
     member_service._check_version(session, version)
     sid = int(session.id)
-    wanted = dict(caps)
-    infos = {int(r.id): r for r in await review_repo.read_academic_info_years(db, [*wanted, *origins])}
-    rejected = {ai for ai in wanted if ai not in infos or not review_service.floor_member_accepted(infos[ai], year)}
+    old = (await review_repo.caps_by_session(db, [sid])).get(sid, review_repo.NO_SESSION_CAPS)
+    new = review_repo.SessionCaps(dict(caps), tuple((p.major_label, p.max_admissions) for p in paper_only))
+    infos = {int(r.id): r for r in await review_repo.read_academic_info_years(db, list(new.by_academic_info))}
+    rejected = {
+        ai
+        for ai in new.by_academic_info
+        if ai not in infos or not review_service.cap_member_accepted(infos[ai], year, saved=ai in old.by_academic_info)
+    }
     if rejected:
         raise errors.review_cap_bad_member(rejected, year)
-    old = (await review_repo.caps_by_session(db, [sid])).get(sid, review_repo.NO_SESSION_CAPS)
-    new = _caps_to_store(wanted, paper_only, known=infos.keys())
     await review_repo.delete_caps(db, sid)
     await review_repo.insert_caps(
         db,

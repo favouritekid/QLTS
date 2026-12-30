@@ -26,10 +26,8 @@ const majorLabelIn = z.string().refine((s) => {
 
 export const capInSchema = z.object({ offering_academic_info_id: id, max_admissions: capNumber }).strict()
 export type CapIn = z.infer<typeof capInSchema>
-/** `offering_academic_info_id`: ngành mà số thuộc về, dù ngành không còn hợp lệ; `null` ở dòng chỉ ghi theo tên. */
-export const paperOnlyInSchema = z
-  .object({ major_label: majorLabelIn, max_admissions: capNumber, offering_academic_info_id: id.nullable() })
-  .strict()
+/** Dòng chỉ ghi theo tên. Số của một ngành, kể cả ngành đã rời danh mục, luôn gửi ở `caps`. */
+export const paperOnlyInSchema = z.object({ major_label: majorLabelIn, max_admissions: capNumber }).strict()
 export type PaperOnlyIn = z.infer<typeof paperOnlyInSchema>
 
 /** Thay TOÀN BỘ số trên giấy; hai danh sách rỗng = xoá hết. */
@@ -156,7 +154,7 @@ export const paperOnlySchema = z.object({
   major_label: z.string(),
   max_admissions: int,
   from_removed_major: z.boolean(),
-  /** Học vụ gốc của dòng `from_removed_major`, phải gửi lại cùng số; `null` ở dòng ghi theo tên. */
+  /** Học vụ gốc của dòng `from_removed_major`: lưu lại thì số ấy gửi ở `caps`; `null` ở dòng ghi theo tên. */
   offering_academic_info_id: int.nullable(),
 })
 export type PaperOnly = z.infer<typeof paperOnlySchema>

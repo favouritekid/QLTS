@@ -153,7 +153,7 @@ def _than():
     return {
         o.CapsPutIn: {"version", "caps", "paper_only"},
         o.CapIn: {"offering_academic_info_id", "max_admissions"},
-        o.PaperOnlyIn: {"major_label", "max_admissions", "offering_academic_info_id"},
+        o.PaperOnlyIn: {"major_label", "max_admissions"},
         chon.SelectionClearIn: {"question", "supersedes_id"},
         chon.AdjustmentPut: {"kind", "choice_id", "note", "based_on_run_id", "based_on_row_hash", "supersedes_id"},
         chon.AdjustmentClearIn: {"supersedes_id"},
@@ -182,7 +182,7 @@ def _dong_giay(**doi):
     """Một dòng "ngành khác trên giấy" đủ khoá: thiếu khoá thì ca từ chối nào cũng đỏ vì khoá ấy, không vì điều đang thử."""
     from app.schemas.admission_review_outcome import PaperOnlyIn
 
-    return PaperOnlyIn(**{"major_label": "A", "max_admissions": 1, "offering_academic_info_id": None, **doi})
+    return PaperOnlyIn(**{"major_label": "A", "max_admissions": 1, **doi})
 
 
 @pytest.mark.parametrize("go, luu", [("  Đông   y ", "Đông y"), ("Y\u0323 ho\u0323c", "\u1ef4 h\u1ecdc"), ("A\t\nB", "A B")])
@@ -196,13 +196,22 @@ def test_ten_nganh_tren_giay_1_toi_255_ky_tu(ten):
         _dong_giay(major_label=ten)
 
 
-@pytest.mark.parametrize("hoc_vu, nhan", [(None, True), (1, True), (2_147_483_647, True), (0, False), (2_147_483_648, False)])
-def test_hoc_vu_goc_cua_dong_tren_giay_la_null_hoac_so_cot_nhan_duoc(hoc_vu, nhan):
-    if nhan:
-        assert _dong_giay(offering_academic_info_id=hoc_vu).offering_academic_info_id == hoc_vu
-    else:
+def test_dong_theo_ten_khong_mang_duoc_hoc_vu():
+    """Một dòng mang cả tên lẫn học vụ thì hai thứ có thể nói hai ngành khác nhau: số của học vụ chỉ đi ở ``caps``."""
+    for hoc_vu in (7, None):
         with pytest.raises(ValidationError):
             _dong_giay(offering_academic_info_id=hoc_vu)
+
+
+@pytest.mark.parametrize("hoc_vu, nhan", [(1, True), (2_147_483_647, True), (0, False), (2_147_483_648, False), (None, False)])
+def test_hoc_vu_cua_so_em_la_so_cot_nhan_duoc(hoc_vu, nhan):
+    from app.schemas.admission_review_outcome import CapIn
+
+    if nhan:
+        assert CapIn(offering_academic_info_id=hoc_vu, max_admissions=1).offering_academic_info_id == hoc_vu
+    else:
+        with pytest.raises(ValidationError):
+            CapIn(offering_academic_info_id=hoc_vu, max_admissions=1)
 
 
 def _dong_theo_ten(theo_ten=(), da_xoa=()):
@@ -234,7 +243,8 @@ def _dong_theo_ten(theo_ten=(), da_xoa=()):
     ids=["trung_dong_theo_ten", "hai_hoc_vu_cung_ten", "so_2_da_co_nguoi_dung", "thua_khoang_trang", "ten_qua_dai"],
 )
 def test_ten_dien_san_cua_nganh_da_xoa_khong_trung_va_gui_lai_duoc(theo_ten, da_xoa, mong):
-    """Cổng lưu từ chối hai tên trùng nhau: điền sẵn tên trùng là khoá cả màn nhập. Tên điền sẵn phải đúng dạng mà cổng lưu sẽ lưu."""
+    """Hai dòng cùng tên thì người nhập không biết dòng nào của ngành nào. Tên điền sẵn cũng phải đúng dạng mà cổng lưu nhận: người nhập có
+    thể chép nó sang một dòng ghi theo tên."""
     from app.services.admission_review_caps_service import duplicate_caps
 
     ten = [dong["major_label"] for dong in _dong_theo_ten(theo_ten, da_xoa)]

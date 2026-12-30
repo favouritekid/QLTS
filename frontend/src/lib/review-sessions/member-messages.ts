@@ -66,7 +66,7 @@ export const SEARCH_PERSONAL_NUMBER =
 /** Route tìm là POST nên bị chặn khi đóng băng tuyển sinh; bảng không tìm vẫn đọc được. [ĐX] */
 export const SEARCH_FROZEN =
   "Đang đóng băng tuyển sinh nên ô tìm tạm không dùng được. Xoá chữ tìm rồi bấm “Tìm” để xem cả danh sách."
-/** Chữ trên hai nút tải: câu lỗi gọi đúng tên nút vừa bấm. */
+/** Chữ trên hai nút tải. */
 export const EXPORT_ALL = "Tải Excel toàn bộ"
 export const EXPORT_FILTERED = "Tải Excel theo bộ lọc"
 /** [ĐX] */

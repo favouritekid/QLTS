@@ -117,37 +117,46 @@ async def _hoc_vu_nam_khac(d) -> int:
     return d["ai"]["oto_lt"]
 
 
-async def _hoc_vu_da_xoa(d) -> int:
-    await _xoa_hoc_vu(d["ai"]["oto_lt"])
-    return d["ai"]["oto_lt"]
-
-
 async def _hoc_vu_khong_co(d) -> int:
     return 2_147_480_000
 
 
-@pytest.mark.parametrize("hoc_vu", [_hoc_vu_nam_khac, _hoc_vu_da_xoa, _hoc_vu_khong_co], ids=["nam_khac", "da_xoa", "khong_co"])
-async def test_hoc_vu_ma_cong_nhap_diem_san_khong_nhan_thi_400_khong_ghi(client, admin_token_headers, d, hoc_vu):
+@pytest.mark.parametrize("hoc_vu", [_hoc_vu_nam_khac, _hoc_vu_khong_co], ids=["nam_khac", "khong_co"])
+async def test_hoc_vu_khac_nam_hoac_khong_co_ma_chua_luu_so_thi_400_neu_dung_ma_khong_ghi_gi(client, admin_token_headers, d, hoc_vu):
+    """Số đang lưu của ngành khác còn nguyên. Bỏ dòng ấy, hoặc ghi nó theo tên, là lưu được."""
     h = admin_token_headers
     sid = await dung(client, h, d, d["em"], kiem=False, **QUYET_DINH_CU)
+    ok(await luu_so(client, h, sid, hoc_vu={d["oto"]: 2}))
     sai = await hoc_vu(d)
     than = loi(await luu_so(client, h, sid, hoc_vu={d["oto"]: 1, sai: 1}), 400, "VALIDATION_ERROR", "review_cap_bad_member")
-    # Không dặn nhập lại theo tên: màn đã tự chuyển số xuống phần ấy, nhập thêm là thành hai số.
-    cau = "Có ngành không thuộc năm %d (không tồn tại, đã xoá, hoặc khác năm)." % NAM
-    assert (than["offering_academic_info_ids"], than["detail"]) == ([sai], cau)
-    assert (await _so_trong_csdl(sid), (await lan_xet(sid))[1]) == ([], 3)
+    assert (than["offering_academic_info_ids"], than["detail"]) == ([sai], "Có ngành không thuộc năm %d." % NAM)
+    assert (await _so_trong_csdl(sid), (await lan_xet(sid))[1]) == ([(d["oto"], None, 2)], 4)
+    ok(await luu_so(client, h, sid, hoc_vu={d["oto"]: 1}, theo_ten=[("Ô tô liên thông", 1)]))
+    assert await _so_trong_csdl(sid) == [(d["oto"], None, 1), (None, "Ô tô liên thông", 1)]
+
+
+async def test_hoc_vu_da_xoa_ma_dung_nam_thi_van_luu_duoc_theo_hoc_vu(client, admin_token_headers, d):
+    """Ngành bị xoá đúng lúc đang gõ số mà chưa ai lưu: từ chối là bắt người nhập gõ lại số theo tên, và số không về lại được ngành khi
+    ngành được khôi phục."""
+    h = admin_token_headers
+    sid, nganh = await dung(client, h, d, d["em"], kiem=False, **QUYET_DINH_CU), d["ai"]["oto_lt"]
+    await _xoa_hoc_vu(nganh)
+    out = ok(await luu_so(client, h, sid, hoc_vu={d["oto"]: 2, nganh: 4}))
+    assert [(p["offering_academic_info_id"], p["max_admissions"], p["from_removed_major"]) for p in out["paper_only"]] == [(nganh, 4, True)]
+    assert await _so_trong_csdl(sid) == [(ai, None, n) for ai, n in sorted({d["oto"]: 2, nganh: 4}.items())]
+    await _xoa_hoc_vu(nganh, xoa=False)
+    sau = await so_giay(client, h, sid)
+    assert ({r["offering_academic_info_id"]: r["max_admissions"] for r in sau["rows"]}[nganh], sau["paper_only"]) == (4, [])
 
 
 async def test_mot_nganh_gui_hai_dong_thi_400_khong_doan(client, admin_token_headers, d):
-    """Hai dòng một học vụ, kể cả khi một dòng đứng ở phần theo tên; hai tên chỉ khác chữ hoa: cộng dồn hay lấy dòng sau đều là đoán. Lỗi
-    chỉ ra dòng nào, không gửi trả lại chữ người dùng đã gõ."""
+    """Hai dòng một học vụ; hai tên chỉ khác chữ hoa: cộng dồn hay lấy dòng sau đều là đoán. Lỗi chỉ ra dòng nào, không gửi trả lại chữ
+    người dùng đã gõ."""
     h = admin_token_headers
     sid = await dung(client, h, d, d["em"], kiem=False, **QUYET_DINH_CU)
     dong = {"offering_academic_info_id": d["oto"], "max_admissions": 1}
     r = await client.put(f"{P}/{sid}/caps", headers=h, json={"version": 3, "caps": [dong, dong], "paper_only": []})
     assert loi(r, 400, "VALIDATION_ERROR", "review_cap_duplicate")["offering_academic_info_ids"] == [d["oto"]]
-    r = await luu_so(client, h, sid, hoc_vu={d["duoc"]: 1}, theo_ten=[("Dược cũ", 2, d["duoc"])])
-    assert loi(r, 400, "VALIDATION_ERROR", "review_cap_duplicate")["offering_academic_info_ids"] == [d["duoc"]]
     than = loi(
         await luu_so(client, h, sid, theo_ten=[("Ngành cũ", 3), ("Đông y", 1), ("đông Y", 2)]), 400, "VALIDATION_ERROR", "review_cap_duplicate"
     )
@@ -368,26 +377,18 @@ async def test_hoc_vu_bi_xoa_sau_khi_da_nhap_thi_hien_theo_ten_ma_so_van_la_cua_
     assert (sau["paper_only"], {r["offering_academic_info_id"]: r["max_admissions"] for r in sau["rows"]}) == ([], con)
 
 
-async def _hoc_vu_con_hop_le(d) -> int:
-    return d["ai"]["oto_lt"]
-
-
-#: học vụ gốc gửi kèm một dòng theo tên → số lưu theo học vụ, hay theo tên
-HOC_VU_GOC = [(_hoc_vu_khong_co, False), (_hoc_vu_nam_khac, True), (_hoc_vu_da_xoa, True), (_hoc_vu_con_hop_le, True)]
-
-
-@pytest.mark.parametrize("hoc_vu, theo_hoc_vu", HOC_VU_GOC, ids=[v.__name__.strip("_") for v, _ in HOC_VU_GOC])
-async def test_dong_tren_giay_co_hoc_vu_goc_thi_luu_theo_hoc_vu_khong_con_hoc_vu_thi_theo_ten(client, admin_token_headers, d, hoc_vu, theo_hoc_vu):
-    """Ngành vừa được khôi phục thì số vào thẳng ô của ngành. Học vụ gốc không còn trong CSDL thì lưu theo tên chứ không từ chối: từ chối là
-    mất số người ta vừa gõ."""
+async def test_dong_ghi_theo_ten_kem_hoc_vu_thi_422_khong_ghi(client, admin_token_headers, d):
     h = admin_token_headers
     sid = await dung(client, h, d, d["em"], kiem=False, **QUYET_DINH_CU)
-    goc = await hoc_vu(d)
-    ok(await luu_so(client, h, sid, theo_ten=[("Ngành liên thông", 4, goc)]))
-    assert await _so_trong_csdl(sid) == [(goc, None, 4) if theo_hoc_vu else (None, "Ngành liên thông", 4)]
+    dong = {"major_label": "Dược cũ", "max_admissions": 2, "offering_academic_info_id": d["duoc"]}
+    r = await client.put(f"{P}/{sid}/caps", headers=h, json={"version": 3, "caps": [], "paper_only": [dong]})
+    assert r.status_code == 422, r.text
+    assert (await _so_trong_csdl(sid), (await lan_xet(sid))[1]) == ([], 3)
 
 
 async def test_hoc_vu_dang_luu_so_ma_doi_sang_nam_khac_thi_luu_lai_van_theo_hoc_vu(client, admin_token_headers, d):
+    """Người sửa ngành khác không đụng tới dòng ấy: từ chối nó là khoá cả màn. Bỏ dòng ấy rồi thì lần xét thôi lưu số của ngành, gửi lại là
+    400 như ngành khác năm bất kỳ."""
     h = admin_token_headers
     sid = await dung(client, h, d, d["em"], kiem=False, **QUYET_DINH_CU)
     ok(await luu_so(client, h, sid, hoc_vu={d["ai"]["oto_lt"]: 4}))
@@ -396,31 +397,21 @@ async def test_hoc_vu_dang_luu_so_ma_doi_sang_nam_khac_thi_luu_lai_van_theo_hoc_
     assert [(p["from_removed_major"], p["offering_academic_info_id"]) for p in man["paper_only"]] == [(True, d["ai"]["oto_lt"])]
     ok(await luu_so(client, h, sid, **nhu_man(man)))
     assert await _so_trong_csdl(sid) == [(d["ai"]["oto_lt"], None, 4)]
-
-
-async def test_hai_nguoi_cung_go_so_cho_nganh_vua_doi_nam_thi_van_la_mot_so(client, admin_token_headers, d):
-    """Cả hai mở màn lúc ngành còn hợp lệ và chưa có số. Người thứ nhất lưu số ở dòng trên giấy, người thứ hai đè lên: màn của họ nối được
-    vào đúng dòng ấy vì số vẫn mang học vụ gốc."""
-    h = admin_token_headers
-    sid = await dung(client, h, d, d["em"], kiem=False, **QUYET_DINH_CU)
-    nganh, ban = await _hoc_vu_nam_khac(d), await phien_ban(sid)
-    loi(await luu_so(client, h, sid, hoc_vu={nganh: 12}, version=ban), 400, "VALIDATION_ERROR", "review_cap_bad_member")
-    mot = ok(await luu_so(client, h, sid, theo_ten=[("Ô tô liên thông", 12, nganh)], version=ban))
-    loi(await luu_so(client, h, sid, hoc_vu={nganh: 12}, version=ban), 409, "REVIEW_SESSION_STALE")
-    (dong,) = (await so_giay(client, h, sid))["paper_only"]
-    assert (dong["offering_academic_info_id"], dong["max_admissions"], mot["totals"]["paper_total"]) == (nganh, 12, 12)
-    hai = ok(await luu_so(client, h, sid, theo_ten=[(dong["major_label"], 12, nganh)]))
-    assert (hai["totals"]["paper_total"], await _so_trong_csdl(sid)) == (12, [(nganh, None, 12)])
+    ok(await luu_so(client, h, sid, hoc_vu={d["oto"]: 2}))
+    loi(await luu_so(client, h, sid, **nhu_man(man)), 400, "VALIDATION_ERROR", "review_cap_bad_member")
+    assert await _so_trong_csdl(sid) == [(d["oto"], None, 2)]
 
 
 async def test_ten_dien_san_trung_ten_da_ghi_tay_thi_man_van_luu_lai_duoc(client, admin_token_headers, d):
-    """Màn gửi lại nguyên các dòng đang thấy: máy chủ điền sẵn hai tên trùng nhau thì chính cổng lưu của nó từ chối."""
+    """Một dòng ghi theo tên trùng tên một ngành đã xoá: hai số riêng, mỗi số về đúng chỗ của nó."""
     h = admin_token_headers
     sid = await dung(client, h, d, d["em"], kiem=False, **QUYET_DINH_CU)
     ok(await luu_so(client, h, sid, hoc_vu={d["oto"]: 2, d["duoc"]: 1}, theo_ten=[("dược (cao đẳng)", 4)]))
     await _xoa_hoc_vu(d["duoc"])
     man = await so_giay(client, h, sid)
-    assert nhu_man(man)["theo_ten"] == [("dược (cao đẳng)", 4, None), ("Dược (Cao đẳng) (2)", 1, d["duoc"])]
+    assert [(p["major_label"], p["offering_academic_info_id"]) for p in man["paper_only"]] == [
+        ("dược (cao đẳng)", None), ("Dược (Cao đẳng) (2)", d["duoc"]),
+    ]
     luu = ok(await luu_so(client, h, sid, **nhu_man(man)))
     assert (luu["totals"]["paper_total"], luu["paper_only"]) == (7, man["paper_only"])
 

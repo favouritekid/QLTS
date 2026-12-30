@@ -41,10 +41,12 @@ import {
   RUN_NOT_STARTED,
   SERVER_FAILED,
   SESSION_NOT_FOUND_MESSAGE,
+  SESSION_NOT_RENEWED_MESSAGE,
   UNAUTHORIZED_MESSAGE,
   describeReviewSessionError,
   durationLabel,
   feeGateModeLabel,
+  isAccessLost,
   knownSessionActions,
   loadedAtLabel,
   quotaTableHref,
@@ -138,6 +140,15 @@ const BANG_HD4_5: Dong[] = [
     kind: "forbidden",
     message: FORBIDDEN_MESSAGE,
   },
+  // Cùng mã HTTP với hết quyền, nhưng là chuyện của phiên.
+  ...["CSRF_TOKEN_MISSING", "CSRF_HEADER_MISSING", "CSRF_TOKEN_INVALID", "CSRF_ORIGIN_INVALID", "CSRF_REFERER_INVALID"].map(
+    (ma): Dong => ({
+      ten: `403 ${ma}`,
+      loi: loi(403, { detail: "CSRF validation failed", error_code: ma }),
+      kind: "unauthorized",
+      message: SESSION_NOT_RENEWED_MESSAGE,
+    }),
+  ),
   {
     ten: "404 review_session_not_found",
     loi: loi(404, { reason_code: "review_session_not_found", detail: D("404"), error_code: "RESOURCE_NOT_FOUND" }),
@@ -345,6 +356,7 @@ describe("thiết kế §5 — hỏng mà không rõ máy chủ làm tới đâu
     expect([v.kind, v.outcomeUnknown, v.fact]).toEqual([kind, undefined, `${what}.`])
     expect(v.message).toBe(`${what} — bấm "Tải lại" để thử lại${last}.`)
     expect(describeReviewSessionError(e, "read", "Xem trước").message).toBe(`${what} — bấm "Xem trước" để thử lại${last}.`)
+    expect(describeReviewSessionError(e, "read", null).message).toBe(`${what} — thử lại sau ít phút${last}.`)
   })
 })
 
@@ -370,6 +382,19 @@ describe("phiên chưa gia hạn được mà ứng dụng vẫn giữ phiên", 
   })
 })
 
+describe("mất quyền xem ⇒ màn dọn bản đang soạn", () => {
+  it.each<[string, AxiosError, boolean]>([
+    ["403 hết quyền", loi(403, { error_code: "PERMISSION_DENIED" }), true],
+    ["404", loi(404, {}), true],
+    ["403 dấu chống giả mạo", loi(403, { error_code: "CSRF_TOKEN_INVALID" }), false],
+    ["401", loi(401, {}), false],
+    ["429", loi(429, {}), false],
+    ["mất kết nối", matKetNoi(), false],
+  ])("%s ⇒ %s", (_ten, e, mat) => {
+    expect(isAccessLost(describeReviewSessionError(e))).toBe(mat)
+  })
+})
+
 describe("câu từ chối khi không còn nút để bấm lại", () => {
   /** câu của máy chủ, cố ý mang đủ kiểu lời dặn */
   const DAN = "Câu máy chủ — tải lại, kiểm lại, chọn lại rồi bấm lại."
@@ -382,6 +407,7 @@ describe("câu từ chối khi không còn nút để bấm lại", () => {
     ["503 câu cho người dùng", loi(503, { error_code: "AUDIT_TRAIL_UNAVAILABLE", detail: DAN })],
     ["đóng băng", loi(503, { code: "ADMISSION_FROZEN", detail: DAN })],
     ...[401, 403, 404, 422, 429].map((ma): [string, unknown] => [String(ma), loi(ma, { detail: DAN })]),
+    ["403 dấu chống giả mạo", loi(403, { error_code: "CSRF_TOKEN_INVALID", detail: DAN })],
     ["404 em không có trong lượt kiểm", loi(404, { reason_code: "selection_row_not_found", detail: DAN })],
     ...HONG.map(([ten, e]): [string, unknown] => [ten, e]),
   ]
@@ -403,6 +429,7 @@ describe("câu từ chối khi không còn nút để bấm lại", () => {
     expect(cau(loi(403, {}))).toBe(`${NOT_WRITTEN} ${FORBIDDEN_MESSAGE}`)
     expect(cau(loi(429, {}))).toBe(`${NOT_WRITTEN} Thao tác quá nhiều trong thời gian ngắn.`)
     expect(cau(loi(401, {}))).toBe(`${NOT_WRITTEN} Phiên đăng nhập đã hết hạn.`)
+    expect(cau(loi(403, { error_code: "CSRF_TOKEN_INVALID" }))).toBe(`${NOT_WRITTEN} Chưa gia hạn được phiên đăng nhập.`)
     expect(cau(loi(404, { reason_code: "selection_row_not_found" }))).toBe(
       `${NOT_WRITTEN} Hồ sơ không có trong lượt kiểm hồ sơ mới nhất của lần xét này.`,
     )

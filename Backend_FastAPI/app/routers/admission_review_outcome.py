@@ -89,9 +89,7 @@ async def put_review_caps(
         session_id,
         version=payload.version,
         caps=[(c.offering_academic_info_id, c.max_admissions) for c in payload.caps],
-        paper_only=[
-            caps_service.PaperLine(p.major_label, p.max_admissions, p.offering_academic_info_id) for p in payload.paper_only
-        ],
+        paper_only=[caps_service.PaperLine(p.major_label, p.max_admissions) for p in payload.paper_only],
         actor_user_id=current_user.id,
     )
     out = response_checked_before_commit(CapsOut, out)

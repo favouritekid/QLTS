@@ -95,15 +95,15 @@ export function MemberListSection({
   const filtered = filters.result !== "" || filters.ownerGroup !== null
   const setFilter = (patch: Partial<MemberFilters>) => onFiltersChange({ ...filters, ...patch, page: patch.page ?? 1 })
 
-  /** `button`: chữ trên nút vừa bấm */
-  const download = async (button: string, params: ReviewMemberFilterParams) => {
+  const download = async (params: ReviewMemberFilterParams) => {
     setExporting(true)
     setExportError(null)
     try {
       const file = await downloadReviewMembers(sessionId, params)
       downloadBlob(file.blob, file.filename)
     } catch (error) {
-      setExportError(describeReviewSessionError(error, "read", button).message)
+      // Bộ lọc đổi được trong lúc tải, nên nút vừa bấm có thể đã khoá khi lỗi về.
+      setExportError(describeReviewSessionError(error, "read", null).message)
     } finally {
       setExporting(false)
     }
@@ -377,7 +377,7 @@ export function MemberListSection({
           variant="outline"
           size="sm"
           disabled={!data?.can_export || exporting}
-          onClick={() => void download(EXPORT_ALL, {})}
+          onClick={() => void download({})}
           data-testid="tai-toan-bo"
         >
           <Download className="mr-1 h-4 w-4" />
@@ -387,7 +387,7 @@ export function MemberListSection({
           variant="outline"
           size="sm"
           disabled={!data?.can_export || exporting || !filtered}
-          onClick={() => void download(EXPORT_FILTERED, filterParams(filters))}
+          onClick={() => void download(filterParams(filters))}
           data-testid="tai-theo-loc"
         >
           <Download className="mr-1 h-4 w-4" />
