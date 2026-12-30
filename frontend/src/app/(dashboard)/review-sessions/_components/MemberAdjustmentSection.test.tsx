@@ -6,6 +6,7 @@ import { delay, http, HttpResponse } from "msw"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { CLEAR_ADJUSTMENT_QUESTION } from "@/lib/review-selections/messages"
+import { NOT_WRITTEN, SELECTION_CHANGED_FACT } from "@/lib/review-sessions/member-messages"
 import { mocCoMenu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
@@ -261,6 +262,36 @@ describe("S2 — Admin điều chỉnh", () => {
     fireEvent.click(screen.getByTestId("xac-nhan-nut"))
     expect(await screen.findByTestId("loi-dieu-chinh")).toHaveTextContent("<câu nguyên của máy chủ>")
     expect(screen.getByTestId("ly-do-dieu-chinh")).toHaveValue("<lý do>")
+  })
+
+  it.each([
+    [
+      "không cho vào, không loại ra được nữa",
+      {
+        adjustment: adjustmentGia({
+          can_add: false,
+          add_blocked_text: "<vì sao không cho vào được>",
+          can_remove: false,
+          remove_blocked_text: "<vì sao không loại được>",
+        }),
+      },
+    ],
+    ["người xem không còn quyền điều chỉnh", { can_adjust: false, adjustment: adjustmentGia({ current: DIEU_CHINH }) }],
+  ])("bị từ chối rồi %s ⇒ khối còn đó nhưng câu từ chối không bảo chọn lại", async (_ten, sau) => {
+    nhanGhi(() => {
+      server.use(
+        http.get(`${RS}/3/members/501`, () =>
+          HttpResponse.json(memberDetailGia({ row: null, decision: decisionGia({ questions: [], seat_ties: [], ...sau }) })),
+        ),
+      )
+      return HttpResponse.json({ detail: "<x>", error_code: "SELECTION_CHANGED", reason_code: "selection_changed" }, { status: 409 })
+    })
+    await moEm({})
+    fireEvent.click(screen.getByTestId("loai-ra-mo"))
+    goLyDo("<lý do>")
+    fireEvent.click(screen.getByTestId("xac-nhan-nut"))
+    await waitFor(() => expect(screen.queryByTestId("xac-nhan-dieu-chinh")).toBeNull())
+    expect(screen.getByTestId("loi-dieu-chinh")).toHaveTextContent(`${NOT_WRITTEN} ${SELECTION_CHANGED_FACT}`)
   })
 })
 

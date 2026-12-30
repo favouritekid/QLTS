@@ -145,20 +145,19 @@ export function isStaleWrite(error: ReviewErrorView): boolean {
   return STALE_FACTS.has(error.errorCode)
 }
 
-/**
- * Chỗ soạn không còn được vẽ ⇒ câu từ chối hiện ở ngoài, không bảo bấm nút đã mất. `page_failed`: trang hoặc thẻ tải lỗi; `closed`: máy chủ
- * thôi cho sửa.
- */
-export function detachedWriteErrorMessage(error: ReviewErrorView, why: "page_failed" | "closed"): string {
-  const stale = STALE_FACTS.get(error.errorCode)
-  if (stale !== undefined && why === "page_failed") return `${stale} ${RELOAD_FAILED}`
-  const fact = stale ?? error.fact
-  return fact === undefined ? error.message : `${NOT_WRITTEN} ${fact}`
-}
-
 function withReload(fact: string, state: ReloadState, loaded: string): string {
   if (state === "loaded") return loaded
   return `${fact} ${state === "loading" ? RELOAD_LOADING : RELOAD_FAILED}`
+}
+
+/**
+ * Câu từ chối khi KHÔNG còn nút để bấm lại: chỗ soạn không được vẽ (trang, thẻ hoặc khung tải lỗi; máy chủ thôi cho sửa), hoặc còn vẽ mà đã
+ * khoá. Chỉ nói điều đã xảy ra. Mọi nơi hiện câu từ chối phải hỏi "nút ấy còn không" trước khi dùng hai hàm dưới.
+ */
+export function detachedWriteErrorMessage(error: ReviewErrorView, state: ReloadState): string {
+  const stale = STALE_FACTS.get(error.errorCode)
+  if (stale !== undefined) return withReload(stale, state, `${NOT_WRITTEN} ${stale}`)
+  return error.fact === undefined ? error.message : `${NOT_WRITTEN} ${error.fact}`
 }
 
 /** Câu lỗi của một thao tác ghi trên danh sách (M6, M7, số em, sửa dấu); mã khác giữ câu của máy chủ. */

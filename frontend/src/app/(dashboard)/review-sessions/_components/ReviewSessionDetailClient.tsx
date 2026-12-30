@@ -112,14 +112,16 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
   const [memberDraft, setMemberDraft] = useState<MemberDraft | null>(null)
 
   // Máy chủ thôi cho thao tác (vd lần xét vừa bị huỷ) ⇒ hộp biến mất, bản soạn bỏ đi; lệnh của nó còn đang gửi hoặc còn câu từ chối thì giữ.
+  const disallowed = (action: SessionAction): boolean => q.data !== undefined && !q.data.available_actions.includes(action)
   const withdrawn = (draft: { draftId: number } | null, action: SessionAction): boolean =>
-    draft !== null && q.data !== undefined && !q.data.available_actions.includes(action) && !pending.includes(draft.draftId)
+    draft !== null && disallowed(action) && !pending.includes(draft.draftId)
   if (withdrawn(cancelDraft, "cancel") && (!cancelDraft?.error || q.data?.status === "cancelled")) setCancelDraft(null)
   if (withdrawn(floorDraft, "edit_floors") && !floorDraft?.writeError) setFloorDraft(null)
   if (withdrawn(decisionDraft, "edit_old_decision") && !decisionDraft?.error) setDecisionDraft(null)
-  // Danh sách đã dán là số CCCD ⇒ xoá ngay, chỉ giữ lại câu từ chối.
-  if (pasteDraft !== null && withdrawn(pasteDraft, "edit_members") && (pasteDraft.error === null || pasteDraft.text !== "")) {
-    setPasteDraft(pasteDraft.error === null ? null : { ...pasteDraft, text: "" })
+  // Danh sách đã dán là số CCCD ⇒ xoá ngay, không chờ lệnh thêm em đang gửi (lệnh ấy chỉ mang id hồ sơ); phần còn lại giữ như trên.
+  if (pasteDraft !== null && disallowed("edit_members")) {
+    if (withdrawn(pasteDraft, "edit_members") && pasteDraft.error === null) setPasteDraft(null)
+    else if (pasteDraft.text !== "") setPasteDraft({ ...pasteDraft, text: "" })
   }
   const allows = (action: SessionAction) => q.data?.available_actions.includes(action) === true
   // `can_view_runs` và `GET …/caps` cùng một cổng ở máy chủ ⇒ người khác không gọi.
@@ -167,7 +169,7 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
         <ReviewErrorAlert testId="lan-xet-loi" message={describeReviewSessionError(q.error, "read").message} />
         {held.map(([testId, error]) =>
           error ? (
-            <ReviewErrorAlert key={testId} testId={testId} message={detachedWriteErrorMessage(error.view, "page_failed")} />
+            <ReviewErrorAlert key={testId} testId={testId} message={detachedWriteErrorMessage(error.view, "failed")} />
           ) : null,
         )}
         {trackerBand}
@@ -367,7 +369,7 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
           <ClosedDraftError
             key={r.testId}
             testId={r.testId}
-            message={detachedWriteErrorMessage(r.error.view, "closed")}
+            message={detachedWriteErrorMessage(r.error.view, "loaded")}
             onClose={r.close}
           />
         ) : null,

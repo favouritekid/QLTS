@@ -31,6 +31,7 @@ import {
 import type { DraftId } from "@/lib/review-sessions/draft-id"
 import {
   decisionWriteErrorMessage,
+  detachedWriteErrorMessage,
   isStaleWrite,
   reloadState,
   writeError,
@@ -147,6 +148,8 @@ export function ReviewSelectionPicker({
   const canSubmit = chosen !== null && noteOk && !locked && !changed
   // Dữ liệu đổi ⇒ câu hỏi "bỏ" tự đóng.
   const asking = confirm !== null && question.can_clear && sameAnchor(confirm, basedOn)
+  // Không có lựa chọn nào (lượt kiểm theo luật cũ) ⇒ chỉ xem câu đã trả lời.
+  const answerable = canAnswer && question.options.length > 0
   const compose = (patch: Partial<AnswerDraft>) =>
     onDraftChange({ kind: draft?.kind ?? null, note, anchor: draft?.anchor ?? basedOn, ...patch })
 
@@ -197,8 +200,7 @@ export function ReviewSelectionPicker({
         />
       ) : null}
 
-      {/* Không có lựa chọn nào (lượt kiểm theo luật cũ) ⇒ chỉ xem câu đã trả lời. */}
-      {canAnswer && question.options.length > 0 ? (
+      {answerable ? (
         <>
           <RadioGroup
             aria-labelledby={`${baseId}-cau`}
@@ -280,7 +282,7 @@ export function ReviewSelectionPicker({
       {error !== null ? (
         <WriteErrorNotice
           testId={`loi-${question.question}`}
-          message={decisionWriteErrorMessage(error.view, reloadState(read, error.at))}
+          message={(answerable ? decisionWriteErrorMessage : detachedWriteErrorMessage)(error.view, reloadState(read, error.at))}
           onReload={isStaleWrite(error.view) && reloadState(read, error.at) === "failed" ? onReload : null}
         />
       ) : null}

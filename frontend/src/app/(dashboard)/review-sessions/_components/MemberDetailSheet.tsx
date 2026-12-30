@@ -21,7 +21,6 @@ import {
   REMOVE_AS_MISTAKE_LABEL,
   REMOVE_DONE,
   RELOAD_BUTTON,
-  decisionWriteErrorMessage,
   detachedWriteErrorMessage,
   isStaleWrite,
   memberWriteErrorMessage,
@@ -196,6 +195,7 @@ export function MemberDetailSheet(props: Props) {
   ])
   const orphaned = (Object.entries(errors) as [WriteSlot, WriteError][]).filter(([slot]) => slot !== "remove" && !drawn.has(slot))
   const removeError = errors.remove ?? null
+  const removeFormDrawn = item?.can_remove === true && removing !== null
   // Bỏ em thì phải xem lại cả lần xét lẫn em này ⇒ hai lượt đọc đều xong mới nói "đã tải bản mới".
   const removeState =
     removeError === null
@@ -217,7 +217,18 @@ export function MemberDetailSheet(props: Props) {
 
         <div className="mt-4 space-y-4">
           {q.isError ? (
-            <ReviewErrorAlert testId="khung-loi" message={describeReviewSessionError(q.error, "read").message} />
+            <ReviewErrorAlert testId="khung-loi" message={describeReviewSessionError(q.error, "read").message}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={reloadMember}
+                disabled={q.isFetching}
+                data-testid="khung-tai-lai"
+              >
+                {RELOAD_BUTTON}
+              </Button>
+            </ReviewErrorAlert>
           ) : !data || !item ? (
             <p className="flex items-center gap-2 text-sm text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin" /> Đang tải hồ sơ…
@@ -371,23 +382,18 @@ export function MemberDetailSheet(props: Props) {
               <WriteErrorNotice
                 key={slot}
                 testId={slotErrorTestId(slot)}
-                message={
-                  state === "loaded" ? detachedWriteErrorMessage(error.view, "closed") : decisionWriteErrorMessage(error.view, state)
-                }
-                onReload={isStaleWrite(error.view) && state === "failed" ? reloadMember : null}
+                message={detachedWriteErrorMessage(error.view, state)}
+                // Khung tải lỗi thì nút Tải lại đã nằm ở câu lỗi trên cùng.
+                onReload={!q.isError && isStaleWrite(error.view) && state === "failed" ? reloadMember : null}
               />
             )
           })}
           {removeError !== null && removeState !== null ? (
             <ReviewErrorAlert
               testId="bo-loi"
-              message={
-                removeState === "loaded" && !(item?.can_remove && removing !== null)
-                  ? detachedWriteErrorMessage(removeError.view, "closed")
-                  : memberWriteErrorMessage(removeError.view, removeState)
-              }
+              message={(removeFormDrawn ? memberWriteErrorMessage : detachedWriteErrorMessage)(removeError.view, removeState)}
             >
-              {isStaleWrite(removeError.view) && removeState === "failed" ? (
+              {!q.isError && isStaleWrite(removeError.view) && removeState === "failed" ? (
                 <Button type="button" variant="outline" size="sm" onClick={onReloadSession} data-testid="bo-loi-tai-lai">
                   {RELOAD_BUTTON}
                 </Button>

@@ -27,6 +27,7 @@ import {
 import type { DraftId } from "@/lib/review-sessions/draft-id"
 import {
   decisionWriteErrorMessage,
+  detachedWriteErrorMessage,
   isStaleWrite,
   reloadState,
   writeError,
@@ -129,6 +130,8 @@ export function MemberAdjustmentSection({
   const canSubmit = open !== null && noteOk && !locked && !changed && (open === "admin_remove" || choice !== undefined)
   // Dữ liệu đổi ⇒ câu hỏi "bỏ" tự đóng.
   const asking = confirm !== null && adjustment.can_clear && sameAnchor(confirm, basedOn)
+  /** còn việc gì bấm được ở khối này */
+  const usable = adjustment.can_clear || (canAdjust && (adjustment.can_add || adjustment.can_remove))
 
   const start = (kind: AdjustmentKind) => {
     onErrorChange(null)
@@ -322,7 +325,7 @@ export function MemberAdjustmentSection({
       {error !== null ? (
         <WriteErrorNotice
           testId="loi-dieu-chinh"
-          message={decisionWriteErrorMessage(error.view, reloadState(read, error.at))}
+          message={(usable ? decisionWriteErrorMessage : detachedWriteErrorMessage)(error.view, reloadState(read, error.at))}
           onReload={isStaleWrite(error.view) && reloadState(read, error.at) === "failed" ? onReload : null}
         />
       ) : null}

@@ -127,10 +127,10 @@ export function ReviewSessionCapsSection(props: Props) {
         <ReviewErrorAlert testId="so-em-tai-loi" message={describeReviewSessionError(q.error, "read").message} />
         {/* Thẻ tải lỗi thì ô soạn bị tháo, câu từ chối của lần ghi vẫn phải còn. */}
         {draft?.writeError ? (
-          <ReviewErrorAlert testId="so-em-loi" message={detachedWriteErrorMessage(draft.writeError.view, "page_failed")} />
+          <ReviewErrorAlert testId="so-em-loi" message={detachedWriteErrorMessage(draft.writeError.view, "failed")} />
         ) : null}
         {markDraft?.error ? (
-          <ReviewErrorAlert testId="dau-loi" message={detachedWriteErrorMessage(markDraft.error.view, "page_failed")} />
+          <ReviewErrorAlert testId="dau-loi" message={detachedWriteErrorMessage(markDraft.error.view, "failed")} />
         ) : null}
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={() => void q.refetch()} disabled={q.isFetching} data-testid="so-em-tai-lai">

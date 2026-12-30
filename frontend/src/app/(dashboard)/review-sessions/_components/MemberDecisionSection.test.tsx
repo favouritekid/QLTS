@@ -17,6 +17,7 @@ import {
   RELOAD_FAILED,
   RELOAD_LOADING,
   RESELECT_ALL_NOTE,
+  RESELECT_FACT,
   RESELECT_UNSEEN,
   REMOVE_AS_MISTAKE_HINT,
   SELECTION_CHANGED_FACT,
@@ -435,6 +436,42 @@ describe("S2 — bỏ em 'Đưa nhầm' và câu báo trước", () => {
     await waitFor(() => expect(than).toEqual([{ reason: "<lý do>", version: 2 }]))
   })
 
+  it.each([
+    ["máy chủ báo hỏi quá nhiều", () => HttpResponse.json({ detail: "x" }, { status: 429 })],
+    ["mất kết nối", () => HttpResponse.error()],
+  ])("chưa gửi vì vừa có lựa chọn, rồi khung em tải lại hỏng (%s) ⇒ không bảo bấm nút đang không có; có nút Tải lại, tải được thì bỏ được", async (_ten, hong) => {
+    mayChu(chiTiet(null))
+    const than: unknown[] = []
+    server.use(
+      http.post(`${RS}/3/members/501/remove`, async ({ request }) => {
+        than.push(await request.json())
+        return HttpResponse.json(sessionDanhSachGia({ version: 3 }))
+      }),
+    )
+    await moEm()
+    fireEvent.click(screen.getByTestId("bo-mo"))
+    fireEvent.change(screen.getByTestId("bo-ly-do"), { target: { value: "<lý do>" } })
+    await waitFor(() => expect(screen.getByTestId("bo-xac-nhan")).toBeEnabled())
+    server.use(
+      http.get(`${RS}/3`, () => HttpResponse.json(sessionDanhSachGia({ has_selections: true }))),
+      http.get(`${RS}/3/members/501`, hong),
+    )
+    fireEvent.click(screen.getByTestId("bo-xac-nhan"))
+    await screen.findByTestId("khung-loi")
+    expect(screen.queryByTestId("bo-xac-nhan")).toBeNull()
+    expect(screen.getByTestId("bo-loi")).toHaveTextContent(`${NOT_WRITTEN} ${RESELECT_FACT}`)
+    expect(screen.getByTestId("bo-loi")).not.toHaveTextContent("lần nữa")
+    server.use(http.get(`${RS}/3/members/501`, () => HttpResponse.json(chiTiet(null))))
+    await waitFor(() => expect(screen.getByTestId("khung-tai-lai")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("khung-tai-lai"))
+    expect(await screen.findByTestId("bo-ly-do")).toHaveValue("<lý do>")
+    expect(screen.getByTestId("bo-loi")).toHaveTextContent(RESELECT_UNSEEN)
+    expect(screen.getByTestId("bao-chon-lai")).toBeInTheDocument()
+    expect(than).toHaveLength(0)
+    await xacNhanBo()
+    await waitFor(() => expect(than).toEqual([{ reason: "<lý do>", version: 2 }]))
+  })
+
   /** Đếm mọi lệnh gọi tới danh sách lựa chọn: màn không được gọi nữa. */
   function demDanhSach(): () => number {
     let lan = 0
@@ -621,11 +658,22 @@ describe("câu lỗi ghi sống cùng bản soạn, chỉ nói 'đã tải' khi 
     const loi = await screen.findByTestId("loi-seat")
     await waitFor(() => expect(loi).toHaveTextContent(`${SELECTION_CHANGED_FACT} ${RELOAD_FAILED}`))
     expect(loi).not.toHaveTextContent("Đã tải")
+    expect(screen.queryByTestId("loi-seat-tai-lai")).toBeNull() // một nút Tải lại, ở câu lỗi của khung
     server.use(http.get(`${RS}/3/members/501`, () => HttpResponse.json(chiTiet({}))))
-    fireEvent.click(screen.getByTestId("loi-seat-tai-lai"))
+    fireEvent.click(screen.getByTestId("khung-tai-lai"))
     await waitFor(() => expect(screen.getByTestId("loi-seat")).toHaveTextContent(SELECTION_CHANGED_RELOADED))
     expect(screen.queryByTestId("khung-loi")).toBeNull()
     expect(screen.queryByTestId("loi-seat-tai-lai")).toBeNull()
+  })
+
+  it.each([
+    ["không còn được trả lời", { can_answer: false }],
+    ["không còn lựa chọn nào", { questions: [questionGia({ options: [] })] }],
+  ])("bị từ chối rồi %s ⇒ câu hỏi còn đó nhưng câu từ chối không bảo chọn lại", async (_ten, sau) => {
+    await ghiBiTuChoi(() => HttpResponse.json(chiTiet(sau)))
+    await waitFor(() => expect(screen.queryByTestId("ghi-seat")).toBeNull())
+    expect(screen.getByTestId("cau-hoi-seat")).toBeInTheDocument()
+    expect(screen.getByTestId("loi-seat")).toHaveTextContent(`${NOT_WRITTEN} ${SELECTION_CHANGED_FACT}`)
   })
 
   it("câu hỏi không còn sau khi bị từ chối ⇒ câu từ chối còn ở cuối khung, không bảo chọn lại", async () => {
@@ -676,6 +724,17 @@ describe("câu lỗi ghi sống cùng bản soạn, chỉ nói 'đã tải' khi 
     await boBiTuChoi(() => HttpResponse.json(chiTiet(null, { item: memberGia({ can_remove: false }) })))
     await waitFor(() => expect(screen.queryByTestId("bo-xac-nhan")).toBeNull())
     expect(screen.getByTestId("bo-loi")).toHaveTextContent(`${NOT_WRITTEN} ${MEMBER_STALE_FACT}`)
+  })
+
+  it("bỏ em bị 409 rồi khung em tải lại hỏng ⇒ nói chưa tải được, một nút Tải lại; tải được thì lý do còn", async () => {
+    await boBiTuChoi(() => HttpResponse.json({ detail: "x" }, { status: 429 }))
+    await screen.findByTestId("khung-loi")
+    expect(screen.getByTestId("bo-loi")).toHaveTextContent(`${MEMBER_STALE_FACT} ${RELOAD_FAILED}`)
+    expect(screen.queryByTestId("bo-loi-tai-lai")).toBeNull()
+    server.use(http.get(`${RS}/3/members/501`, () => HttpResponse.json(chiTiet(null))))
+    fireEvent.click(screen.getByTestId("khung-tai-lai"))
+    expect(await screen.findByTestId("bo-ly-do")).toHaveValue("<lý do>")
+    expect(screen.getByTestId("bo-loi")).toHaveTextContent(MEMBER_STALE)
   })
 
   it("bỏ em bị 409 rồi trang tải lại lỗi ⇒ câu từ chối hiện ngay ở trang lỗi; trang được lại thì câu lỗi và lý do còn", async () => {

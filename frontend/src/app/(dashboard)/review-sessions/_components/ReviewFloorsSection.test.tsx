@@ -19,7 +19,7 @@ import { toast } from "sonner"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { formatDateTimeVN } from "@/lib/document-review/messages"
-import { MEMBER_STALE_FACT, RELOAD_FAILED } from "@/lib/review-sessions/member-messages"
+import { MEMBER_STALE_FACT, NOT_WRITTEN, RELOAD_FAILED } from "@/lib/review-sessions/member-messages"
 import {
   FLOORS_BAD_MEMBER_HINT,
   FLOORS_CONFIRM_EMPTY,
@@ -421,6 +421,18 @@ describe("M3 — lỗi E4", () => {
         { offering_academic_info_id: 42, floor_score: "13.00" },
       ],
     })
+  })
+
+  it("409 STALE mà E10 thôi cho sửa ⇒ câu từ chối chỉ nêu điều đã xảy ra, không giữ câu dặn của máy chủ", async () => {
+    mayChuE3([json(sessionGia())])
+    mayChuE10([json(floorCandidatesGia()), json(floorCandidatesGia({ session_version: 5, available_actions: ["run_evaluate"] }))])
+    mayChuE4([STALE_409])
+    await moChiTiet()
+    await moSoan()
+    go(41, "16")
+    fireEvent.click(screen.getByTestId("san-luu"))
+    await screen.findByTestId("san-khong-sua-duoc")
+    expect(screen.getByTestId("san-loi")).toHaveTextContent(`${NOT_WRITTEN} ${MEMBER_STALE_FACT}`)
   })
 
   it("409 STALE ⇒ 'Dùng bản mới (bỏ thay đổi của tôi)' ⇒ ô về mức vừa lưu, bảng so tắt, nút Lưu trở lại", async () => {

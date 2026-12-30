@@ -216,7 +216,7 @@ export function ReviewFloorsEditor({ sessionId, busy, draft, onDraftChange }: Pr
       <div className="space-y-2">
         <ReviewErrorAlert testId="san-tai-loi" message={describeReviewSessionError(q.error, "read").message} />
         {draft.writeError !== null ? (
-          <ReviewErrorAlert testId="san-loi" message={detachedWriteErrorMessage(draft.writeError.view, "page_failed")} />
+          <ReviewErrorAlert testId="san-loi" message={detachedWriteErrorMessage(draft.writeError.view, "failed")} />
         ) : null}
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={() => void q.refetch()} disabled={q.isFetching} data-testid="san-tai-lai">
@@ -323,7 +323,12 @@ export function ReviewFloorsEditor({ sessionId, busy, draft, onDraftChange }: Pr
         </p>
       ) : null}
 
-      {draft.writeError !== null ? <ReviewErrorAlert testId="san-loi" message={draft.writeError.view.message} /> : null}
+      {draft.writeError !== null ? (
+        <ReviewErrorAlert
+          testId="san-loi"
+          message={canEdit ? draft.writeError.view.message : detachedWriteErrorMessage(draft.writeError.view, "loaded")}
+        />
+      ) : null}
 
       {draft.staleConflict ? (
         <div className="space-y-2 rounded-md border border-warning-500 p-3" data-testid="san-xung-dot">

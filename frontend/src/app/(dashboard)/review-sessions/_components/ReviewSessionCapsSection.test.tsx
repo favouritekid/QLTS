@@ -402,6 +402,20 @@ describe("mốc và câu lỗi ở thẻ số em", () => {
     expect(screen.getByTestId("so-em-o-41")).toHaveValue("5")
   })
 
+  it("lưu số em bị 409 mà máy chủ thôi cho sửa ⇒ câu từ chối không bảo bấm lại", async () => {
+    mayChu()
+    batPut(() => {
+      server.use(http.get(`${RS}/3/caps`, () => HttpResponse.json(capsGia({ session_version: 3, available_actions: [] }))))
+      return STALE_409()
+    })
+    await moTrang()
+    fireEvent.click(await screen.findByTestId("so-em-sua"))
+    go("so-em-o-41", "5")
+    fireEvent.click(screen.getByTestId("so-em-luu"))
+    await screen.findByTestId("so-em-khong-sua-duoc")
+    expect(screen.getByTestId("so-em-loi")).toHaveTextContent(`${NOT_WRITTEN} ${MEMBER_STALE_FACT}`)
+  })
+
   it.each([
     [
       "đã lưu số",

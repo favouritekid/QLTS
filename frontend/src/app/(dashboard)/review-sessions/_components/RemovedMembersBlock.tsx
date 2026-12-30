@@ -103,7 +103,7 @@ export function RemovedMembersBlock({ sessionId, version, members, busy, draft, 
       <ClosedDraftError
         testId="dau-loi"
         message={
-          draft.error === null ? `${NOT_WRITTEN} ${MEMBER_STALE_FACT}` : detachedWriteErrorMessage(draft.error.view, "closed")
+          draft.error === null ? `${NOT_WRITTEN} ${MEMBER_STALE_FACT}` : detachedWriteErrorMessage(draft.error.view, "loaded")
         }
         onClose={close}
       />

@@ -526,6 +526,39 @@ describe("S1 — máy chủ từ chối khi ghi", () => {
     expect(screen.getByTestId("dan-ma")).toHaveValue("")
   })
 
+  /** Bấm xác nhận thêm, máy chủ chưa trả lời mà đã thôi cho sửa danh sách. Trả hàm để máy chủ trả lời lệnh ấy. */
+  async function themRoiMatQuyen() {
+    let tra: (r: Response) => void = () => undefined
+    server.use(http.post(`${RS}/3/members`, () => new Promise<Response>((xong) => (tra = xong))))
+    await danVaXemTruoc()
+    fireEvent.click(screen.getByTestId("dan-xac-nhan"))
+    await waitFor(() => expect(screen.getByTestId("dan-ma")).toBeDisabled())
+    mayChu(sessionDanhSachGia({ available_actions: [] }))
+    fireEvent.click(screen.getByTestId("lan-xet-tai-lai"))
+    await waitFor(() => expect(screen.queryByTestId("hop-dan-danh-sach")).toBeNull())
+    return () => act(async () => tra(HttpResponse.json({ detail: "Admission frozen", code: "ADMISSION_FROZEN" }, { status: 503 })))
+  }
+
+  it("lệnh thêm em còn đang gửi mà máy chủ thôi cho sửa danh sách ⇒ số CCCD đã dán bị xoá ngay, không chờ lệnh ấy xong", async () => {
+    const tuChoi = await themRoiMatQuyen()
+    // Cho sửa lại lúc lệnh còn treo: hộp dựng từ bản soạn ở màn cha ⇒ thấy được trong ấy còn gì.
+    mayChu(sessionDanhSachGia())
+    await waitFor(() => expect(screen.getByTestId("lan-xet-tai-lai")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("lan-xet-tai-lai"))
+    expect(await screen.findByTestId("dan-ma")).toHaveValue("")
+    expect(screen.getByTestId("dan-ma")).toBeDisabled()
+    await tuChoi()
+    expect(await screen.findByTestId("dan-loi")).toHaveTextContent(FROZEN_MESSAGE)
+  })
+
+  it("lệnh thêm em bị từ chối sau khi máy chủ đã thôi cho sửa danh sách ⇒ câu từ chối vẫn hiện trên trang", async () => {
+    const tuChoi = await themRoiMatQuyen()
+    expect(screen.queryByTestId("dan-loi")).toBeNull()
+    await tuChoi()
+    expect(await screen.findByTestId("dan-loi")).toHaveTextContent(FROZEN_MESSAGE)
+    expect(screen.getByTestId("dan-loi-dong")).toBeInTheDocument()
+  })
+
   it("M5 409 STALE ⇒ bảo xem trước lại, bản xem trước cũ mất, danh sách đã dán CÒN", async () => {
     await danVaXacNhan(STALE_409)
     expect(await screen.findByTestId("dan-loi")).toHaveTextContent(PREVIEW_STALE)

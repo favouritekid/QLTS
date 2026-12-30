@@ -28,6 +28,7 @@ import {
 import { onlyDraft } from "@/lib/review-sessions/draft-id"
 import {
   RELOAD_BUTTON,
+  detachedWriteErrorMessage,
   isStaleWrite,
   memberWriteErrorMessage,
   reloadState,
@@ -263,7 +264,10 @@ export function ReviewSessionCapsEditor({ sessionId, caps, busy, draft, onDraftC
       ) : null}
 
       {failed !== null ? (
-        <ReviewErrorAlert testId="so-em-loi" message={memberWriteErrorMessage(failed.view, reloadState(read, failed.at))}>
+        <ReviewErrorAlert
+          testId="so-em-loi"
+          message={(canEdit ? memberWriteErrorMessage : detachedWriteErrorMessage)(failed.view, reloadState(read, failed.at))}
+        >
           {isStaleWrite(failed.view) && reloadState(read, failed.at) === "failed" ? (
             <Button type="button" variant="outline" size="sm" onClick={onReload} data-testid="so-em-loi-tai-lai">
               {RELOAD_BUTTON}
