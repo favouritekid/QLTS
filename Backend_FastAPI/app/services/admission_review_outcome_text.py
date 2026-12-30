@@ -142,7 +142,7 @@ ADD_NOT_NEEDED = "Em này không vượt chỗ, không dưới điểm sàn và 
 ADD_HARD_LIMIT = "Không cho em này vào được, kể cả Admin: %s."
 WARN_ADD_OVERRIDES_EXCLUSION = 'Ban thư ký đã chọn "Loại khỏi lần này".'
 WARN_ADD_OVERRIDES_NEXT_CHOICE = 'Ban thư ký đã chọn "Xét nguyện vọng kế".'
-WARN_ADD_GROUP_FULL = "Nhóm ngành đã hết chỗ. Cho vào thì lần xét vượt trần nhóm, phải bớt em khác hoặc nâng trần nhóm mới khoá được."
+WARN_ADD_GROUP_FULL = 'Nhóm ngành đã hết chỗ. Cho vào thì lần xét vượt trần nhóm, chưa khoá được. Cách gỡ ghi ở phần "Còn phải xử lý".'
 _SEAT_OVER_TEXT: Mapping[str, str] = {
     SEAT_LIMIT_MAJOR_QUOTA: "Ngành đã hết chỉ tiêu.",
     SEAT_LIMIT_SESSION_CAP: "Vượt số tối đa của lần xét.",

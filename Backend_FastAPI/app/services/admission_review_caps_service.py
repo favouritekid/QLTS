@@ -270,15 +270,15 @@ def duplicate_caps(academic_info_ids: Iterable[int], labels: Iterable[str]) -> T
 
 
 def _caps_to_store(
-    caps: Mapping[int, int], paper_only: Sequence[PaperLine], *, years: Mapping[int, int], year: int, saved: AbstractSet[int]
+    caps: Mapping[int, int], paper_only: Sequence[PaperLine], *, known: AbstractSet[int]
 ) -> review_repo.SessionCaps:
-    """Số sẽ lưu. Dòng trên giấy có học vụ gốc thì vẫn lưu theo học vụ: đổi nó thành dòng theo tên là mất dấu, người đang soạn số của học vụ ấy
-    không nối lại được và gửi thành hai số. Học vụ gốc phải còn trong ``years`` ({học vụ: năm}) và đúng năm của lần xét, hoặc chính lần xét này
-    đang lưu số của nó (``saved``: học vụ vừa bị dời năm); không thì lưu theo tên."""
+    """Số sẽ lưu. Dòng trên giấy có học vụ gốc thì vẫn lưu theo học vụ, kể cả học vụ đã xoá mềm hay đã dời sang năm khác: đổi nó thành dòng
+    theo tên là mất dấu, người đang soạn số của học vụ ấy không nối lại được và gửi thành hai số. Học vụ không còn trong CSDL (``known``: các
+    học vụ còn) thì lưu theo tên."""
     by_academic_info, by_label = dict(caps), []
     for line in paper_only:
         ai = line.offering_academic_info_id
-        if ai in years and (years[ai] == year or ai in saved):
+        if ai in known:
             by_academic_info[ai] = line.max_admissions
         else:
             by_label.append((line.major_label, line.max_admissions))
@@ -310,8 +310,7 @@ async def replace_caps(
     if rejected:
         raise errors.review_cap_bad_member(rejected, year)
     old = (await review_repo.caps_by_session(db, [sid])).get(sid, review_repo.NO_SESSION_CAPS)
-    years = {ai: int(r.academic_year) for ai, r in infos.items()}
-    new = _caps_to_store(wanted, paper_only, years=years, year=year, saved=old.by_academic_info.keys())
+    new = _caps_to_store(wanted, paper_only, known=infos.keys())
     await review_repo.delete_caps(db, sid)
     await review_repo.insert_caps(
         db,

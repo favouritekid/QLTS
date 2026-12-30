@@ -646,6 +646,13 @@ def test_moi_dieu_vuong_deu_co_loi_ra_viet_san():
     assert [e.code for e in O.BLOCKERS if not e.next_step.strip()] == []
 
 
+def test_dan_kiem_lai_thi_noi_ro_admin_kiem():
+    """Chỉ Admin bấm được "Kiểm hồ sơ", mà bảng này ai xem lần xét cũng đọc."""
+    dan = {e.code: e.next_step for e in O.BLOCKERS if e.owner_group != "admin" and "kiểm lại" in e.next_step}
+    assert set(dan) == {"profile_ineligible", "waiting_supplement"}
+    assert [ma for ma, cau in dan.items() if "Admin kiểm lại" not in cau] == []
+
+
 def test_ham_cu_cua_dich_vu_lua_chon_khong_con_la_nguon_thu_hai():
     """Hai nguồn cho cùng một câu hỏi thì sớm muộn cũng lệch nhau."""
     cu = ("kind_applicability_error", "applicable_selection_kinds", "classify_inactive_row", "inactive_flag_blockers",

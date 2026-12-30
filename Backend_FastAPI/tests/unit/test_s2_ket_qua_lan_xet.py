@@ -2,6 +2,7 @@
 """S2 — điều còn vướng và các số tổng của CẢ lần xét (``admission_review_session_outcome``). Hàm thuần, không CSDL. Mỗi ca kiểm MỘT bất
 biến. Dòng kiểm dựng bằng chính máy xét, câu trả lời dựng bằng bộ dựng của ``test_s2_ket_qua_tung_em`` (một nguồn)."""
 import itertools
+from collections import Counter
 from decimal import Decimal as D
 
 import pytest
@@ -70,6 +71,7 @@ def _muc(kq, ma):
 DAT = lambda so: (_dong_cua(so), [])  # noqa: E731
 DUOI_SAN = lambda so: (_dong_cua(so, (10, HV1)), [])  # noqa: E731
 DA_LOAI = lambda so: (_dong_cua(so), [_cau(so, E.LOAI)])  # noqa: E731
+ADMIN_CHO_VAO = lambda so: (_dong_cua(so, hv1=dict(used=10)), [_cau(so, "admin_add")])  # noqa: E731
 
 
 # ═══════════════════════════════════════════ không vướng gì ═══════════════════════════════════════════
@@ -236,6 +238,38 @@ def test_nhom_vuot_tran_thi_giao_dung_nguoi_go_duoc(da_dung, ai_go, loi_ra, bang
     assert (muc.owner_group, muc.next_step) == (ai_go, loi_ra)
     loai_het = _lan_xet({so: DA_LOAI(so) for so in (1, 2, 3)}, **nen)
     assert ("group_ceiling_exceeded" in _ma(loai_het)) is (ai_go == "admin")
+
+
+@pytest.mark.parametrize("da_dung, may, admin", [(5, 0, 1), (4, 0, 2), (4, 1, 2)], ids=["day", "con_mot_cho", "them_em_may_xet"])
+def test_nhom_vuot_tran_vi_em_admin_cho_vao_thi_giao_admin(da_dung, may, admin):
+    em = {**{so: DAT(so) for so in range(1, may + 1)}, **{so: ADMIN_CHO_VAO(so) for so in range(11, 11 + admin)}}
+    muc = _muc(_lan_xet(em, groups={NHOM: P.SeatUse(limit=5, used=da_dung)}), "group_ceiling_exceeded")
+    assert (muc.owner_group, muc.next_step) == (
+        "admin",
+        "Số em Admin cho vào nhiều hơn số chỗ còn lại của nhóm, Ban thư ký không loại được các em ấy. Admin bỏ điều chỉnh hoặc loại bớt em. "
+        "Không bớt được thì " + NANG_TRAN,
+    )
+
+
+def _ban_thu_ky_loai(so, dong, cau):
+    """Ban thư ký loại em ấy nếu cổng ghi cho."""
+    return (dong, cau + [_cau(so, E.LOAI)]) if O.answer_refusal(E.LOAI, dong, E._tra_loi(*cau)) is None else (dong, cau)
+
+
+def test_vet_can_nguoi_go_nhom_vuot_tran_dung_bang_viec_ban_thu_ky_lam_duoc():
+    """Ban thư ký loại hết những em mình loại được: vẫn vướng thì người gỡ phải là Admin, hết vướng thì phải là Ban thư ký."""
+    da_gap = Counter()
+    for da_dung, may, admin in itertools.product(range(8), range(4), range(4)):
+        if may + admin == 0:
+            continue
+        em = {**{so: DAT(so) for so in range(1, may + 1)}, **{so: ADMIN_CHO_VAO(so) for so in range(11, 11 + admin)}}
+        nen = dict(groups={NHOM: P.SeatUse(limit=5, used=da_dung)})
+        muc = [b for b in _lan_xet(em, **nen).blockers if b.code == "group_ceiling_exceeded"]
+        sau = _ma(_lan_xet({so: _ban_thu_ky_loai(so, *x) for so, x in em.items()}, **nen))
+        mong = [] if da_dung + may + admin <= 5 else ["admin" if "group_ceiling_exceeded" in sau else "secretary"]
+        assert [b.owner_group for b in muc] == mong, (da_dung, may, admin)
+        da_gap.update(mong)
+    assert set(da_gap) == {"admin", "secretary"}
 
 
 def test_duong_xet_da_vuot_tu_truoc_thi_canh_bao_ke_ca_khi_lan_nay_khong_em_nao_trung_o_do():

@@ -74,11 +74,15 @@ NOTICE_RULE_OUTDATED = (
     "Luật xét đã đổi sau lần kiểm.",
 )
 
-#: Vì sao chưa chọn, chưa điều chỉnh được ở chi tiết một em khi lượt kiểm đã cũ.
+#: Vì sao chưa chọn, chưa điều chỉnh được ở chi tiết một em khi lượt kiểm đã cũ: ``(câu cho người kiểm lại được, câu cho người phải chờ)``.
 DECISION_BLOCKED_INPUT_OUTDATED = (
-    "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Kiểm lại rồi mới chọn được."
+    "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Kiểm lại rồi mới chọn được.",
+    "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Chờ Admin kiểm lại rồi mới chọn được.",
 )
-DECISION_BLOCKED_RULE_OUTDATED = "Luật xét đã đổi sau lần kiểm. Kiểm lại rồi mới chọn được."
+DECISION_BLOCKED_RULE_OUTDATED = (
+    "Luật xét đã đổi sau lần kiểm. Kiểm lại rồi mới chọn được.",
+    "Luật xét đã đổi sau lần kiểm. Chờ Admin kiểm lại rồi mới chọn được.",
+)
 
 EXPORT_BLOCKED_CANCELLED = "Lần xét đã huỷ, không tải được bảng kiểm."
 EXPORT_BLOCKED_EMPTY = "Danh sách chưa có em nào."
@@ -338,14 +342,15 @@ async def list_members(
     }
 
 
-def _decision_blocked_text(session: Any, state: RunState) -> Optional[str]:
+def _decision_blocked_text(session: Any, state: RunState, *, can_recheck: bool) -> Optional[str]:
     """Vì sao lúc này không ai ghi được lựa chọn hay điều chỉnh nào cho em; ``None`` = ghi được. Cùng thứ tự với cổng ghi."""
     closed = view.closed_next_step(str(session.status))
     if closed is not None:
         return closed
-    if state.rule_outdated:
-        return DECISION_BLOCKED_RULE_OUTDATED
-    return DECISION_BLOCKED_INPUT_OUTDATED if state.input_outdated else None
+    if not state.rule_outdated and not state.input_outdated:
+        return None
+    act, wait = DECISION_BLOCKED_RULE_OUTDATED if state.rule_outdated else DECISION_BLOCKED_INPUT_OUTDATED
+    return act if can_recheck else wait
 
 
 async def _member_decision(
@@ -366,7 +371,9 @@ async def _member_decision(
         gate=decision_view.DecisionGate(
             can_answer=_allows(session, review_service.ACTION_SELECT, can_manage),
             can_adjust=_allows(session, review_service.ACTION_ADJUST, can_manage),
-            blocked_text=_decision_blocked_text(session, state),
+            blocked_text=_decision_blocked_text(
+                session, state, can_recheck=_allows(session, review_service.ACTION_RUN_EVALUATE, can_manage)
+            ),
             rule_outdated=state.rule_outdated,
         ),
     )

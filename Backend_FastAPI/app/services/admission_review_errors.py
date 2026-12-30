@@ -157,12 +157,12 @@ MESSAGES: Dict[str, str] = {
     ),
     REVIEW_OLD_DECISION_CHANGED: "Quyết định cũ đã được sửa ở nơi khác sau khi bạn mở — tải lại rồi sửa tiếp.",
     REVIEW_EXPORT_NOT_READY: "Chưa tải được bảng kiểm — kiểm hồ sơ lại rồi tải.",
-    RUN_INPUT_OUTDATED: "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi, chạy kiểm lại.",
+    # Ban thư ký cũng nhận câu này mà không có quyền chạy kiểm ⇒ chỉ nêu sự thật.
+    RUN_INPUT_OUTDATED: "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi sau lần kiểm nên chưa ghi được.",
     # S2.
     REVIEW_CAP_DUPLICATE: "Có ngành xuất hiện nhiều lần — mỗi ngành chỉ nhập một số.",
-    REVIEW_CAP_BAD_MEMBER: (
-        "Có ngành không thuộc năm {academic_year} (không tồn tại, đã xoá, hoặc khác năm) — nhập số của ngành ấy theo tên."
-    ),
+    # Màn nhập số tự chuyển số của ngành ấy xuống phần ghi theo tên và tự dặn bước kế: dặn nhập lại ở đây là thành hai số.
+    REVIEW_CAP_BAD_MEMBER: "Có ngành không thuộc năm {academic_year} (không tồn tại, đã xoá, hoặc khác năm).",
     MEMBER_MARK_NOT_LATEST: (
         "Chỉ sửa được dấu ở lần bỏ gần nhất của em đang không có trong danh sách — tải lại rồi xem lại."
     ),

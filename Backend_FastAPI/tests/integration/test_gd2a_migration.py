@@ -103,7 +103,7 @@ GO_KPIHIST = (
     "DROP TABLE kpi_history_control",
     "DROP TABLE lead_officer_history",
 )
-#: S2 "Ban thư ký quyết, Admin điều chỉnh, rồi khoá" (``s2lock20261229``, nối SAU ``kpihist20261227``): năm trigger + sáu hàm + bảng số trên giấy
+#: S2 "Ban thư ký quyết, Admin điều chỉnh, rồi khoá" (``s2lock20261229``, nối SAU ``kpihist20261227``): sáu trigger + sáu hàm + bảng số trên giấy
 #: + cột, ràng buộc của năm bảng lần xét. Khác các danh sách khác ở chỗ migration ấy THAY CHỮ bốn CHECK và hai hàm có từ trước ⇒ danh sách này
 #: còn trả lại chữ cũ, nếu không các migration trước sẽ báo lược đồ dở dang. Chữ gõ tay, khoá bằng ``DROP_STATEMENTS`` của migration ở
 #: ``tests/unit/test_s2_khoa_ddl_lockin.py``; hai hàm cũ lấy từ đúng tệp DDL mà ``create_all()`` dùng. Ba dòng Casbin KHÔNG gỡ.

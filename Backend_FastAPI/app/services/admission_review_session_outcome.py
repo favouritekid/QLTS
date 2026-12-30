@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import AbstractSet, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
-from app.models.admission_review import REVIEW_OUTCOME_ADMITTED, REVIEW_OUTCOME_EXCLUDED
+from app.models.admission_review import DECISION_SOURCE_ADMIN, REVIEW_OUTCOME_ADMITTED, REVIEW_OUTCOME_EXCLUDED
 from app.models.admission_review_selection import SELECTION_QUESTIONS
 from app.services.admission_review_outcome import (
     BLOCK_ADJUSTMENT_HARD_LIMIT,
@@ -36,6 +36,7 @@ from app.services.admission_review_outcome import (
     BLOCKER_BY_CODE,
     BLOCKER_CODES,
     NEXT_STEP_GROUP_ALREADY_OVER,
+    NEXT_STEP_GROUP_OVER_BY_ADMIN,
     WARN_BELOW_FLOOR_ANSWERS_OPEN,
     WARN_MAJOR_OVER_QUOTA,
     WARN_MAJOR_OVER_SESSION_CAP,
@@ -388,8 +389,23 @@ def _paper_blockers(facts: SessionFacts) -> List[SessionBlocker]:
     return out
 
 
+def _over_ceiling_way_out(used: int, by_admin: int, ceiling: int) -> Dict[str, str]:
+    """Ai gỡ một nhóm đang vượt trần, khi không phải Ban thư ký; rỗng = theo bảng. Ban thư ký loại được mọi em trúng của nhóm, trừ
+    ``by_admin`` em do Admin cho vào: bớt hết phần của mình mà vẫn vượt thì giao cho Ban thư ký là giao nhầm."""
+    if group_over_ceiling(used, 0, ceiling):
+        return {"owner_group": GROUP_ADMIN, "next_step": NEXT_STEP_GROUP_ALREADY_OVER}
+    if group_over_ceiling(used, by_admin, ceiling):
+        return {"owner_group": GROUP_ADMIN, "next_step": NEXT_STEP_GROUP_OVER_BY_ADMIN}
+    return {}
+
+
 def _seat_blockers(
-    facts: SessionFacts, admitted: Mapping[int, int], groups: Mapping[int, int], paths: Mapping[int, int], ties: Mapping[int, int]
+    facts: SessionFacts,
+    admitted: Mapping[int, int],
+    groups: Mapping[int, int],
+    groups_by_admin: Mapping[int, int],
+    paths: Mapping[int, int],
+    ties: Mapping[int, int],
 ) -> List[SessionBlocker]:
     """Trần nhóm chặn; vượt chỉ tiêu ngành, vượt số tối đa, vượt chỉ tiêu đường xét, còn trống chỗ ở nhóm bằng điểm thì chỉ báo. ``groups``
     và ``paths`` có cả ô không em nào trúng: "đã dùng + số em trúng > trần" đúng cả khi số em trúng là 0, vì trần có thể đã vượt từ trước."""
@@ -398,8 +414,7 @@ def _seat_blockers(
         use = facts.groups[group_id]
         if use.limit is not None and group_over_ceiling(use.used, count, use.limit):
             counts = {"used": use.used, "admitted": count, "limit": use.limit}
-            already_over = group_over_ceiling(use.used, 0, use.limit)
-            way_out = dict(owner_group=GROUP_ADMIN, next_step=NEXT_STEP_GROUP_ALREADY_OVER) if already_over else {}
+            way_out = _over_ceiling_way_out(use.used, groups_by_admin.get(group_id, 0), use.limit)
             out.append(_blocker(BLOCK_GROUP_CEILING_EXCEEDED, group_id=group_id, counts=counts, **way_out))
     for major, count in admitted.items():
         use = facts.majors[major]
@@ -454,6 +469,7 @@ def session_outcome(facts: SessionFacts) -> SessionOutcome:
     # Nhóm phải hỏi trần: mọi nhóm đang có em của danh sách đứng ở một ngành của nó.
     in_groups = (facts.group_of_major.get(m.offering_academic_info_id) for m in majors)
     groups: Dict[int, int] = defaultdict(int, {g: 0 for g in in_groups if g is not None})
+    groups_by_admin: Dict[int, int] = defaultdict(int)
     paths: Dict[int, int] = defaultdict(int, {p: 0 for p in facts.paths})
     for result in outcomes.values():
         if result.outcome == REVIEW_OUTCOME_ADMITTED:
@@ -463,6 +479,7 @@ def session_outcome(facts: SessionFacts) -> SessionOutcome:
             group = facts.group_of_major.get(major)
             if group is not None:
                 groups[group] += 1
+                groups_by_admin[group] += result.decision_source == DECISION_SOURCE_ADMIN
 
     blockers += _profile_blockers(outcomes)
     if facts.run_blocker is None:
@@ -476,7 +493,7 @@ def session_outcome(facts: SessionFacts) -> SessionOutcome:
             waiting = any(b.code == BLOCK_BELOW_FLOOR for r in outcomes.values() for b in r.blockers)
             blockers.append(_blocker(BLOCK_NOBODY_ADMITTED, blocks_proposal=not waiting))
     blockers += _paper_blockers(facts)
-    blockers += _seat_blockers(facts, admitted, groups, paths, ties)
+    blockers += _seat_blockers(facts, admitted, groups, groups_by_admin, paths, ties)
     causes: Dict[str, List[int]] = defaultdict(list)
     for profile_id, cause in facts.unclear_occupants:
         causes[cause].append(profile_id)

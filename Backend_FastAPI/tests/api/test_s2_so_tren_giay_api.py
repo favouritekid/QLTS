@@ -132,7 +132,9 @@ async def test_hoc_vu_ma_cong_nhap_diem_san_khong_nhan_thi_400_khong_ghi(client,
     sid = await dung(client, h, d, d["em"], kiem=False, **QUYET_DINH_CU)
     sai = await hoc_vu(d)
     than = loi(await luu_so(client, h, sid, hoc_vu={d["oto"]: 1, sai: 1}), 400, "VALIDATION_ERROR", "review_cap_bad_member")
-    assert than["offering_academic_info_ids"] == [sai] and "theo tên" in than["detail"]
+    # Không dặn nhập lại theo tên: màn đã tự chuyển số xuống phần ấy, nhập thêm là thành hai số.
+    cau = "Có ngành không thuộc năm %d (không tồn tại, đã xoá, hoặc khác năm)." % NAM
+    assert (than["offering_academic_info_ids"], than["detail"]) == ([sai], cau)
     assert (await _so_trong_csdl(sid), (await lan_xet(sid))[1]) == ([], 3)
 
 
@@ -371,12 +373,12 @@ async def _hoc_vu_con_hop_le(d) -> int:
 
 
 #: học vụ gốc gửi kèm một dòng theo tên → số lưu theo học vụ, hay theo tên
-HOC_VU_GOC = [(_hoc_vu_khong_co, False), (_hoc_vu_nam_khac, False), (_hoc_vu_da_xoa, True), (_hoc_vu_con_hop_le, True)]
+HOC_VU_GOC = [(_hoc_vu_khong_co, False), (_hoc_vu_nam_khac, True), (_hoc_vu_da_xoa, True), (_hoc_vu_con_hop_le, True)]
 
 
 @pytest.mark.parametrize("hoc_vu, theo_hoc_vu", HOC_VU_GOC, ids=[v.__name__.strip("_") for v, _ in HOC_VU_GOC])
-async def test_dong_tren_giay_co_hoc_vu_goc_thi_luu_theo_hoc_vu_khong_dung_duoc_thi_theo_ten(client, admin_token_headers, d, hoc_vu, theo_hoc_vu):
-    """Ngành vừa được khôi phục thì số vào thẳng ô của ngành. Học vụ gốc không còn dùng được thì lưu theo tên chứ không từ chối: từ chối là
+async def test_dong_tren_giay_co_hoc_vu_goc_thi_luu_theo_hoc_vu_khong_con_hoc_vu_thi_theo_ten(client, admin_token_headers, d, hoc_vu, theo_hoc_vu):
+    """Ngành vừa được khôi phục thì số vào thẳng ô của ngành. Học vụ gốc không còn trong CSDL thì lưu theo tên chứ không từ chối: từ chối là
     mất số người ta vừa gõ."""
     h = admin_token_headers
     sid = await dung(client, h, d, d["em"], kiem=False, **QUYET_DINH_CU)
@@ -394,6 +396,21 @@ async def test_hoc_vu_dang_luu_so_ma_doi_sang_nam_khac_thi_luu_lai_van_theo_hoc_
     assert [(p["from_removed_major"], p["offering_academic_info_id"]) for p in man["paper_only"]] == [(True, d["ai"]["oto_lt"])]
     ok(await luu_so(client, h, sid, **nhu_man(man)))
     assert await _so_trong_csdl(sid) == [(d["ai"]["oto_lt"], None, 4)]
+
+
+async def test_hai_nguoi_cung_go_so_cho_nganh_vua_doi_nam_thi_van_la_mot_so(client, admin_token_headers, d):
+    """Cả hai mở màn lúc ngành còn hợp lệ và chưa có số. Người thứ nhất lưu số ở dòng trên giấy, người thứ hai đè lên: màn của họ nối được
+    vào đúng dòng ấy vì số vẫn mang học vụ gốc."""
+    h = admin_token_headers
+    sid = await dung(client, h, d, d["em"], kiem=False, **QUYET_DINH_CU)
+    nganh, ban = await _hoc_vu_nam_khac(d), await phien_ban(sid)
+    loi(await luu_so(client, h, sid, hoc_vu={nganh: 12}, version=ban), 400, "VALIDATION_ERROR", "review_cap_bad_member")
+    mot = ok(await luu_so(client, h, sid, theo_ten=[("Ô tô liên thông", 12, nganh)], version=ban))
+    loi(await luu_so(client, h, sid, hoc_vu={nganh: 12}, version=ban), 409, "REVIEW_SESSION_STALE")
+    (dong,) = (await so_giay(client, h, sid))["paper_only"]
+    assert (dong["offering_academic_info_id"], dong["max_admissions"], mot["totals"]["paper_total"]) == (nganh, 12, 12)
+    hai = ok(await luu_so(client, h, sid, theo_ten=[(dong["major_label"], 12, nganh)]))
+    assert (hai["totals"]["paper_total"], await _so_trong_csdl(sid)) == (12, [(nganh, None, 12)])
 
 
 async def test_ten_dien_san_trung_ten_da_ghi_tay_thi_man_van_luu_lai_duoc(client, admin_token_headers, d):

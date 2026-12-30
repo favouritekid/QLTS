@@ -123,8 +123,13 @@ class BlockerEntry:
 _RAISE_CEILING = (
     "Admin nâng trần ở Bảng chỉ tiêu năm. Bảng đang khoá thì mở khoá hết các lần xét đang khoá của năm, rồi mở khoá bảng."
 )
-#: Lối ra khi nhóm đã vượt trần từ trước lần xét này: bớt em không gỡ được, nên người gỡ là Admin chứ không phải Ban thư ký.
+#: Hai lối ra của nhóm vượt trần mà người gỡ là Admin chứ không phải Ban thư ký. Một: nhóm đã vượt từ trước lần xét này.
 NEXT_STEP_GROUP_ALREADY_OVER = "Nhóm đã vượt trần từ trước lần này, bớt hết em cũng chưa đủ. " + _RAISE_CEILING
+#: Hai: riêng số em Admin cho vào đã vượt chỗ còn lại, mà Ban thư ký không loại được em Admin cho vào (:func:`answer_refusal`).
+NEXT_STEP_GROUP_OVER_BY_ADMIN = (
+    "Số em Admin cho vào nhiều hơn số chỗ còn lại của nhóm, Ban thư ký không loại được các em ấy. Admin bỏ điều chỉnh hoặc loại bớt em. "
+    "Không bớt được thì " + _RAISE_CEILING
+)
 
 #: MỘT bảng cho mọi điều vướng, đúng thứ tự hiển thị. Không mã nào chặn mà thiếu lối ra. ``nobody_admitted`` thôi chặn bước đề xuất khi còn
 #: em dưới sàn (:func:`app.services.admission_review_session_outcome.session_outcome`).
@@ -134,7 +139,7 @@ BLOCKERS: Tuple[BlockerEntry, ...] = (
     BlockerEntry(BLOCK_QUOTA_TABLE_NOT_LOCKED, GROUP_ADMIN, True, True, "Khoá Bảng chỉ tiêu năm."),
     BlockerEntry(
         BLOCK_PROFILE_INELIGIBLE, None, True, True,
-        'Xử lý hồ sơ theo từng lý do rồi kiểm lại, hoặc Ban thư ký chọn "Loại khỏi lần này".',
+        'Xử lý hồ sơ theo từng lý do rồi Admin kiểm lại, hoặc Ban thư ký chọn "Loại khỏi lần này".',
     ),
     BlockerEntry(
         BLOCK_ANSWER_MISSING, GROUP_SECRETARY, True, True, 'Trả lời câu còn thiếu, hoặc chọn "Loại khỏi lần này".',
@@ -142,7 +147,7 @@ BLOCKERS: Tuple[BlockerEntry, ...] = (
     BlockerEntry(BLOCK_ANSWER_STALE, GROUP_SECRETARY, True, True, "Chọn lại, hoặc bỏ lựa chọn cũ."),
     BlockerEntry(
         BLOCK_WAITING_SUPPLEMENT, GROUP_SECRETARY, True, True,
-        'Em đã bổ sung giấy thì kiểm lại rồi chọn lại. Không chờ nữa thì chọn câu khác, hoặc "Loại khỏi lần này".',
+        'Em đã bổ sung giấy: chờ Admin kiểm lại rồi chọn lại. Không đợi em bổ sung nữa: chọn câu khác, hoặc "Loại khỏi lần này".',
     ),
     BlockerEntry(
         BLOCK_NEXT_CHOICE_UNAVAILABLE, GROUP_SECRETARY, True, True,
@@ -198,7 +203,6 @@ BLOCKER_BY_CODE: Mapping[str, BlockerEntry] = {e.code: e for e in BLOCKERS}
 BLOCKER_CODES: Tuple[str, ...] = tuple(e.code for e in BLOCKERS)
 BLOCKS_PROPOSAL: FrozenSet[str] = frozenset(e.code for e in BLOCKERS if e.blocks_proposal)
 BLOCKS_LOCK: FrozenSet[str] = frozenset(e.code for e in BLOCKERS if e.blocks_lock)
-WARNING_CODES: FrozenSet[str] = frozenset(BLOCKER_CODES) - BLOCKS_PROPOSAL - BLOCKS_LOCK
 
 #: Mã riêng của mô-đun này cho ca dữ liệu không đúng hình đã hứa. Không ca nào xảy ra với dòng do máy xét dựng; có mặt để dòng lạ thì vướng.
 ROW_UNEXPLAINED = "row_unexplained"  # dòng không có nguyện vọng cuối mà cũng không nêu lý do nào

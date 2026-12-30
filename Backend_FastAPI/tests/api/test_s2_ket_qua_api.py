@@ -332,6 +332,20 @@ async def test_so_lieu_vao_doi_thi_khong_con_ai_trung_toi_khi_kiem_lai(client, a
     assert (await ket_qua(client, h, sid))["admitted"] >= 2
 
 
+async def test_luot_kiem_da_cu_thi_ban_thu_ky_duoc_bao_cho_admin_kiem_lai(client, admin_user_in_db, d):
+    """Ban thư ký không có quyền chạy kiểm: câu ở nút đang tắt và câu từ chối đều không được bảo họ tự kiểm."""
+    h = await dn(client, admin_user_in_db)
+    sid, a, _ = await tranh_cho(client, h, d)
+    await _doi_diem_san(client, h, d, sid)
+    tk = await dn(client, await ban_thu_ky(client, admin_user_in_db, d))
+    khoi = (await em(client, tk, sid, a))["decision"]
+    nut = {(o["enabled"], o["blocked_text"]) for q in khoi["questions"] for o in q["options"]}
+    da_doi = "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi sau lần kiểm"
+    assert (khoi["can_answer"], nut) == (True, {(False, da_doi + ". Chờ Admin kiểm lại rồi mới chọn được.")})
+    than = loi(await chon(client, tk, sid, a, CHO), 409, "RUN_INPUT_OUTDATED")
+    assert than["detail"] == da_doi + " nên chưa ghi được."
+
+
 async def test_ket_qua_o_danh_sach_chi_tiet_va_bang_tong_la_mot(client, admin_token_headers, d):
     """Ba nơi đọc cùng một luật: không để danh sách báo trúng mà bảng tổng không đếm."""
     h = admin_token_headers
@@ -861,6 +875,28 @@ async def _(b):
     return sid, b.viec(chon, sid, a, LOAI, ly_do=LY_DO)
 
 
+async def _nhom_day_vi_em_admin_cho_vao(b):
+    """Nhóm có một chỗ đã dùng hết, Admin vẫn cho em vào."""
+    await sql("UPDATE admission_quota_group SET ceiling = 1 WHERE id = :g", g=b.d["nhom"]["oto_cd"])
+    await dat_chi_tieu(b.d, 1)
+    await _duyet_kieu_cu(b.d, "oto_cd", "oto_cd")
+    sid, a = await b.dung(SACH)
+    await b.lam(dieu_chinh, sid, a, "admin_add")
+    return sid, a
+
+
+@loi_ra("group_ceiling_exceeded", "admin_bo_dieu_chinh")
+async def _(b):
+    sid, a = await _nhom_day_vi_em_admin_cho_vao(b)
+    return sid, b.viec(bo_dieu_chinh, sid, a)
+
+
+@loi_ra("group_ceiling_exceeded", "admin_loai_ra")
+async def _(b):
+    sid, a = await _nhom_day_vi_em_admin_cho_vao(b)
+    return sid, b.viec(dieu_chinh, sid, a, "admin_remove")
+
+
 @loi_ra("nobody_admitted", "admin_bo_dieu_chinh")
 async def _(b):
     sid, a = await b.dung(SACH)
@@ -964,6 +1000,15 @@ async def test_em_chua_ro_nganh_o_ngoai_danh_sach_thi_noi_ma_ho_so_va_nganh_dang
     assert (muc["cause"], muc["profiles"]) == ("keys_conflict", [
         {"profile_id": pid, "profile_code": "HS-%d-%05d" % (NAM, pid), "note": "Đang ghi ngành %s." % ghi},
     ])
+
+
+async def test_nhom_vuot_tran_vi_em_admin_cho_vao_thi_nguoi_go_la_admin_chu_khong_phai_ban_thu_ky(client, admin_user_in_db, d):
+    h = await dn(client, admin_user_in_db)
+    sid, a = await _nhom_day_vi_em_admin_cho_vao(Ban(client, h, d))
+    (muc,) = [x for x in (await ket_qua(client, h, sid))["blockers"] if x["code"] == "group_ceiling_exceeded"]
+    assert (muc["owner_group_label"], muc["next_step"]) == ("Admin", luat.NEXT_STEP_GROUP_OVER_BY_ADMIN)
+    tk = await dn(client, await ban_thu_ky(client, admin_user_in_db, d))
+    loi(await chon(client, tk, sid, a, LOAI, ly_do=LY_DO), 400, "VALIDATION_ERROR", "admin_add_in_force")
 
 
 async def _nang_tran(client, h, nhom: int, tran: int):
