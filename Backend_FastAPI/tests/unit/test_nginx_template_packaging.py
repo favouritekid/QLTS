@@ -7652,6 +7652,27 @@ def test_khoi_phuc_mat_cua_so_roi_co_nguoi_mo_bang_thi_ghi_moi_khong_mat(tmp_pat
 
 
 @_can_bash_va_git
+@pytest.mark.parametrize("hong", ["treo", "phien-9999-commit", "phien-26-treo"], ids=["docker-treo", "phien-chay-mai", "docker-treo-sat-han"])
+def test_khoi_phuc_hoi_lai_khong_qua_5_phut_nhu_da_hua(tmp_path, hong):
+    """Docker treo mà câu hỏi không có hạn, hay có hạn quá dài, thì người trực ngồi trước một màn hình đứng im trong lúc ứng dụng đang dừng.
+    Câu hỏi tốn 13 giây, nghỉ 5 giây: câu thứ 14 bắt đầu ở giây 234, muộn nhất có thể, và Docker treo đúng ở nó."""
+    may = _MayCsdl(tmp_path)
+    kq = may.go(may.doi_soat(), hong=hong, gia_hoi=13)
+    assert _ket_khoi_phuc(kq) == "chua-biet" and "tối đa 5 phút" in kq.stderr, _ra(kq)
+    xong = int(_doc(tmp_path / "luc-xong"))
+    if hong == "phien-26-treo":
+        assert _doc(tmp_path / "hoi").splitlines()[-1] == f"{xong + 234} treo", _doc(tmp_path / "hoi")
+    assert 230 <= int(_doc(tmp_path / "gio")) - xong <= 300, f"hỏi mất {int(_doc(tmp_path / 'gio')) - xong} giây"
+
+
+def test_khoi_phuc_cac_han_gio_cong_lai_khong_qua_5_phut():
+    """Lần hỏi cuối bắt đầu muộn nhất ASK_PAUSE giây sau ASK_UNTIL, rồi nó chạy hết hạn và còn lì thêm ASK_GRACE giây."""
+    han = {ten: int(so) for ten, so in re.findall(r"(?m)^(ASK_[A-Z]+)=(\d+) ", _doc(_RESTORE_DB))}
+    assert han.keys() == {"ASK_LIMIT", "ASK_GRACE", "ASK_PAUSE", "ASK_UNTIL"}, han
+    assert 230 <= sum(han.values()) <= 300, han
+
+
+@_can_bash_va_git
 @pytest.mark.parametrize("lenh", ["check", "restore", "status"])
 def test_khoi_phuc_docker_treo_tu_dau_thi_dung_som_va_moi_lenh_deu_co_han(tmp_path, lenh):
     """Lệnh treo mà không có hạn thì cửa sổ đóng rồi nó vẫn giữ khoá, không lượt nào sau đó chạy được."""
