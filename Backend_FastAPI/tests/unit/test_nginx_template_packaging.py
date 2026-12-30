@@ -6094,7 +6094,24 @@ esac
 trang="${!#}"; trang="${trang##*/}"
 [ ! -e "$GOC/hong/dut-$trang" ] || { printf 200; exit 18; }
 grep -q '^running ' "$MAY/nginx" || { printf 000; exit 7; }
-if [ ! -e "$GOC/hong/502-$trang" ] && [ -e "$MAY/nginx-biet-dia-chi" ]; then printf 200; else printf 502; fi
+if [ -e "$GOC/hong/502-$trang" ] || [ ! -e "$MAY/nginx-biet-dia-chi" ]; then printf 502; exit; fi
+# Ở trang này ứng dụng tự hỏi ba phần nó cần, trả lời xong mới có dịch vụ khởi động lại hay chết (`doi-luc-hoi-ung-dung`). `mat-mang-…`:
+# container vẫn chạy, hỏi ngay trong nó vẫn trả lời, mà ứng dụng không tới được. `tre-celery-worker`: còn mấy lần nữa nó trả lời chậm quá.
+if [ "$trang" = detailed ]; then
+    than='{"api":{"status":"up"}' ma=200
+    read -r tre 2>/dev/null < "$GOC/hong/tre-celery-worker" && [ "$tre" -gt 0 ] && echo $((tre - 1)) > "$GOC/hong/tre-celery-worker" || tre=0
+    for s in postgres:database redis:redis_cache celery-worker:celery_broker; do
+        tt=up
+        if ! grep -q '^running ' "$MAY/${s%:*}" || [ -e "$GOC/hong/mat-mang-${s%:*}" ] || [ -e "$GOC/hong/khong-khoe-${s%:*}" ]; then tt=down; fi
+        case "$s $tre$than" in celery*' 0'*'"redis_cache":{"status":"up"}'*) ;; celery*) tt=down ;; esac
+        [ "$tt" = up ] || ma=503
+        than+=",\"${s#*:}\":{\"status\":\"$tt\"}"
+    done
+    printf '%s}%s' "$than" "$ma"
+    if [ -s "$MAY/da-do" ] && read -r s ket 2>/dev/null < "$GOC/hong/doi-luc-hoi-ung-dung"; then sed -i "s/^running/$ket/" "$MAY/$s"; fi
+    exit
+fi
+printf 200
 # Ngay sau khi trang cuối của phép đo trang web trả lời xong, lúc mọi dịch vụ đã được thấy là chạy liền đủ lâu: dịch vụ ghi trong tệp thứ
 # nhất khởi động lại (`running`) hay chết hẳn (`exited`), CSDL ghi trong tệp thứ hai vẫn chạy mà thôi trả lời, hay chỉ đáp câu ghi kèm.
 if [ "$trang" = login ] && [ -s "$MAY/da-do" ]; then
@@ -6140,7 +6157,6 @@ case "$*" in
     # và tên CSDL chỉ có trong container.
     "$D exec -T redis redis-cli ping" | "$D exec -T postgres sh -c "*)
         s="${10}"
-        if [ -s "$MAY/da-do" ] && read -r khac ket 2>/dev/null < "$GOC/hong/doi-luc-hoi-csdl"; then sed -i "s/^running/$ket/" "$MAY/$khac"; fi
         ! rm "$MAY/vua-bat-$s" 2>/dev/null && [ "$(cat "$MAY/$s")" = "running goc" ] || { echo "giả: $s chưa chạy" >&2; exit 1; }
         [ ! -e "$GOC/hong/khong-khoe-$s" ] || { cat "$GOC/hong/khong-khoe-$s"; [ -s "$GOC/hong/khong-khoe-$s" ]; exit; }
         if [ "$s" = redis ]; then echo PONG; else POSTGRES_USER=nguoi-dung POSTGRES_DB=kho-du-lieu bash "${@:12}"; fi ;;
@@ -6287,13 +6303,13 @@ class _MayGia:
 
     def dat_script(self, **han: int) -> None:
         """Chép script thật vào máy giả. `han`: hạn giờ (giây) thay cho hằng cùng tên, để ca kiểm không phải đợi 15 phút. Ca nào không
-        nói tới STEADY thì không đợi dịch vụ chạy liền."""
+        nói tới STEADY thì không đợi dịch vụ chạy liền, không nói tới READY_LIMIT thì chỉ hỏi ứng dụng một lần."""
         script = _doc(_GOC / "scripts" / "rollback-keep-data.sh")
         for that, gia in _DUONG_MAY_CHU.items():
             assert that in script, f"script không còn nhắc {that} — phép đổi đường dẫn của ca này đã mù"
             script = script.replace(that, (self.goc / gia).as_posix())
         self.steady = han.get("STEADY", 0)
-        for ten, giay in {"STEADY": 0, **han}.items():
+        for ten, giay in {"STEADY": 0, "READY_LIMIT": 0, **han}.items():
             script, so = re.subn(rf"(?m)^{ten}=\d+", f"{ten}={giay}", script)
             assert so == 1, f"script có {so} dòng đặt {ten}"
         _ghi_tep(self.repo / "scripts" / "rollback-keep-data.sh", script)
@@ -7342,7 +7358,14 @@ awk -v dao=$((n % 2)) '/^\\(un)?restrict / { next } /^COPY / { bang = 1; k = 0; 
     bang { dong[k++] = $0; next } { print }' "csdl/$PGDATABASE/sql"
 [ "$HONG" != chup ] || exit 1
 [ "$HONG" != mat-cua-so ] || kill -9 0
-[ "$HONG" != ghi-luc-do ] || [ -e khoa-bang ] || { sed -i '/^COPY public.lead /a 9\tXen\t\\N\t\\N' "csdl/$PGDATABASE/sql"; : > ghi-chen; }""",
+[ "$HONG" != ghi-luc-do ] || grep -qsx lead khoa-bang || { sed -i '/^COPY public.lead /a 9\tXen\t\\N\t\\N' "csdl/$PGDATABASE/sql"; : > ghi-chen; }
+# Lượt khôi phục vừa đọc bản sao, vừa đo xong CSDL: có người thay tệp bản sao, hay một phiên khác tạo thêm một bảng.
+if [ -e da-giu ]; then
+    case "$HONG" in
+        thay-ban-sao) mv ban-sao-khac "$BAN_SAO" ;;
+        them-bang) sed -i '1i COPY public.ghi_chu (id, noi_dung) FROM stdin;\n1\tXen\n\\.' "csdl/$PGDATABASE/sql" ;;
+    esac
+fi""",
     "bin-pg/pg_restore": r"""[ "$*" = "-f - --no-owner --no-acl" ] || exit 64
 IFS= read -r dau; [ "$dau" = PGDMP ] || { echo "pg_restore: error: input file does not appear to be a valid archive" >&2; exit 1; }
 read -r n 2> /dev/null < "$MAY/lan-doc"; echo $((n + 1)) > "$MAY/lan-doc"
@@ -7363,6 +7386,17 @@ nhip() {
     case "$ket" in commit) commit ;; khac) printf restore-db-khac > "$D/dau" ;; treo) : > treo ;; esac
 }
 bam() { local x; x=$(printf %s "$1" | md5sum); echo "${x%% *}"; }
+cac_bang() { sed -n 's/^COPY public\.\([^ ]*\) .*/\1/p' "$D/sql"; }
+# Hai khối này phải đúng nguyên văn: đổi một chữ là có khi sót một bảng, nên coi như không có. Chúng làm được gì trên PostgreSQL thật thì
+# test_deploy_van_tay_luoc_do_sql.py đo.
+GIU="    PERFORM set_config('restore_db.seen', ARRAY(SELECT oid FROM pg_class)::text, true);
+    FOR t IN SELECT oid FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p') LOOP
+        EXECUTE 'LOCK TABLE ' || t || ' IN SHARE ROW EXCLUSIVE MODE';
+    END LOOP;"
+SO="DROP SCHEMA public CASCADE; CREATE SCHEMA public;
+DO \$\$ DECLARE seen oid[] := current_setting('restore_db.seen'); BEGIN
+    IF EXISTS (SELECT FROM pg_locks WHERE pid = pg_backend_pid() AND mode = 'AccessExclusiveLock' AND relation <> ALL (seen)) THEN
+        RAISE EXCEPTION '"
 DAU="md5(coalesce(shobj_description(oid, 'pg_database'), ''))" CSDL="FROM pg_database WHERE datname = current_database()"
 case "$PGUSER $*" in
     "qlts -X -q -v ON_ERROR_STOP=1")
@@ -7371,10 +7405,11 @@ case "$PGUSER $*" in
         while IFS= read -r dong && [[ "$dong" != "SET application_name = '"* ]]; do mo+="$dong"$'\n'; done
         [ "$HONG" != bi-giu ] || { : > khong-giu; echo "ERROR:  canceling statement due to lock timeout" >&2; exit 3; }
         [[ "$PGAPPNAME" == restore-db-* ]] || { : > khong-giu; echo "lượt khác không nhận ra được phiên tên '$PGAPPNAME'" >&2; exit 64; }
-        [[ "$mo" != *"lock_timeout"*"BEGIN;"*"LOCK TABLE "*" IN SHARE ROW EXCLUSIVE MODE'"* ]] || : > khoa-bang
+        [[ "$mo" != *"lock_timeout"*"BEGIN;"*"$GIU"* ]] || cac_bang > khoa-bang
         dong=${dong#*\'}; echo "$PGAPPNAME ${dong%\';}" > da-giu
         dong=${mo#*idle_in_transaction_session_timeout = \'}; echo "${dong%%s\'*} phien-giu-bang" >> han
         cat > nhan
+        if [[ "$(< nhan)" == *"$SO"* ]] && cac_bang | grep -qvxFf khoa-bang; then echo "ERROR:  có bảng vừa được tạo" >&2; exit 3; fi
         [[ "$mo" == *"BEGIN;"* ]] || ! grep -q "^DROP SCHEMA" nhan || : > "$D/sql"  # không có giao dịch thì gỡ là mất ngay
         case "$HONG" in
             sql) exit 3 ;;
@@ -7448,7 +7483,7 @@ class _MayCsdl:
     def go(self, lenh: str, hong: str = "", gia_hoi: int = 1, **bien) -> subprocess.CompletedProcess:
         return subprocess.run([_BASH, "-c", f'export MAY="$PWD" PATH="$PWD/bin:$PATH"\n{lenh}'], cwd=str(self.goc), capture_output=True, text=True,
                               encoding="utf-8", errors="replace", timeout=120, start_new_session=True,
-                              env={**os.environ, "HONG": hong, "GIA_HOI": str(gia_hoi), **bien})
+                              env={**os.environ, "HONG": hong, "GIA_HOI": str(gia_hoi), "BAN_SAO": self.ban_sao, **bien})
 
     def doi_soat(self, csdl: str = "") -> str:
         """Chạy `check`, trả về đúng dòng lệnh khôi phục mà nó in ra."""
@@ -7708,9 +7743,39 @@ def test_khoi_phuc_ghi_chen_vao_luc_dang_do_lai_khong_mat_im_lang(tmp_path):
 
 
 @_can_bash_va_git
+@pytest.mark.parametrize("ban_sao", [_DUMP, _SQL], ids=["dump", "sql"])
+def test_khoi_phuc_ban_sao_bi_thay_sau_luc_doc_thi_van_nap_dung_thu_da_doi_soat(tmp_path, ban_sao):
+    """Mã khớp rồi mới mở lại tệp để nạp thì tệp có thể đã là một bản sao khác, cùng mốc lược đồ: CSDL nhận thứ chưa ai xem mà vẫn báo xong."""
+    may = _MayCsdl(tmp_path, ban_sao)
+    lenh = may.doi_soat()
+    da_doi_soat = (tmp_path / ban_sao).read_bytes()
+    may.dat_ban_sao({**_CSDL_CU, "lead (id, ten, ghi_chu)": ["1\tNguoi khac\t\\N"]})
+    (tmp_path / ban_sao).rename(tmp_path / "ban-sao-khac")
+    (tmp_path / ban_sao).write_bytes(da_doi_soat)
+    kq = may.go(lenh, hong="thay-ban-sao")
+    assert not (tmp_path / "ban-sao-khac").exists(), "tiền đề sai: chưa ai thay bản sao"
+    assert _ket_khoi_phuc(kq) == "xong" and may.csdl() == _doc_ban_chup(_ban_chup(_CSDL_CU)), _ra(kq)
+
+
+@_can_bash_va_git
+def test_khoi_phuc_bang_vua_duoc_tao_luc_dang_do_thi_khong_go_no(tmp_path):
+    """Khoá chỉ giữ được bảng đã có. Bảng một phiên khác vừa tạo không có trong lần đo nên mã vẫn khớp, mà gỡ lược đồ là gỡ cả nó."""
+    may = _MayCsdl(tmp_path)
+    lenh = may.doi_soat()
+    kq = may.go(lenh, hong="them-bang")
+    co_bang_moi = _doc_ban_chup(_ban_chup({"ghi_chu (id, noi_dung)": ["1\tXen"], **_CSDL_MOI}))
+    assert _ket_khoi_phuc(kq) == "nguyen" and may.csdl() == co_bang_moi, _ra(kq)
+    # Làm theo lời dặn: chạy lại thì bị đòi đối soát lại, và lần ấy kể ra nó.
+    assert _ket_khoi_phuc(may.go(lenh)) == "chua-doi-gi" and may.csdl() == co_bang_moi
+    kq = may.go(f"bash scripts/restore-db.sh check {_DUMP}")
+    assert re.search(r"(?m)^ *1 public\.ghi_chu$", kq.stdout), _ra(kq)
+    assert _ket_khoi_phuc(may.go(kq.stdout.splitlines()[-1])) == "xong" and may.csdl() == _doc_ban_chup(_ban_chup(_CSDL_CU))
+
+
+@_can_bash_va_git
 @pytest.mark.parametrize("ban_sao, hong", [
     pytest.param(_DUMP, "", id="dump-tron"), pytest.param(_SQL, "", id="sql-tron"),
-    pytest.param(_DUMP, "doc-1", id="doc-ban-sao-dut-luc-do"), pytest.param(_DUMP, "doc-2", id="doc-ban-sao-dut-luc-phat-lai"),
+    pytest.param(_DUMP, "doc-1", id="doc-ban-sao-dut-luc-do"), pytest.param(_DUMP, "gui-dut", id="gui-ban-sao-dut-giua-chung"),
     pytest.param(_DUMP, "chup", id="chup-csdl-dut"), pytest.param(_DUMP, "sql", id="csdl-bao-loi"), pytest.param(_DUMP, "bi-giu", id="bang-dang-bi-giu"),
 ])
 def test_khoi_phuc_chi_commit_khi_doc_het_ban_sao(tmp_path, ban_sao, hong):
@@ -7718,8 +7783,13 @@ def test_khoi_phuc_chi_commit_khi_doc_het_ban_sao(tmp_path, ban_sao, hong):
     may = _MayCsdl(tmp_path, ban_sao)
     lenh = may.doi_soat()
     (tmp_path / "lan-doc").unlink(missing_ok=True)
+    if hong == "gui-dut":
+        cat = tmp_path / "bin" / "cat"
+        _ghi_tep(cat, '#!/usr/bin/env bash\n[ "$*" != "-- backups/.restore-db/old.sql" ] || { head -n 12 "$2"; exit 1; }\ncommand -p cat "$@"\n')
+        cat.chmod(0o755)
     kq = may.go(lenh, hong=hong)
-    assert _ket_khoi_phuc(kq) == {"": "xong", "doc-2": "nguyen", "sql": "nguyen"}.get(hong, "chua-doi-gi"), _ra(kq)
+    assert _ket_khoi_phuc(kq) == {"": "xong", "gui-dut": "nguyen", "sql": "nguyen"}.get(hong, "chua-doi-gi"), _ra(kq)
+    assert hong != "gui-dut" or "DROP SCHEMA" in _doc(tmp_path / "nhan"), "tiền đề sai: chưa gửi gì đã đứt"
     assert may.csdl() == _doc_ban_chup(_ban_chup(_CSDL_MOI if hong else _CSDL_CU)), _ra(kq)
     assert may.csdl("qlts_staging") == _doc_ban_chup(_ban_chup(_CSDL_MOI)) and not (tmp_path / "backups/.restore-db").exists()
 
@@ -8015,7 +8085,7 @@ def test_khoi_phuc_moi_lenh_docker_co_dung_han_cua_no(tmp_path):
         han.setdefault(loai[1] if loai else "câu hỏi", []).append(int(so))
     assert set(han.pop("câu hỏi")) == {60}, han
     # Phiên giữ bảng đứng không trong lúc đo, tức một lần chụp rồi một lần đọc bản sao.
-    assert han == {"pg_dump": [900, 900], "pg_restore": [900, 900, 7200], "psql -X -q": [7200], "phien-giu-bang": [1800]}, han
+    assert han == {"pg_dump": [900, 900], "pg_restore": [900, 900], "psql -X -q": [7200], "phien-giu-bang": [1800]}, han
 
 
 @_can_bash_va_git
@@ -8088,6 +8158,7 @@ def _buoc_8_1(ten: str) -> str:
 
 _LENH_GIA_8_1 = {
     "bin/tar": "exit 0",
+    "bin/sync": "exit 0",
     "bin/curl": 'echo "curl ${*: -1}" >> goi',
     "bin/docker": r"""echo "docker $*" >> goi
 case "$*" in
@@ -8268,8 +8339,9 @@ case "$*" in
 esac"""
 
 
-def _lam_step_2(goc: Path, ban_ke: str, cho: str, mat_anh: str = "") -> tuple[subprocess.CompletedProcess, list[str]]:
-    """Dán nguyên Step 2 và Step 2a, chỉ điền tag, với `rollback-preflight.sh` THẬT. `cho`: bản kê đang nằm ở đâu."""
+def _lam_step_2(goc: Path, ban_ke: str, cho: str, mat_anh: str = "", dut_luc_chep: bool = False) -> tuple[subprocess.CompletedProcess, list[str]]:
+    """Dán nguyên Step 2 và Step 2a, chỉ điền tag, với `rollback-preflight.sh` THẬT. `cho`: bản kê đang nằm ở đâu. `dut_luc_chep`: đã làm một lượt,
+    mất cửa sổ lệnh đúng lúc đang chép nó về, nay làm lại."""
     kho = _Kho81(goc)
     sha = _git_8_5(goc, "rev-parse", "HEAD~1")
     kho.ban_ke.unlink()
@@ -8282,9 +8354,19 @@ def _lam_step_2(goc: Path, ban_ke: str, cho: str, mat_anh: str = "") -> tuple[su
     khoi, dong_tag = _buoc_8_1("2") + _buoc_8_1("2a"), "export QLTS_ROLLBACK_TAG=pre-admission-cutover-${DATE} "
     assert khoi.count(dong_tag) == 1
     khoi = khoi.replace(dong_tag, f"export QLTS_ROLLBACK_TAG={_TAG_LUI} ").replace("/opt/qlts-ops/rollback/", "ops/")
-    kq = kho.go(f"exec < <(echo TOKEN-GIA)\n{khoi}", TAG_THAT=_TAG_LUI, MAT_ANH=mat_anh, DOCKER_CONFIG=(goc / "khong-co").as_posix(),
-                QLTS_ROLLBACK_TAG="")
-    return kq, kho.da_goi("docker login", "docker manifest inspect")
+
+    def lam() -> subprocess.CompletedProcess:
+        return kho.go(f"exec < <(echo TOKEN-GIA)\n{khoi}", TAG_THAT=_TAG_LUI, MAT_ANH=mat_anh, DOCKER_CONFIG=(goc / "khong-co").as_posix(),
+                      QLTS_ROLLBACK_TAG="")
+
+    if dut_luc_chep:
+        cp = goc / "bin" / "cp"
+        _ghi_tep(cp, '#!/usr/bin/env bash\ntu="${@: -2:1}" den="${@: -1}"\n[ ! -d "$den" ] || den="$den/${tu##*/}"\nhead -c 40 "$tu" > "$den"; kill -9 "$PPID"\n')
+        cp.chmod(0o755)
+        kq = lam()
+        assert "CUA-SO-CON-SONG" not in kq.stdout and not kho.da_goi(""), _ra(kq)
+        cp.unlink()
+    return lam(), kho.da_goi("docker login", "docker manifest inspect")
 
 
 @_can_bash_va_git
@@ -8296,6 +8378,13 @@ def test_doi_ban_8_1_step_2_anh_chi_co_tren_may_thi_dat_ma_khong_hoi_registry(tm
     kq, registry = _lam_step_2(tmp_path, ban_ke, cho)
     assert "CUA-SO-CON-SONG rc=0" in kq.stdout and "ĐẠT — tài sản rollback sẵn sàng" in kq.stdout and not registry, _ra(kq)
     assert (tmp_path / f"rollback_manifest_{_TAG_LUI}.txt").exists(), "các bước sau đọc bản kê ở chính thư mục này"
+
+
+@_can_bash_va_git
+def test_doi_ban_8_1_step_2_dut_luc_dang_chep_ban_ke_thi_lam_lai_la_duoc(tmp_path):
+    """Bản kê cụt mà nằm đúng tên thì lần sau tưởng đã có, không chép nữa, còn preflight từ chối nó mãi: kẹt ngay giữa lúc đang đóng băng."""
+    kq, _ = _lam_step_2(tmp_path, "luot-deploy-thuong", "ops/{tag}", dut_luc_chep=True)
+    assert "CUA-SO-CON-SONG rc=0" in kq.stdout and "ĐẠT — tài sản rollback sẵn sàng" in kq.stdout, _ra(kq)
 
 
 @_can_bash_va_git
@@ -8693,7 +8782,7 @@ def test_doi_ban_dich_vu_da_dat_khoi_dong_lai_trong_luc_doi_dich_vu_khac_thi_doi
 @pytest.mark.parametrize("lenh", ["to-old", "to-new"])
 @pytest.mark.parametrize("luc, dich_vu, ket", [
     ("do-trang", "celery-worker", "running"), ("do-trang", "nginx", "running"), ("do-trang", "nginx", "exited"), ("do-trang", "redis", "running"),
-    ("do-trang", "postgres", "running"), ("hoi-csdl", "celery-worker", "running"), ("hoi-csdl", "nginx", "exited")])
+    ("do-trang", "postgres", "running"), ("hoi-ung-dung", "celery-worker", "running"), ("hoi-ung-dung", "nginx", "exited")])
 def test_doi_ban_dich_vu_chet_giua_lan_do_cuoi_thi_chua_bao_xong(tmp_path, luc, dich_vu, ket, lenh):
     """Phép đo trước vừa đạt xong thì nó chết: phép đo ấy không nói được gì về nó nữa."""
     may = _may_con_phai_doi_ban(tmp_path, lenh, STEADY=5)
@@ -8709,16 +8798,37 @@ def test_doi_ban_dich_vu_chet_giua_lan_do_cuoi_thi_chua_bao_xong(tmp_path, luc, 
 
 @_can_bash_va_git
 @pytest.mark.parametrize("lenh", ["to-old", "to-new"])
-@_CSDL_KHONG_DAP
-def test_doi_ban_csdl_thoi_tra_loi_sau_phep_do_trang_web_thi_chua_bao_xong(tmp_path, dich_vu, dap, lenh):
-    """Container vẫn chạy, `/health` và `/login` vẫn 200 vì không hỏi CSDL, còn Docker thì gần một phút nữa mới biết."""
+@pytest.mark.parametrize("cho, cach, ra", [
+    # Nó thôi trả lời ngay sau khi trang web vừa được đo xong.
+    pytest.param("im-luc-do-trang", "postgres \n", '"database":{"status":"down"}', id="postgres-treo"),
+    pytest.param("im-luc-do-trang", "redis \n", '"redis_cache":{"status":"down"}', id="redis-treo"),
+    pytest.param("im-luc-do-trang", "redis LOADING Redis is loading the dataset in memory\n", '"redis_cache":{"status":"down"}', id="redis-dang-nap-du-lieu"),
+    # Hỏi ngay trong container thì vẫn trả lời.
+    pytest.param("mat-mang-postgres", "", '"database":{"status":"down"}', id="postgres-dut-khoi-mang"),
+    pytest.param("mat-mang-redis", "", '"redis_cache":{"status":"down"}', id="redis-dut-khoi-mang"),
+    pytest.param("mat-mang-celery-worker", "", '"celery_broker":{"status":"down"}', id="celery-worker-dut-khoi-mang"),
+    pytest.param("502-detailed", "", "ra 502", id="khong-toi-duoc-backend"),
+    pytest.param("dut-detailed", "", "ra 200", id="dut-khi-dang-tra-loi"),
+])
+def test_doi_ban_ung_dung_chua_toi_duoc_phan_nao_thi_chua_bao_xong(tmp_path, cho, cach, ra, lenh):
+    """Container nào cũng đang chạy, `/health` và `/login` vẫn 200 vì không hỏi tới phần ấy, còn Docker thì không biết, hay gần một phút nữa mới biết."""
     may = _may_con_phai_doi_ban(tmp_path, lenh)
-    may.hong("im-luc-do-trang", f"{dich_vu} {dap}\n")
+    may.hong(cho, cach)
     kq = may.chay(lenh)
-    assert kq.returncode != 0 and "HOÀN TẤT" not in kq.stdout and f"DỪNG: {dich_vu} không trả lời được" in kq.stderr, _ra(kq)
+    assert kq.returncode != 0 and "HOÀN TẤT" not in kq.stdout, _ra(kq)
+    assert re.search(rf"DỪNG: ứng dụng chưa tới được đủ postgres, redis và celery-worker: /health/detailed .*{re.escape(ra)}", kq.stderr), _ra(kq)
     may.het_hong()
     _phai_dat(may, lenh)
     assert may.goi == [], "không còn gì phải đổi, chỉ còn phải đo lại"
+
+
+@_can_bash_va_git
+def test_doi_ban_celery_worker_tra_loi_cham_vai_lan_thi_hoi_lai_chu_khong_bao_do(tmp_path):
+    """Ứng dụng chỉ đợi celery-worker một giây, mà nó đang bận thì trả lời chậm hơn thế: báo đỏ ngay là đỏ oan giữa lúc lùi bản."""
+    may = _may_con_phai_doi_ban(tmp_path, "to-old", READY_LIMIT=60)
+    may.hong("tre-celery-worker", "2\n")
+    _phai_dat(may, "to-old")
+    assert _doc(tmp_path / "hong" / "tre-celery-worker") == "0\n", "tiền đề sai: nó chưa trả lời chậm lần nào"
 
 
 # Hỏi CSDL không được mà nói tới khôi phục thì phải nói rõ ai mới được khôi phục: làm theo khi nó đang lành là mất dữ liệu.
@@ -8851,7 +8961,7 @@ def test_muc_8_5_loi_bao_nao_duoc_giai_thich_cung_la_loi_script_dang_in():
     script = _doc(_GOC / "scripts" / "rollback-keep-data.sh")
     script = script.replace("$STEADY", re.search(r"(?m)^STEADY=(\d+)", script)[1])
     loi = re.findall(r"(?m)^- (?:Báo|`to-new` báo)[^`\n]*`([^`]+)` ⇒", _muc_8_5())
-    assert len(loi) == 13, loi
+    assert len(loi) == 14, loi
     la = [c for c in loi if not re.search(".*".join(re.escape(k) for k in c.split("…")), script)]
     assert not la, f"script không in câu nào như vậy: {la}"
     deploy = _doc(_GOC / "scripts" / "deploy.sh")

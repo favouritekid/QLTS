@@ -97,7 +97,7 @@ writers_stopped() {
 # plain <bản sao>: nội dung SQL của nó. Tệp .sql bị cụt vẫn chạy được như một tệp SQL, nên phải thấy dòng cuối của pg_dump.
 plain() {
     case "$1" in
-        *.dump) LIMIT=${LIMIT:-$DUMP_LIMIT} in_postgres pg_restore -f - --no-owner --no-acl < "$1" ;;
+        *.dump) LIMIT=$DUMP_LIMIT in_postgres pg_restore -f - --no-owner --no-acl < "$1" ;;
         *.sql) { [[ "$(tail -n 10 -- "$1")" == *"PostgreSQL database dump complete"* ]] || { echo "$1 bị cụt" >&2; false; }; } && cat -- "$1" ;;
         *) echo "chỉ nhận bản sao .dump hay .sql: $1" >&2; false ;;
     esac
@@ -116,8 +116,10 @@ rows() {
         }' | sort -S 256M -T "$WORK" > "$WORK/$1.rows" && sort -o "$WORK/$1.columns" "$WORK/$1.columns"
 }
 
+# read_backup: đọc bản sao ĐÚNG MỘT LẦN, ra $WORK/old.sql. Mã xác nhận tính từ tệp ấy, và chính nó được nạp: đọc lại bản sao lúc nạp thì
+# nó bị thay ở giữa là CSDL nhận một thứ chưa ai đối soát.
 read_backup() {
-    plain "$BACKUP" | rows old || return 1
+    plain "$BACKUP" > "$WORK/old.sql" && rows old < "$WORK/old.sql" || return 1
     [ -s "$WORK/old.columns" ] || { echo "không thấy bảng nào trong $BACKUP" >&2; return 1; }
 }
 
@@ -217,12 +219,16 @@ unchanged() {
 
 # replay: mọi thứ gửi cho psql, trong MỘT giao dịch, nên lỗi hay đứt trước COMMIT thì CSDL vẫn nguyên như trước. Giữ mọi bảng rồi
 # mới đo: từ lúc đo tới lúc COMMIT không ai ghi chen vào được. $WORK/stage là chỗ nó đang làm: chưa tới `send` thì chưa đổi gì.
+#
+# Chỉ giữ được bảng đã có lúc ấy. Bảng mà phiên khác tạo sau đó không có trong lần đo, mà gỡ lược đồ là gỡ cả nó. Nên gỡ xong thì so: thứ
+# vừa bị gỡ phải đã có từ trước lúc giữ bảng, không thì huỷ cả giao dịch.
 replay() {
     local deadline
     echo lock > "$WORK/stage"
     cat << SQL
 SET client_min_messages = warning; SET lock_timeout = '${LOCK_LIMIT}s'; SET idle_in_transaction_session_timeout = '$((2 * DUMP_LIMIT))s'; BEGIN;
 DO \$\$ DECLARE t regclass; BEGIN
+    PERFORM set_config('restore_db.seen', ARRAY(SELECT oid FROM pg_class)::text, true);
     FOR t IN SELECT oid FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p') LOOP
         EXECUTE 'LOCK TABLE ' || t || ' IN SHARE ROW EXCLUSIVE MODE';
     END LOOP;
@@ -237,9 +243,15 @@ SQL
     echo measure > "$WORK/stage" && { read_backup && measure "$WORK/now.sql"; } >&2 || return 1
     [ "$CODE" = "$WANT" ] || { echo changed > "$WORK/stage"; return 1; }
     save_state "$(version old)" && echo send > "$WORK/stage" || return 1
-    echo 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;'
-    # Lần đọc này phải đợi psql nạp, nên hạn của nó là hạn của cả lượt.
-    LIMIT=$RESTORE_LIMIT plain "$BACKUP" && echo "COMMENT ON DATABASE \"$DB\" IS '$RUN'; COMMIT;"
+    cat << 'SQL'
+DROP SCHEMA public CASCADE; CREATE SCHEMA public;
+DO $$ DECLARE seen oid[] := current_setting('restore_db.seen'); BEGIN
+    IF EXISTS (SELECT FROM pg_locks WHERE pid = pg_backend_pid() AND mode = 'AccessExclusiveLock' AND relation <> ALL (seen)) THEN
+        RAISE EXCEPTION 'có bảng vừa được tạo trong lúc khôi phục, lần check chưa kể tới nó: chạy lại check';
+    END IF;
+END $$;
+SQL
+    cat -- "$WORK/old.sql" && echo "COMMENT ON DATABASE \"$DB\" IS '$RUN'; COMMIT;"
 }
 
 ACTION="${1:-}" BACKUP="${2:-}" WANT="" NAME="" LIMIT="" # LIMIT: đừng lấy của cửa sổ lệnh

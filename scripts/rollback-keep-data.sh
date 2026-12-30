@@ -35,6 +35,7 @@ STEP_GRACE=60   # từ TERM tới KILL, để script con kịp dọn thứ nó d
 DOCKER_LIMIT=60 # giây cho một lệnh Docker gọi thẳng ở đây
 STEADY=30       # giây một dịch vụ phải chạy liền thì mới tính là đã lên
 DB_LIMIT=300    # giây đợi postgres và redis trả lời
+READY_LIMIT=120 # giây đợi ứng dụng tới được cả hai và celery-worker
 
 OPS=/opt/qlts-ops/rollback
 LOCK=/run/lock/qlts-deploy.lock
@@ -323,13 +324,26 @@ ask_postgres() {
     "${COMPOSE[@]}" exec -T postgres sh -c 'psql -X -A -t -U "${POSTGRES_USER:-qlts}" -d "${POSTGRES_DB:-qlts_production}" -c "$1"' sh "$1"
 }
 
-# redis và postgres trả lời ngay lúc này không. Không đọc `State.Health`: Docker hỏi 10 giây một lần, sai năm lần liền mới đổi, nên nó trễ
-# tới gần một phút. redis đang nạp dữ liệu hay không ghi được xuống đĩa thì trả lời câu khác `PONG`, mà `redis-cli` vẫn thoát 0.
+# redis và postgres trả lời ngay lúc này không, chỉ để đợi chúng trước khi đổi bản: ứng dụng có tới được chúng không thì `app_ready` mới biết.
+# Không đọc `State.Health`: Docker hỏi 10 giây một lần, sai năm lần liền mới đổi, nên nó trễ tới gần một phút. redis đang nạp dữ liệu hay
+# không ghi được xuống đĩa thì trả lời câu khác `PONG`, mà `redis-cli` vẫn thoát 0.
 databases_answer() {
     WHY="redis không trả lời được, xem \`docker logs\` của nó"
     [ "$("${COMPOSE[@]}" exec -T redis redis-cli ping)" = PONG ] || return 1
     WHY="postgres không trả lời được, xem \`docker logs\` của nó"
     [ "$(ask_postgres "SELECT 1")" = 1 ]
+}
+
+# Ứng dụng có tới được postgres, redis và celery-worker không. Phải hỏi chính nó: redis đứt khỏi mạng của cụm thì hỏi trong container của
+# nó vẫn ra PONG, còn `/health` và `/login` không hỏi tới nó. `/health/detailed` chỉ ra 200 khi cả ba trả lời, và bản nào lùi về được cũng
+# có đường ấy. Nó đợi celery-worker đúng một giây, nên trượt một lần chưa nói lên gì: hỏi lại, có hạn.
+app_ready() {
+    local answer deadline=$((SECONDS + READY_LIMIT))
+    until answer=$(curl -s -m 20 -w '%{http_code}' --resolve "$DOMAIN:443:127.0.0.1" "https://$DOMAIN/health/detailed") && [ "${answer: -3}" = 200 ]; do
+        WHY="ứng dụng chưa tới được đủ postgres, redis và celery-worker: /health/detailed ra ${answer:0:300}"
+        [ "$SECONDS" -lt "$deadline" ] || return 1
+        sleep 2
+    done
 }
 
 # Container đã tạo mà chưa chạy: Compose bị ngắt giữa lúc thay container thì để lại một cái như thế. Lần sau Compose 5.8.1 giữ
@@ -541,6 +555,6 @@ else
         switch_to "$NEW_TAG" "$NEW_MANIFEST"
     fi
 fi
-# Đo lại lần cuối: đo trang web và hỏi hai CSDL mất một lúc, một dịch vụ khởi động lại đúng lúc ấy thì chưa phải là xong.
-settled && at_target && databases_answer && steady_now || stop "$WHY"
+# Đo lại lần cuối: đo trang web và đợi ứng dụng mất một lúc, một dịch vụ khởi động lại đúng lúc ấy thì chưa phải là xong.
+settled && at_target && app_ready && steady_now || stop "$WHY"
 echo "HOÀN TẤT: trang web đang chạy trọn bản $TARGET"
