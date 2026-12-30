@@ -494,7 +494,13 @@ khoá, đo, rồi mới thay) → GO hậu kiểm (bên dưới). Quãng Step 8 
 lùi ứng dụng theo §8.1, lùi nginx theo §8.1 Step 5b, không điều cấm trình tự nào. Khoá ở lại `.env.production` sau khi
 lùi: vô hại (ảnh cũ bỏ qua biến lạ, nginx cũ không dùng nó).
 
-**Xoay khoá** (khi nghi lộ, hoặc khi owner muốn; mỗi bước một GO):
+**Xoay khoá** (khi nghi lộ, hoặc khi owner muốn; mỗi bước một GO). Giữ khoá deploy trước, rồi làm mọi bước trong chính cửa sổ lệnh
+ấy, xong thì `exec 9>&-`. Sửa tệp đúng lúc một lượt deploy đang chạy thì backend nhận khoá mới, còn nginx nhận khoá cũ mà lượt ấy
+đã nạp.
+
+```bash
+{ [ /proc/self/fd/9 -ef /run/lock/qlts-deploy.lock ] || exec 9>>/run/lock/qlts-deploy.lock; } && flock -n 9 || { echo "Khoá deploy đang bận: có lượt deploy hoặc đổi bản khác đang chạy. Chờ nó xong — DỪNG"; exit 1; }
+```
 
 1. Sao lưu như GO-K (`cp -p` + `cmp`).
 2. Đọc → biến đổi → ghi tệp tạm → `mv` (không `sed -i` mù trên tệp bí mật). Khoá mới đi qua MÔI TRƯỜNG của `awk`,
@@ -701,6 +707,8 @@ T+3:00   Manual run backfill scripts theo PLAN Phần 4 + 5b:
 T+3:15   **Restart backend container** để fleet-wide reload Casbin enforcer
          (T0-5 endpoint reload chỉ tác động 1 Gunicorn worker — KHÔNG đủ
           cho multi-worker production; cần lifespan re-load mọi worker).
+         Giữ khoá deploy TRƯỚC khi sửa `.env.production`, rồi làm cả mục này trong chính cửa sổ lệnh ấy, xong thì `exec 9>&-`:
+           { [ /proc/self/fd/9 -ef /run/lock/qlts-deploy.lock ] || exec 9>>/run/lock/qlts-deploy.lock; } && flock -n 9 || { echo "Khoá deploy đang bận: có lượt deploy hoặc đổi bản khác đang chạy. Chờ nó xong — DỪNG"; exit 1; }
          Giữ 2 cutover env flags để tránh re-trigger auto-migration / sync,
          FLIP RUN_CASBIN_LOAD_ON_STARTUP về true (hoặc unset) cho lifespan
          load_policy() đọc casbin_rule đã backfill ở T+3:00:
@@ -710,7 +718,6 @@ T+3:15   **Restart backend container** để fleet-wide reload Casbin enforcer
          # Đổi ENV, KHÔNG đổi ẢNH (§6.1b "Vì sao `--no-build` + so TAG"): container phải
          # là ảnh deploy.sh đưa lên ở T+1:00 — tag lệch ⇒ DỪNG. Chép NGUYÊN khối, từ `(` tới `)`.
            (
-           { [ /proc/self/fd/9 -ef /run/lock/qlts-deploy.lock ] || exec 9>>/run/lock/qlts-deploy.lock; } && flock -n 9 || { echo "Khoá deploy đang bận: có lượt deploy hoặc đổi bản khác đang chạy. Chờ nó xong — DỪNG"; exit 1; }
            TRUOC_BE=$(docker inspect -f '{{.Image}}' qlts-backend-1) \
                || { echo "DUNG LAI: không đọc được ảnh của backend đang chạy."; exit 1; }
            TAG_BE=$(docker image inspect -f '{{.Id}}' qlts-backend:latest) \

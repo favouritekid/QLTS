@@ -6090,6 +6090,16 @@ def test_so_van_hanh_gat_can_bang_dung_mot_lenh():
     assert not khac, f"mọi nơi trong sổ phải lấy khoá bằng đúng dòng của script: {khac}"
 
 
+def test_so_van_hanh_chi_sua_tep_env_sau_khi_da_giu_khoa():
+    """Một lượt deploy đang chạy đã nạp tệp ấy cho nginx từ trước, còn backend nó dựng thì đọc tệp vừa sửa: hai tầng lên với hai giá
+    trị khác nhau."""
+    so = _doc(_RUNBOOK)
+    xoay_khoa = so.split("\n**Xoay khoá**", 1)[1].split("\n**Hậu kiểm**", 1)[0]
+    dung_lai = so.split("\nT+3:15 ", 1)[1].split("\nT+", 1)[0]
+    for muc, sua in ((xoay_khoa, "mv .env.production.tmp .env.production"), (dung_lai, "RUN_CASBIN_LOAD_ON_STARTUP=true")):
+        assert len(_dong_lay_khoa(muc)) == 1 and muc.index("exec 9>>") < muc.index(sua), muc
+
+
 def test_muc_6_1b_nhac_dung_loi_script_in_ra():
     """Câu trong sổ khác câu script in ra thì người trực dò không thấy, đúng lúc cần nhất."""
     muc = _doc(_RUNBOOK).split("\n### 6.1b. ", 1)[1].split("\n**Vì sao các lệnh quen thuộc", 1)[0]
