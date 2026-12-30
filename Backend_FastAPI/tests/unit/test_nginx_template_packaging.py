@@ -6032,7 +6032,9 @@ mv -T -- "$MARKER.tam" "$MARKER"
     # Kéo về ảnh nền mà `nginx/Dockerfile` được chỉ khai ở `FROM`.
     "nginx-anh-nen.sh": r"""ghi "nginx-anh-nen $1"
 hong anh-nen
-sed -n 's/^FROM //p' "${QLTS_NGINX_DOCKERFILE:-$(dirname "$0")/../nginx/Dockerfile}" >> "$MAY/anh-nen"
+nen=$(sed -n 's/^FROM //p' "${QLTS_NGINX_DOCKERFILE:-$(dirname "$0")/../nginx/Dockerfile}")
+hong "keo-$nen"
+echo "$nen" >> "$MAY/anh-nen"
 """,
     # Như script thật: ảnh được so từng tệp một, cả hai chiều, và chiều ngược cần ảnh nền. Áp thì so với `nginx/` đứng cạnh thư mục
     # `scripts/` chứa nó; `--so-anh` thì so với thư mục được đưa, 10 là LỆCH. Hỏng một phép so: `so-anh-<tên ảnh>`.
@@ -6484,7 +6486,7 @@ def test_doi_ban_ve_tron_ban_cu_roi_ve_tron_ban_moi(tmp_path, chung_nginx):
         _phai_dat(may, lenh)
         # Ảnh nền nginx phải có trước khi thay ứng dụng: thiếu mà tới bước nginx mới biết thì trang web đã mất. nginx được khởi
         # động lại ngay sau khi ứng dụng đổi địa chỉ, không đợi tới bước nginx. Rời bản mới thì so cả ảnh nginx của nó trước khi giữ.
-        assert may.goi == ["so-anh-nginx moi-nginx"] * (lenh == "to-old") + [
+        assert may.goi == ["nginx-anh-nen chuan-bi", "so-anh-nginx moi-nginx"] * (lenh == "to-old") + [
             "preflight", "rollback-up plan", "nginx-anh-nen chuan-bi", f"so-anh-nginx {may.anh[ban]['nginx']}",
             "rollback-up apply --no-deps", "docker restart cid-nginx",
             f"nginx-apply nginx-test.local ghim={may.anh[ban]['nginx']}", "rollback-up apply --no-deps"]
@@ -6510,7 +6512,7 @@ def test_doi_ban_khong_de_bien_la_toi_tay_script_con(tmp_path, cua_so, env_them)
     may = _MayGia(tmp_path)
     _ghi_tep(may.env, _doc(may.env) + env_them)
     kq = may.chay("to-old", **cua_so)
-    assert kq.returncode == 0 and len(may.goi) == 9, f"{may.goi}\n{_ra(kq)}"
+    assert kq.returncode == 0 and len(may.goi) == 10, f"{may.goi}\n{_ra(kq)}"
     assert not [g for g in may.goi if "SÓT:" in g], may.goi
 
 
@@ -6590,7 +6592,7 @@ def test_doi_ban_moi_lenh_docker_va_script_con_deu_co_han():
     assert 'docker() { timeout -k 5 "$DOCKER_LIMIT" docker "$@" < /dev/null; }' in dong, "không còn hàm canh giờ che lệnh docker"
     assert not [d for d in dong if re.search(r"\b(command|env|exec|timeout)\b[^|;&]*\bdocker\b", d) and not d.startswith("docker() {")]
     con = [d for d in dong if re.search(r"\bbash \S*scripts/", d) and "cách dùng" not in d]
-    assert len(con) == 8 and all(re.search(r"\bstep bash \S*scripts/", d) for d in con), con
+    assert len(con) == 9 and all(re.search(r"\bstep bash \S*scripts/", d) for d in con), con
 
 
 _can_khoa_that = pytest.mark.skipif(
@@ -8185,10 +8187,13 @@ def test_doi_ban_anh_nginx_ban_cu_khac_git_thi_khong_doi_dich_vu_nao(tmp_path, d
 
 
 @_can_bash_va_git
+@pytest.mark.parametrize("con_anh_nen", [True, False], ids=["con-anh-nen", "anh-nen-da-bi-don"])
 @pytest.mark.parametrize("phan_sua", _SUA_TAY)
-def test_doi_ban_anh_nginx_ban_moi_khac_git_thi_giu_anh_dung_lai_tu_git(tmp_path, phan_sua):
+def test_doi_ban_anh_nginx_ban_moi_khac_git_thi_giu_anh_dung_lai_tu_git(tmp_path, phan_sua, con_anh_nen):
+    """Thiếu ảnh nền của bản mới thì phép so không thấy được tệp thừa. Giữ nhầm ảnh ấy là `to-new` về sau từ chối chính nó."""
     may = _MayGia(tmp_path)
     _dung_nginx_tu_cay_sua_tay(may, "moi", phan_sua)
+    _ghi_tep(tmp_path / "may" / "anh-nen", "nen-moi\n" * con_anh_nen)
     kq = _phai_dat(may, "to-old")
     assert "phần sửa tay ấy KHÔNG theo sang" in kq.stderr and may.goi.count("compose build nginx") == 1, f"{may.goi}\n{_ra(kq)}"
     may.anh["moi"]["nginx"] = "script-dung-nginx"
@@ -8215,7 +8220,7 @@ def test_doi_ban_anh_nginx_ban_moi_khac_git_ma_khong_dung_lai_duoc_thi_van_lui_d
 @pytest.mark.parametrize("hong", [
     pytest.param(lambda m: m.hong("so-anh-moi-nginx", "do"), id="phep-so-do"),
     pytest.param(lambda m: m.hong(f"lay-nginx-{m.sha['moi']}", "do"), id="git-khong-ra-duoc-cay"),
-    pytest.param(lambda m: _ghi_tep(m.goc / "may" / "anh-nen", ""), id="thieu-anh-nen"),
+    pytest.param(lambda m: [_ghi_tep(m.goc / "may" / "anh-nen", ""), m.hong("keo-nen-moi", "do")], id="khong-keo-lai-duoc-anh-nen"),
 ])
 def test_doi_ban_khong_so_duoc_anh_nginx_ban_moi_thi_van_lui_va_giu_dung_anh_ay(tmp_path, hong):
     """Không so được khác với LỆCH: chưa có gì nói ảnh ấy hỏng, nên không thay nó bằng ảnh khác."""
@@ -8335,7 +8340,7 @@ def test_doi_ban_dut_giua_luc_giu_ban_moi_thi_chua_doi_gi_va_chay_lai_duoc(tmp_p
     may.hong(cho, cach)
     truoc = may.trang_thai()
     kq = may.chay("to-old")
-    assert kq.returncode != 0 and may.goi in ([], ["so-anh-nginx moi-nginx"]) and may.trang_thai() == truoc, _ra(kq)
+    assert kq.returncode != 0 and may.goi in ([], ["nginx-anh-nen chuan-bi", "so-anh-nginx moi-nginx"]) and may.trang_thai() == truoc, _ra(kq)
     assert cach == "chet" or "Lượt này CHƯA đổi gì." in kq.stderr, _ra(kq)
     may.het_hong()
     for lenh in _BAN_CUA_LENH:

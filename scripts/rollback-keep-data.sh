@@ -419,6 +419,7 @@ rebuild_nginx() {
 # ảnh đã mất, vì nó có thể dựng từ cây của một bản khác.
 #
 # Ảnh còn trên máy thì không lỗi nào ở đây được chặn `to-old`: đó là đường cấp cứu. Không so được cũng vẫn giữ ảnh ấy, chỉ báo trước.
+# Phép so cần ảnh nền mới thấy tệp thừa, mà ảnh nền ấy có thể đã bị dọn: lấy lại nó trước, đợi mạng tối đa một phút.
 keep_nginx() {
     local sources="$OPS/$NEW_TAG/nginx-build" rc=0
     rm -rf -- "$sources" && mkdir -- "$sources" && git archive "$NEW_SHA" nginx/ | tar -x -C "$sources" || rc=1
@@ -427,7 +428,10 @@ keep_nginx() {
         [ "$rc" != 0 ] || rebuild_nginx "$sources" || true
         return 0
     fi
-    [ "$rc" != 0 ] || step bash scripts/nginx-apply.sh --so-anh "$image" "$sources/nginx" || rc=$?
+    if [ "$rc" = 0 ]; then
+        QLTS_NGINX_DOCKERFILE="$sources/nginx/Dockerfile" QLTS_NGINX_NEN_NGAN_SACH=60 step bash scripts/nginx-anh-nen.sh chuan-bi || true
+        step bash scripts/nginx-apply.sh --so-anh "$image" "$sources/nginx" || rc=$?
+    fi
     case "$rc" in
         0) ;;
         10)
