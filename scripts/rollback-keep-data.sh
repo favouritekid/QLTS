@@ -324,9 +324,10 @@ ask_postgres() {
     "${COMPOSE[@]}" exec -T postgres sh -c 'psql -X -A -t -U "${POSTGRES_USER:-qlts}" -d "${POSTGRES_DB:-qlts_production}" -c "$1"' sh "$1"
 }
 
-# redis và postgres trả lời ngay lúc này không, chỉ để đợi chúng trước khi đổi bản: ứng dụng có tới được chúng không thì `app_ready` mới biết.
-# Không đọc `State.Health`: Docker hỏi 10 giây một lần, sai năm lần liền mới đổi, nên nó trễ tới gần một phút. redis đang nạp dữ liệu hay
-# không ghi được xuống đĩa thì trả lời câu khác `PONG`, mà `redis-cli` vẫn thoát 0.
+# redis và postgres có nhận kết nối mới và trả lời ngay lúc này không. `app_ready` không nói thay được: tiến trình chính của postgres treo thì
+# kết nối ứng dụng đã mở vẫn chạy, nó vẫn đáp là tới được, tới lúc cần thêm kết nối mới hỏng. Không đọc `State.Health`: Docker hỏi 10 giây
+# một lần, sai năm lần liền mới đổi, nên nó trễ tới gần một phút. redis đang nạp dữ liệu hay không ghi được xuống đĩa thì trả lời câu khác
+# `PONG`, mà `redis-cli` vẫn thoát 0.
 databases_answer() {
     WHY="redis không trả lời được, xem \`docker logs\` của nó"
     [ "$("${COMPOSE[@]}" exec -T redis redis-cli ping)" = PONG ] || return 1
@@ -557,6 +558,7 @@ else
         switch_to "$NEW_TAG" "$NEW_MANIFEST"
     fi
 fi
-# Đo lại lần cuối: đo trang web và đợi ứng dụng mất một lúc, một dịch vụ khởi động lại đúng lúc ấy thì chưa phải là xong.
-settled && at_target && app_ready && steady_now || stop "$WHY"
+# Đợi hết rồi mới đo: lần đợi ứng dụng có khi tới READY_LIMIT giây, thứ gì đo trước nó thì không nói được gì về lúc này. `steady_now` đứng cuối
+# vì hai phép đo trước nó cũng mất vài giây: một dịch vụ khởi động lại đúng lúc ấy thì chưa phải là xong.
+settled && app_ready && at_target && databases_answer && steady_now || stop "$WHY"
 echo "HOÀN TẤT: trang web đang chạy trọn bản $TARGET"

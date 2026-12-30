@@ -6092,11 +6092,19 @@ esac
     *) printf 000; exit 6 ;;
 esac
 trang="${!#}"; trang="${trang##*/}"
+# moc <lúc>: script đã hỏi các dịch vụ chạy liền được bao lâu, và nay tới đúng lúc ấy. Dịch vụ ghi trong `doi-luc-<lúc>` khởi động lại (`running`)
+# hay chết hẳn (`exited`); chỗ hỏng ghi trong `hong-luc-<lúc>` (tên tệp ở `hong/`, rồi nội dung của nó) bắt đầu có từ đây.
+moc() {
+    [ -s "$MAY/da-do" ] || return 0
+    ! read -r s ket 2>/dev/null < "$GOC/hong/doi-luc-$1" || sed -i "s/^running/$ket/" "$MAY/$s"
+    ! read -r s ket 2>/dev/null < "$GOC/hong/hong-luc-$1" || printf %s "$ket" > "$GOC/hong/$s"
+}
+[ "$trang" != detailed ] || moc truoc-ung-dung
 [ ! -e "$GOC/hong/dut-$trang" ] || { printf 200; exit 18; }
 grep -q '^running ' "$MAY/nginx" || { printf 000; exit 7; }
 if [ -e "$GOC/hong/502-$trang" ] || [ ! -e "$MAY/nginx-biet-dia-chi" ]; then printf 502; exit; fi
-# Ở trang này ứng dụng tự hỏi ba phần nó cần, trả lời xong mới có dịch vụ khởi động lại hay chết (`doi-luc-hoi-ung-dung`). `mat-mang-…`:
-# container vẫn chạy, hỏi ngay trong nó vẫn trả lời, mà ứng dụng không tới được. `tre-celery-worker`: còn mấy lần nữa nó trả lời chậm quá.
+# Ở trang này ứng dụng tự hỏi ba phần nó cần. `mat-mang-…`: container vẫn chạy, hỏi ngay trong nó vẫn trả lời, mà ứng dụng không tới được.
+# `tre-celery-worker`: còn mấy lần nữa nó trả lời chậm quá.
 if [ "$trang" = detailed ]; then
     than='{"api":{"status":"up"}' ma=200
     read -r tre 2>/dev/null < "$GOC/hong/tre-celery-worker" && [ "$tre" -gt 0 ] && echo $((tre - 1)) > "$GOC/hong/tre-celery-worker" || tre=0
@@ -6108,16 +6116,11 @@ if [ "$trang" = detailed ]; then
         than+=",\"${s#*:}\":{\"status\":\"$tt\"}"
     done
     printf '%s}%s' "$than" "$ma"
-    if [ -s "$MAY/da-do" ] && read -r s ket 2>/dev/null < "$GOC/hong/doi-luc-hoi-ung-dung"; then sed -i "s/^running/$ket/" "$MAY/$s"; fi
-    exit
+    moc sau-ung-dung
+    exit 0
 fi
 printf 200
-# Ngay sau khi trang cuối của phép đo trang web trả lời xong, lúc mọi dịch vụ đã được thấy là chạy liền đủ lâu: dịch vụ ghi trong tệp thứ
-# nhất khởi động lại (`running`) hay chết hẳn (`exited`), CSDL ghi trong tệp thứ hai vẫn chạy mà thôi trả lời, hay chỉ đáp câu ghi kèm.
-if [ "$trang" = login ] && [ -s "$MAY/da-do" ]; then
-    ! read -r s ket 2>/dev/null < "$GOC/hong/doi-luc-do-trang" || sed -i "s/^running/$ket/" "$MAY/$s"
-    ! read -r s ket 2>/dev/null < "$GOC/hong/im-luc-do-trang" || printf %s "$ket" > "$GOC/hong/khong-khoe-$s"
-fi
+[ "$trang" != login ] || moc sau-do-trang # trang cuối của phép đo trang web
 """,
     # `compose rm -f` (bỏ MỌI container không chạy) và `State.Health` không còn ai gọi; giữ lại để ca về container đã dừng, về CSDL thôi trả
     # lời đỏ vì đúng lý do khi có người đưa chúng trở về.
@@ -6157,6 +6160,7 @@ case "$*" in
     # và tên CSDL chỉ có trong container.
     "$D exec -T redis redis-cli ping" | "$D exec -T postgres sh -c "*)
         s="${10}"
+        if [ -s "$MAY/da-do" ] && read -r khac ket 2>/dev/null < "$GOC/hong/doi-luc-hoi-csdl"; then sed -i "s/^running/$ket/" "$MAY/$khac"; fi
         ! rm "$MAY/vua-bat-$s" 2>/dev/null && [ "$(cat "$MAY/$s")" = "running goc" ] || { echo "giả: $s chưa chạy" >&2; exit 1; }
         [ ! -e "$GOC/hong/khong-khoe-$s" ] || { cat "$GOC/hong/khong-khoe-$s"; [ -s "$GOC/hong/khong-khoe-$s" ]; exit; }
         if [ "$s" = redis ]; then echo PONG; else POSTGRES_USER=nguoi-dung POSTGRES_DB=kho-du-lieu bash "${@:12}"; fi ;;
@@ -8796,8 +8800,9 @@ def test_doi_ban_dich_vu_da_dat_khoi_dong_lai_trong_luc_doi_dich_vu_khac_thi_doi
 @_can_bash_va_git
 @pytest.mark.parametrize("lenh", ["to-old", "to-new"])
 @pytest.mark.parametrize("luc, dich_vu, ket", [
-    ("do-trang", "celery-worker", "running"), ("do-trang", "nginx", "running"), ("do-trang", "nginx", "exited"), ("do-trang", "redis", "running"),
-    ("do-trang", "postgres", "running"), ("hoi-ung-dung", "celery-worker", "running"), ("hoi-ung-dung", "nginx", "exited")])
+    ("truoc-ung-dung", "nginx", "exited"), ("sau-do-trang", "celery-worker", "running"), ("sau-do-trang", "nginx", "running"),
+    ("sau-do-trang", "nginx", "exited"), ("sau-do-trang", "redis", "running"), ("sau-do-trang", "postgres", "running"),
+    ("hoi-csdl", "celery-worker", "running"), ("hoi-csdl", "nginx", "exited")])
 def test_doi_ban_dich_vu_chet_giua_lan_do_cuoi_thi_chua_bao_xong(tmp_path, luc, dich_vu, ket, lenh):
     """Phép đo trước vừa đạt xong thì nó chết: phép đo ấy không nói được gì về nó nữa."""
     may = _may_con_phai_doi_ban(tmp_path, lenh, STEADY=5)
@@ -8814,10 +8819,11 @@ def test_doi_ban_dich_vu_chet_giua_lan_do_cuoi_thi_chua_bao_xong(tmp_path, luc, 
 @_can_bash_va_git
 @pytest.mark.parametrize("lenh", ["to-old", "to-new"])
 @pytest.mark.parametrize("cho, cach, ra", [
-    # Nó thôi trả lời ngay sau khi trang web vừa được đo xong.
-    pytest.param("im-luc-do-trang", "postgres \n", '"database":{"status":"down"}', id="postgres-treo"),
-    pytest.param("im-luc-do-trang", "redis \n", '"redis_cache":{"status":"down"}', id="redis-treo"),
-    pytest.param("im-luc-do-trang", "redis LOADING Redis is loading the dataset in memory\n", '"redis_cache":{"status":"down"}', id="redis-dang-nap-du-lieu"),
+    # Vừa được thấy là chạy liền đủ lâu thì nó thôi trả lời.
+    pytest.param("hong-luc-truoc-ung-dung", "khong-khoe-postgres \n", '"database":{"status":"down"}', id="postgres-treo"),
+    pytest.param("hong-luc-truoc-ung-dung", "khong-khoe-redis \n", '"redis_cache":{"status":"down"}', id="redis-treo"),
+    pytest.param("hong-luc-truoc-ung-dung", "khong-khoe-redis LOADING Redis is loading the dataset in memory\n", '"redis_cache":{"status":"down"}',
+                 id="redis-dang-nap-du-lieu"),
     # Hỏi ngay trong container thì vẫn trả lời.
     pytest.param("mat-mang-postgres", "", '"database":{"status":"down"}', id="postgres-dut-khoi-mang"),
     pytest.param("mat-mang-redis", "", '"redis_cache":{"status":"down"}', id="redis-dut-khoi-mang"),
@@ -8839,11 +8845,32 @@ def test_doi_ban_ung_dung_chua_toi_duoc_phan_nao_thi_chua_bao_xong(tmp_path, cho
 
 @_can_bash_va_git
 @pytest.mark.parametrize("lenh", ["to-old", "to-new"])
+@pytest.mark.parametrize("cho, cach, vi", [
+    # Ứng dụng dùng lại kết nối đã mở nên vẫn đáp là tới được, tới lúc cần thêm kết nối mới hỏng.
+    pytest.param("hong-luc-sau-ung-dung", "khong-khoe-postgres", "postgres không trả lời được", id="postgres-thoi-nhan-ket-noi-moi"),
+    pytest.param("hong-luc-sau-ung-dung", "khong-khoe-redis ERR max number of clients reached", "redis không trả lời được", id="redis-thoi-nhan-ket-noi-moi"),
+    pytest.param("hong-luc-sau-ung-dung", "502-login", "/login ra '502'", id="giao-dien-treo"),
+    pytest.param("doi-luc-sau-ung-dung", "celery-beat exited", "năm dịch vụ và marker chưa ở trọn bản", id="celery-beat-chet"),
+])
+def test_doi_ban_hong_trong_luc_doi_ung_dung_thi_chua_bao_xong(tmp_path, cho, cach, vi, lenh):
+    """Đợi ứng dụng có khi tới hai phút: thứ gì chỉ được đo trước lần đợi ấy, hay chỉ hỏi qua ứng dụng, thì hỏng lúc ấy không ai thấy."""
+    may = _may_con_phai_doi_ban(tmp_path, lenh)
+    may.hong(cho, f"{cach}\n")
+    kq = may.chay(lenh)
+    assert kq.returncode != 0 and "HOÀN TẤT" not in kq.stdout and f"DỪNG: {vi}" in kq.stderr, _ra(kq)
+    may.het_hong()
+    _phai_dat(may, lenh)
+    if cho == "hong-luc-sau-ung-dung":
+        assert may.goi == [], "không còn gì phải đổi, chỉ còn phải đo lại"
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("lenh", ["to-old", "to-new"])
 def test_doi_ban_mat_redis_keo_celery_beat_chet_theo_thi_van_noi_la_redis(tmp_path, lenh):
     """Mất redis thì celery-beat tự chết rồi được Docker dựng lên. Gọi tên nó là chỉ người trực xem sai chỗ: ứng dụng đã đáp redis `down`."""
     may = _may_con_phai_doi_ban(tmp_path, lenh, STEADY=5)
     may.hong("mat-mang-redis")
-    may.hong("doi-luc-hoi-ung-dung", "celery-beat running\n")
+    may.hong("doi-luc-sau-ung-dung", "celery-beat running\n")
     kq = may.chay(lenh)
     assert kq.returncode != 0 and "HOÀN TẤT" not in kq.stdout and "không chạy liền được" not in kq.stderr, _ra(kq)
     assert re.search(r'DỪNG: ứng dụng chưa tới được đủ .*"redis_cache":\{"status":"down"\}', kq.stderr), _ra(kq)
