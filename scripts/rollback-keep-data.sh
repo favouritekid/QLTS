@@ -34,7 +34,7 @@ STEP_LIMIT=900  # giây cho một script con
 STEP_GRACE=60   # từ TERM tới KILL, để script con kịp dọn thứ nó dựng
 DOCKER_LIMIT=60 # giây cho một lệnh Docker gọi thẳng ở đây
 STEADY=30       # giây một dịch vụ phải chạy liền thì mới tính là đã lên
-DB_LIMIT=300    # giây đợi postgres và redis trả lời được
+DB_LIMIT=300    # giây đợi postgres và redis trả lời
 
 OPS=/opt/qlts-ops/rollback
 LOCK=/run/lock/qlts-deploy.lock
@@ -317,6 +317,21 @@ settled() {
     done
 }
 
+# ask_postgres <câu>: tài khoản và tên CSDL là hai biến của container.
+# shellcheck disable=SC2016
+ask_postgres() {
+    "${COMPOSE[@]}" exec -T postgres sh -c 'psql -X -A -t -U "${POSTGRES_USER:-qlts}" -d "${POSTGRES_DB:-qlts_production}" -c "$1"' sh "$1"
+}
+
+# redis và postgres trả lời ngay lúc này không. Không đọc `State.Health`: Docker hỏi 10 giây một lần, sai năm lần liền mới đổi, nên nó trễ
+# tới gần một phút. redis đang nạp dữ liệu hay không ghi được xuống đĩa thì trả lời câu khác `PONG`, mà `redis-cli` vẫn thoát 0.
+databases_answer() {
+    WHY="redis không trả lời được, xem \`docker logs\` của nó"
+    [ "$("${COMPOSE[@]}" exec -T redis redis-cli ping)" = PONG ] || return 1
+    WHY="postgres không trả lời được, xem \`docker logs\` của nó"
+    [ "$(ask_postgres "SELECT 1")" = 1 ]
+}
+
 # Container đã tạo mà chưa chạy: Compose bị ngắt giữa lúc thay container thì để lại một cái như thế. Lần sau Compose 5.8.1 giữ
 # nó, không khởi động, rồi báo đỏ, chạy lại bao nhiêu lần cũng vậy, cả lượt deploy sau cũng thế. Container đã DỪNG thì để yên: sau
 # một migration đỏ, deploy.sh cần đúng ba container ấy để đi tiếp.
@@ -358,7 +373,7 @@ latest_tag() {
     } | sort | tail -n 1 | cut -d ' ' -f 2
 }
 
-# postgres, redis: đang dừng thì bật lại đúng container ấy, đang chạy thì để yên, rồi đợi cả hai trả lời được. `rollback-up.sh apply` mang
+# postgres, redis: đang dừng thì bật lại đúng container ấy, đang chạy thì để yên, rồi đợi cả hai trả lời. `rollback-up.sh apply` mang
 # `--no-deps` nên không tự làm việc này. Không dùng `compose up`: `--no-recreate` chỉ giữ container đang có, thiếu thì nó vẫn tạo mới. Rồi
 # hỏi CSDL có đủ migration của bản đích không. Thiếu là nó đã được khôi phục từ một bản sao cũ hơn (RUNBOOK §8.1): đưa bản đích lên lúc ấy
 # là chạy mã mới trên lược đồ cũ, mà nhìn container và marker thì không thấy.
@@ -371,16 +386,14 @@ databases_ready() {
             *) STARTED="$STARTED $service" ;;
         esac
         docker start "${DATABASE[$service]}" > /dev/null || stop "không bật lại được container $service, xem lỗi Docker ở trên"
-        until [ "$(docker inspect -f '{{.State.Health.Status}}' "${DATABASE[$service]}")" = healthy ]; do
-            [ "$SECONDS" -lt "$deadline" ] || stop "đợi $DB_LIMIT giây mà $service vẫn chưa trả lời được, xem \`docker logs\` của nó"
-            sleep 2
-        done
+    done
+    until databases_answer 2> /dev/null; do # đang khởi động thì lỗi nào cũng là thường, chỉ lần hỏi cuối mới để lộ ra
+        [ "$SECONDS" -lt "$deadline" ] || databases_answer || stop "đợi $DB_LIMIT giây mà $WHY"
+        sleep 2
     done
     # Đòi khoá ngoại nhiều hơn số bảng, lúc bình thường là gần gấp đôi: `pg_restore` dựng chúng sau cùng, nên đứt giữa chừng thì mốc đã
     # có mà nhiều bảng còn trống, khoá ngoại chỉ còn vài cái của những bảng không có trong bản sao.
-    # shellcheck disable=SC2016 # hai biến là của container postgres
-    at=$("${COMPOSE[@]}" exec -T postgres sh -c 'psql -X -A -t -U "${POSTGRES_USER:-qlts}" -d "${POSTGRES_DB:-qlts_production}" \
-        -c "SELECT version_num FROM alembic_version WHERE (SELECT count(*) FROM pg_constraint WHERE confrelid <> 0) > (SELECT count(*) FROM pg_stat_user_tables)"') \
+    at=$(ask_postgres "SELECT version_num FROM alembic_version WHERE (SELECT count(*) FROM pg_constraint WHERE confrelid <> 0) > (SELECT count(*) FROM pg_stat_user_tables)") \
         && [ -n "$at" ] \
         || stop "không đọc được mốc lược đồ của CSDL, hoặc nó đang khôi phục dở dang. Chưa ai khôi phục nó thì đừng khôi phục: xem lỗi ở trên rồi chạy lại đúng lệnh này. Đang khôi phục dở thì làm cho xong bằng lệnh ở RUNBOOK §8.1, Step 3"
     parents=$(git grep -hEA3 '^down_revision *[:=]' "$TARGET" -- Backend_FastAPI/alembic/versions) || stop "không đọc được các migration của bản $TARGET từ git"
@@ -524,6 +537,6 @@ else
         switch_to "$NEW_TAG" "$NEW_MANIFEST"
     fi
 fi
-# Đo lại lần cuối: đo trang web mất một lúc, một dịch vụ khởi động lại đúng lúc ấy thì chưa phải là xong.
-settled && at_target && steady_now || stop "$WHY"
+# Đo lại lần cuối: đo trang web và hỏi hai CSDL mất một lúc, một dịch vụ khởi động lại đúng lúc ấy thì chưa phải là xong.
+settled && at_target && databases_answer && steady_now || stop "$WHY"
 echo "HOÀN TẤT: trang web đang chạy trọn bản $TARGET"

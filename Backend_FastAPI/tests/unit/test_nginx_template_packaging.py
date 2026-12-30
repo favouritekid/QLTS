@@ -6075,10 +6075,12 @@ exit "$rc"
 """,
     "git": 'case " $* " in *" archive "*) hong lay-nginx; hong "lay-nginx-$2" ;; *" show "*) hong lay-compose ;; *" grep "*) hong doc-migration ;; esac; exec "@GIT@" "$@"\n',
     # Chạy trong container postgres giả. `may/moc`: bảng alembic_version, mỗi mốc một dòng.
-    "psql": r"""[ "$*" = "-X -A -t -U nguoi-dung -d kho-du-lieu -c SELECT version_num FROM alembic_version WHERE (SELECT count(*) FROM pg_constraint WHERE confrelid <> 0) > (SELECT count(*) FROM pg_stat_user_tables)" ] \
-    || { echo "psql giả không biết: $*" >&2; exit 2; }
-hong doc-moc
-cat "$MAY/moc"
+    "psql": r"""case "$*" in
+    "-X -A -t -U nguoi-dung -d kho-du-lieu -c SELECT 1") echo 1 ;;
+    "-X -A -t -U nguoi-dung -d kho-du-lieu -c SELECT version_num FROM alembic_version WHERE (SELECT count(*) FROM pg_constraint WHERE confrelid <> 0) > (SELECT count(*) FROM pg_stat_user_tables)")
+        hong doc-moc; cat "$MAY/moc" ;;
+    *) echo "psql giả không biết: $*" >&2; exit 2 ;;
+esac
 """,
     # Chỉ dùng cho bản kê của bản mới.
     "sync": "hong ghi-ban-ke\n",
@@ -6091,12 +6093,15 @@ trang="${!#}"; trang="${trang##*/}"
 [ ! -e "$GOC/hong/dut-$trang" ] || { printf 200; exit 18; }
 grep -q '^running ' "$MAY/nginx" || { printf 000; exit 7; }
 if [ ! -e "$GOC/hong/502-$trang" ] && [ -e "$MAY/nginx-biet-dia-chi" ]; then printf 200; else printf 502; fi
-# Dịch vụ ghi trong tệp ấy khởi động lại (`running`) hay chết hẳn (`exited`) ngay sau khi trang cuối của phép đo trang web trả lời xong,
-# lúc nó đã được thấy là chạy liền đủ lâu.
-if [ "$trang" = login ] && [ -s "$MAY/da-do" ] && read -r s ket 2>/dev/null < "$GOC/hong/doi-luc-do-trang"; then sed -i "s/^running/$ket/" "$MAY/$s"; fi
+# Ngay sau khi trang cuối của phép đo trang web trả lời xong, lúc mọi dịch vụ đã được thấy là chạy liền đủ lâu: dịch vụ ghi trong tệp thứ
+# nhất khởi động lại (`running`) hay chết hẳn (`exited`), CSDL ghi trong tệp thứ hai vẫn chạy mà thôi trả lời, hay chỉ đáp câu ghi kèm.
+if [ "$trang" = login ] && [ -s "$MAY/da-do" ]; then
+    ! read -r s ket 2>/dev/null < "$GOC/hong/doi-luc-do-trang" || sed -i "s/^running/$ket/" "$MAY/$s"
+    ! read -r s ket 2>/dev/null < "$GOC/hong/im-luc-do-trang" || printf %s "$ket" > "$GOC/hong/khong-khoe-$s"
+fi
 """,
-    # `compose rm -f` (bỏ MỌI container không chạy) không còn ai gọi; giữ lại để ca về container đã dừng đỏ vì đúng lý do khi
-    # có người đưa nó trở về.
+    # `compose rm -f` (bỏ MỌI container không chạy) và `State.Health` không còn ai gọi; giữ lại để ca về container đã dừng, về CSDL thôi trả
+    # lời đỏ vì đúng lý do khi có người đưa chúng trở về.
     "docker": r"""cuoi="${!#}"
 D="compose -f docker-compose.yml --env-file .env.production --profile production"
 case "$*" in "compose -f docker-compose.yml build nginx") ;; compose*) dung_cum ;; esac # lệnh đầu dựng riêng ảnh nginx, có tệp Compose của nó
@@ -6122,20 +6127,21 @@ case "$*" in
             esac
             [ ! -e "$GOC/hong/khong-khoe-$s" ] || { echo "container $s is unhealthy" >&2; exit 1; }
         done ;;
-    # Đang chạy thì không làm gì. Vừa bật thì Docker báo `starting` cho tới lần kiểm sức khoẻ đầu tiên.
+    # Đang chạy thì không làm gì. Vừa bật thì chưa trả lời được ngay.
     "start cid-postgres" | "start cid-redis")
         s="${cuoi#cid-}"; hong "bat-$s"
         ! grep -q '^exited ' "$MAY/$s" || { sed -i 's/^exited/running/' "$MAY/$s"; : > "$MAY/vua-bat-$s"; } ;;
     "inspect -f {{.State.Status}} cid-"*) awk '{print $1}' "$MAY/${cuoi#cid-}" ;;
-    "inspect -f {{.State.Health.Status}} cid-"*)
-        s="${cuoi#cid-}"
-        if rm "$MAY/vua-bat-$s" 2>/dev/null; then echo starting
-        elif [ -e "$GOC/hong/khong-khoe-$s" ] || ! grep -q '^running ' "$MAY/$s"; then echo unhealthy
-        else echo healthy; fi ;;
-    # Biến của tài khoản và tên CSDL chỉ có trong container.
-    "$D exec -T postgres sh -c "*)
-        [ "$(cat "$MAY/postgres")" = "running goc" ] || { echo "giả: postgres không chạy" >&2; exit 1; }
-        POSTGRES_USER=nguoi-dung POSTGRES_DB=kho-du-lieu bash -c "$cuoi" ;;
+    # Docker chưa kịp biết là nó đã thôi trả lời.
+    "inspect -f {{.State.Health.Status}} cid-"*) if grep -q '^running ' "$MAY/${cuoi#cid-}"; then echo healthy; else echo unhealthy; fi ;;
+    # `khong-khoe-<CSDL>`: rỗng là không trả lời, có chữ là đáp đúng chữ ấy rồi vẫn thoát 0, như redis đang nạp dữ liệu. Biến của tài khoản
+    # và tên CSDL chỉ có trong container.
+    "$D exec -T redis redis-cli ping" | "$D exec -T postgres sh -c "*)
+        s="${10}"
+        if [ -s "$MAY/da-do" ] && read -r khac ket 2>/dev/null < "$GOC/hong/doi-luc-hoi-csdl"; then sed -i "s/^running/$ket/" "$MAY/$khac"; fi
+        ! rm "$MAY/vua-bat-$s" 2>/dev/null && [ "$(cat "$MAY/$s")" = "running goc" ] || { echo "giả: $s chưa chạy" >&2; exit 1; }
+        [ ! -e "$GOC/hong/khong-khoe-$s" ] || { cat "$GOC/hong/khong-khoe-$s"; [ -s "$GOC/hong/khong-khoe-$s" ]; exit; }
+        if [ "$s" = redis ]; then echo PONG; else POSTGRES_USER=nguoi-dung POSTGRES_DB=kho-du-lieu bash "${@:12}"; fi ;;
     # Như Compose thật: `ps -a` kể cả container của lệnh chạy một lần.
     "$D ps -aq "*) grep -q '^khong-co' "$MAY/$cuoi" || echo "cid-$cuoi"; [ "$cuoi" != backend ] || [ ! -s "$MAY/mot-lan" ] || echo mot-lan ;;
     "ps -q "* | "ps -aq "* | "ps --format={{.Names}}: {{.Command}}, {{.RunningFor}} "*)
@@ -6929,6 +6935,11 @@ def test_doi_ban_khong_giu_duoc_ban_moi_thi_bao_truoc_va_khong_xui_chay_to_new(t
     _phai_dat(may, "to-old")
 
 
+_CSDL_KHONG_DAP = pytest.mark.parametrize("dich_vu, dap", [
+    pytest.param("postgres", "", id="postgres-treo"), pytest.param("redis", "", id="redis-treo"),
+    pytest.param("redis", "LOADING Redis is loading the dataset in memory", id="redis-dang-nap-du-lieu")])
+
+
 @_can_bash_va_git
 @pytest.mark.parametrize("truoc, lenh", [([], "to-old"), (["to-old"], "to-new"), ([], "to-new")], ids=["to-old", "to-new", "da-o-tron-ban"])
 def test_doi_ban_csdl_dang_dung_thi_bat_lai_dung_container_ay(tmp_path, truoc, lenh):
@@ -6942,11 +6953,11 @@ def test_doi_ban_csdl_dang_dung_thi_bat_lai_dung_container_ay(tmp_path, truoc, l
 
 
 @_can_bash_va_git
-@pytest.mark.parametrize("dich_vu", _HAI_CSDL)
-def test_doi_ban_csdl_chay_ma_khong_tra_loi_duoc_thi_dung_khi_chua_doi_gi(tmp_path, dich_vu):
+@_CSDL_KHONG_DAP
+def test_doi_ban_csdl_chay_ma_khong_tra_loi_duoc_thi_dung_khi_chua_doi_gi(tmp_path, dich_vu, dap):
     may = _MayGia(tmp_path, DB_LIMIT=2)
-    may.hong(f"khong-khoe-{dich_vu}")
-    _phai_dung_khi_chua_doi_gi(may, f"đợi 2 giây mà {dich_vu} vẫn chưa trả lời được", "to-old")
+    may.hong(f"khong-khoe-{dich_vu}", dap)
+    _phai_dung_khi_chua_doi_gi(may, f"đợi 2 giây mà {dich_vu} không trả lời được", "to-old")
     may.het_hong()
     may.dat_script()
     _phai_dat(may, "to-old")
@@ -6956,7 +6967,7 @@ def test_doi_ban_csdl_chay_ma_khong_tra_loi_duoc_thi_dung_khi_chua_doi_gi(tmp_pa
 @pytest.mark.parametrize("lenh, dang_dung, cho, cach, vi, da_bat", [
     pytest.param("to-old", _HAI_CSDL, "doc-moc", "do", "không đọc được mốc lược đồ của CSDL", "postgres redis", id="ca-hai-roi-khong-doc-duoc-moc"),
     pytest.param("to-new", ["redis"], "doc-moc", "do", "không đọc được mốc lược đồ của CSDL", "redis", id="dang-o-tron-ban-chi-redis-dung"),
-    pytest.param("to-old", ["postgres"], "khong-khoe-postgres", "", "postgres vẫn chưa trả lời được", "postgres", id="bat-roi-ma-khong-khoe"),
+    pytest.param("to-old", ["postgres"], "khong-khoe-postgres", "", "postgres không trả lời được", "postgres", id="bat-roi-ma-khong-khoe"),
     pytest.param("to-old", _HAI_CSDL, "bat-redis", "do", "không bật lại được container redis", "postgres redis", id="bat-cai-sau-thi-do"),
 ])
 def test_doi_ban_da_bat_lai_csdl_roi_moi_do_thi_cau_ket_noi_ro_dieu_ay(tmp_path, lenh, dang_dung, cho, cach, vi, da_bat):
@@ -8394,12 +8405,13 @@ def test_doi_ban_dich_vu_da_dat_khoi_dong_lai_trong_luc_doi_dich_vu_khac_thi_doi
 
 @_can_bash_va_git
 @pytest.mark.parametrize("lenh", ["to-old", "to-new"])
-@pytest.mark.parametrize("dich_vu, ket", [
-    ("celery-worker", "running"), ("nginx", "running"), ("nginx", "exited"), ("postgres", "exited"), ("redis", "running")])
-def test_doi_ban_dich_vu_chet_ngay_sau_phep_do_trang_web_thi_chua_bao_xong(tmp_path, dich_vu, ket, lenh):
-    """Trang cuối vừa trả lời xong thì nó chết: hai trang ấy không nói được gì về nó nữa, mà `/health` và `/login` lại không hỏi CSDL."""
+@pytest.mark.parametrize("luc, dich_vu, ket", [
+    ("do-trang", "celery-worker", "running"), ("do-trang", "nginx", "running"), ("do-trang", "nginx", "exited"), ("do-trang", "redis", "running"),
+    ("do-trang", "postgres", "running"), ("hoi-csdl", "celery-worker", "running"), ("hoi-csdl", "nginx", "exited")])
+def test_doi_ban_dich_vu_chet_giua_lan_do_cuoi_thi_chua_bao_xong(tmp_path, luc, dich_vu, ket, lenh):
+    """Phép đo trước vừa đạt xong thì nó chết: phép đo ấy không nói được gì về nó nữa."""
     may = _may_con_phai_doi_ban(tmp_path, lenh, STEADY=5)
-    may.hong("doi-luc-do-trang", f"{dich_vu} {ket}\n")
+    may.hong(f"doi-luc-{luc}", f"{dich_vu} {ket}\n")
     kq = may.chay(lenh)
     assert _doc(tmp_path / "may" / dich_vu).startswith(ket), "tiền đề sai: chưa có dịch vụ nào chết"
     assert kq.returncode != 0 and "HOÀN TẤT" not in kq.stdout and f"{dich_vu} không chạy liền được 5 giây" in kq.stderr, _ra(kq)
@@ -8407,6 +8419,20 @@ def test_doi_ban_dich_vu_chet_ngay_sau_phep_do_trang_web_thi_chua_bao_xong(tmp_p
     _phai_dat(may, lenh)
     if (dich_vu, ket) != ("nginx", "exited"):
         assert may.goi == [], "không còn gì phải đổi, chỉ còn phải đo lại"
+
+
+@_can_bash_va_git
+@pytest.mark.parametrize("lenh", ["to-old", "to-new"])
+@_CSDL_KHONG_DAP
+def test_doi_ban_csdl_thoi_tra_loi_sau_phep_do_trang_web_thi_chua_bao_xong(tmp_path, dich_vu, dap, lenh):
+    """Container vẫn chạy, `/health` và `/login` vẫn 200 vì không hỏi CSDL, còn Docker thì gần một phút nữa mới biết."""
+    may = _may_con_phai_doi_ban(tmp_path, lenh)
+    may.hong("im-luc-do-trang", f"{dich_vu} {dap}\n")
+    kq = may.chay(lenh)
+    assert kq.returncode != 0 and "HOÀN TẤT" not in kq.stdout and f"DỪNG: {dich_vu} không trả lời được" in kq.stderr, _ra(kq)
+    may.het_hong()
+    _phai_dat(may, lenh)
+    assert may.goi == [], "không còn gì phải đổi, chỉ còn phải đo lại"
 
 
 # Hỏi CSDL không được mà nói tới khôi phục thì phải nói rõ ai mới được khôi phục: làm theo khi nó đang lành là mất dữ liệu.
@@ -8539,7 +8565,7 @@ def test_muc_8_5_loi_bao_nao_duoc_giai_thich_cung_la_loi_script_dang_in():
     script = _doc(_GOC / "scripts" / "rollback-keep-data.sh")
     script = script.replace("$STEADY", re.search(r"(?m)^STEADY=(\d+)", script)[1])
     loi = re.findall(r"(?m)^- (?:Báo|`to-new` báo)[^`\n]*`([^`]+)` ⇒", _muc_8_5())
-    assert len(loi) == 12, loi
+    assert len(loi) == 13, loi
     la = [c for c in loi if not re.search(".*".join(re.escape(k) for k in c.split("…")), script)]
     assert not la, f"script không in câu nào như vậy: {la}"
     deploy = _doc(_GOC / "scripts" / "deploy.sh")
