@@ -24,10 +24,55 @@ if [ "${QLTS_FREEZE_RUN:-}" != "$$" ]; then
         bash "$0" "$@"
 fi
 
+# Không lệnh Docker nào được chạy vô hạn: nó treo thì script đứng im mà vẫn giữ khoá, lượt nào sau đó cũng không chạy được.
+DOCKER_LIMIT=60 # giây cho một câu hỏi Docker
+STEP_LIMIT=600  # giây cho một bước: dựng lại backend, lấy ảnh nền, áp nginx
+STEP_GRACE=60   # từ TERM tới KILL của một bước, để nginx-apply.sh kịp dọn thứ nó dựng
+
 COMPOSE=(docker compose -f docker-compose.yml --env-file .env.production --profile production)
 PART=.env.production.part
 
 stop() { printf 'DỪNG: %s\n' "$1" >&2; exit 1; }
+
+# `< /dev/null`: `exec -T` đọc hết bàn phím, tức là nuốt các lệnh dán sẵn sau lệnh này.
+docker() { timeout -k 5 "$DOCKER_LIMIT" docker "$@" < /dev/null; }
+
+# kill_rest: giết mọi tiến trình con cháu còn sót của lượt này, nhận ra chúng bằng dấu trong môi trường. Đọc lại dấu ngay trước khi giết: tiến
+# trình thoát rồi thì số của nó có thể đã thuộc về một lệnh khác.
+kill_rest() {
+    local file pid
+    for file in $(grep -lszx "QLTS_FREEZE_RUN=$$" /proc/[0-9]*/environ); do
+        pid="${file//[^0-9]/}"
+        [ "$pid" != "$$" ] && grep -qszx "QLTS_FREEZE_RUN=$$" "$file" || continue
+        kill -KILL "$pid" 2> /dev/null || true
+    done
+}
+
+# step <lệnh…>: chạy một bước, cùng khuôn với rollback-keep-data.sh. Chạy nền rồi `wait` để Ctrl-C có tác dụng ngay. Bước đã thoát thì không gì
+# của nó được ở lại giữ khoá: Compose 5.3.1 đang vẽ tiến độ ra cửa sổ lệnh mà bị ngắt thì đứng mãi.
+STEP_PID=""
+step() {
+    local rc=0 started=$SECONDS
+    timeout -k "$STEP_GRACE" "$STEP_LIMIT" "$@" < /dev/null &
+    STEP_PID=$!
+    wait "$STEP_PID" || rc=$?
+    STEP_PID=""
+    kill_rest
+    [ "$rc" -eq 0 ] || [ $((SECONDS - started)) -lt "$STEP_LIMIT" ] || echo "Quá $STEP_LIMIT giây mà chưa xong, đã dừng: $*" >&2
+    return "$rc"
+}
+
+interrupt() {
+    trap '' INT TERM PIPE
+    if [ -n "$STEP_PID" ]; then
+        echo "Đang dừng bước đang chạy, tối đa $STEP_GRACE giây" >&2 || true
+        kill "$STEP_PID" 2> /dev/null || true
+        wait "$STEP_PID" || true
+    fi
+    kill_rest
+    exit 130
+}
+trap interrupt INT TERM
 
 ACTION="${1:-}"
 case "$#$ACTION" in
@@ -48,11 +93,12 @@ cd "$(dirname "$0")/.."
 # trả được. So được cả thân vì backend không ghi gì đổi theo từng lần gọi vào đó, mã của lượt gọi chỉ nằm ở header.
 probe() {
     local own public
-    own=$("${COMPOSE[@]}" exec -T backend curl -s -m 20 -w '%{http_code}' -X "$1" "http://localhost:8000$2" < /dev/null) || true
+    own=$("${COMPOSE[@]}" exec -T backend curl -s -m 20 -w '%{http_code}' -X "$1" "http://localhost:8000$2") || true
     public=$(curl -s -m 20 -w '%{http_code}' -X "$1" "https://$DOMAIN$2") || true
     case "$own" in
         *'"code":"ADMISSION_FROZEN"'*503) BACKEND=đóng ;;
         '{'*'}'[24][0-9][0-9]) BACKEND=mở ;;
+        '') BACKEND="không rõ (không trả lời)" own="không có lời đáp nào để so" ;;
         *) BACKEND="không rõ (HTTP ${own: -3})" own="không có lời đáp nào để so" ;;
     esac
     case "$public" in
@@ -68,28 +114,16 @@ finish() {
     set +e
     rm -f -- "$PART"
     [ "$rc" -ne 0 ] || return 0
-    [ "$CHANGED" = 1 ] || { echo "CHƯA đổi gì." >&2; return 0; }
-    echo "CHƯA XONG: hai cờ trong .env.production đang là $(sed -nE 's/^(NGINX_)?ADMISSION_FROZEN=(true|false)$/\2/p' .env.production | sort -u | paste -sd /)." >&2
+    [ "$CHANGED" = 1 ] || { echo "Lượt này CHƯA đổi gì." >&2; return 0; }
+    echo "CHƯA XONG: hai cờ trong .env.production đang là $(sed -nE 's/^(NGINX_)?ADMISSION_FROZEN=(true|false)$/\2/p' .env.production | sort -u | paste -sd /).
+Đang đo từng tầng, tối đa 90 giây" >&2
     probe POST /api/admissions
     echo "Đo lúc này bằng POST /api/admissions: backend $BACKEND, nginx $NGINX. Chạy lại đúng lệnh này là đi tiếp, đừng làm theo lệnh nào khác mà các dòng ở trên gợi ý: bash scripts/admission-freeze.sh $ACTION" >&2
 }
 trap finish EXIT
 
 # --- Mọi cổng, TRƯỚC khi đổi gì ----------------------------------------------
-# Cây sạch: `up` đọc docker-compose.yml từ cây, còn nginx-apply.sh so ảnh với `nginx/` của cây và từ chối khi hai bên lệch, lúc ấy thì
-# backend đã dựng lại rồi. `git diff` không thấy tệp ngoài git. Không thêm `--exclude-standard`: tệp bị .gitignore bỏ qua cũng là lệch.
-if [ "$QLTS_BUILD_NGINX_CAY_BAN" = "toi-chap-nhan-anh-khong-khop-commit" ]; then
-    echo "=============================================================="
-    echo "== BREAK-GLASS: cổng cây sạch ĐÃ BỊ BỎ QUA. nginx/ hoặc"
-    echo "== docker-compose.yml KHÔNG tương ứng commit nào. Ghi ai bật và vì sao."
-    echo "=============================================================="
-    git status --porcelain -- nginx/ docker-compose.yml
-else
-    git diff --quiet HEAD -- nginx/ docker-compose.yml || { git status --porcelain -- nginx/ docker-compose.yml; stop "cây bẩn ở nginx/ hoặc docker-compose.yml"; }
-    [ -z "$(git ls-files --others -- nginx/)" ] || { git ls-files --others -- nginx/; stop "nginx/ còn tệp ngoài git, \`git diff\` không thấy chúng"; }
-fi
-
-# Không lỗi nào ở hai đoạn dưới được in một dòng của tệp ấy ra: nó toàn bí mật.
+# Không lỗi nào ở hai đoạn dưới được in một dòng của .env.production ra: nó toàn bí mật.
 for flag in ADMISSION_FROZEN NGINX_ADMISSION_FROZEN; do
     [ "$(grep -c "^$flag=" .env.production)" = 1 ] && [ "$(grep -cE "^[[:space:]]*(export[[:space:]]+)?$flag[[:space:]]*=" .env.production)" = 1 ] \
         || stop ".env.production phải có đúng MỘT dòng $flag=, viết từ đầu dòng. Chưa có dòng nào thì thêm $flag=false: nghĩa vẫn như lúc vắng nó"
@@ -106,10 +140,26 @@ image_of() {
     # shellcheck disable=SC2086
     images=$(docker inspect -f '{{.Image}}' $cids | sort -u) && [[ "$images" != *$'\n'* ]] && echo "$images"
 }
-NGINX_IMAGE=$(image_of nginx) || stop "không đọc được ảnh của nginx đang chạy, hoặc có hai container nginx mang hai ảnh khác nhau. Báo owner"
-BACKEND_IMAGE=$(image_of backend) || stop "không đọc được ảnh của backend đang chạy, hoặc có hai container backend mang hai ảnh khác nhau. Báo owner"
-[ "$(docker image inspect -f '{{.Id}}' qlts-backend:latest)" = "$BACKEND_IMAGE" ] \
-    || stop "tag qlts-backend:latest KHÔNG phải ảnh backend đang chạy, dựng lại là ĐỔI ẢNH: có một lượt deploy dở, hoặc máy vừa lùi bản. Báo owner. Đang lùi bản thì mở băng bằng RUNBOOK §8.1 Step 7"
+ELSE="Docker không trả lời thì xem systemctl status docker, còn không thì báo owner"
+NGINX_IMAGE=$(image_of nginx) || stop "không đọc được ảnh của nginx đang chạy, hoặc có hai container nginx mang hai ảnh khác nhau. $ELSE"
+BACKEND_IMAGE=$(image_of backend) || stop "không đọc được ảnh của backend đang chạy, hoặc có hai container backend mang hai ảnh khác nhau. $ELSE"
+LATEST_IMAGE=$(docker image inspect -f '{{.Id}}' qlts-backend:latest) || stop "không đọc được tag qlts-backend:latest. $ELSE"
+[ "$LATEST_IMAGE" = "$BACKEND_IMAGE" ] \
+    || stop "tag qlts-backend:latest KHÔNG phải ảnh backend đang chạy, dựng lại là ĐỔI ẢNH. Máy đang ở bản cũ sau khi lùi thì gạt theo mục \"Đang ở bản cũ\" của RUNBOOK §6.1b, còn không thì có một lượt deploy dở: báo owner"
+
+# Cây sạch: `up` đọc docker-compose.yml từ cây, còn nginx-apply.sh so ảnh với `nginx/` của cây và từ chối khi hai bên lệch, lúc ấy thì
+# backend đã dựng lại rồi. `git diff` không thấy tệp ngoài git. Không thêm `--exclude-standard`: tệp bị .gitignore bỏ qua cũng là lệch.
+# Xét sau tag: vừa lùi theo §8.1 thì `nginx/` đang ở bản cũ, cũng là cây bẩn, mà báo vậy là xui người trực đưa nó về HEAD.
+if [ "$QLTS_BUILD_NGINX_CAY_BAN" = "toi-chap-nhan-anh-khong-khop-commit" ]; then
+    echo "=============================================================="
+    echo "== BREAK-GLASS: cổng cây sạch ĐÃ BỊ BỎ QUA. nginx/ hoặc"
+    echo "== docker-compose.yml KHÔNG tương ứng commit nào. Ghi ai bật và vì sao."
+    echo "=============================================================="
+    git status --porcelain -- nginx/ docker-compose.yml
+else
+    git diff --quiet HEAD -- nginx/ docker-compose.yml || { git status --porcelain -- nginx/ docker-compose.yml; stop "cây bẩn ở nginx/ hoặc docker-compose.yml"; }
+    [ -z "$(git ls-files --others -- nginx/)" ] || { git ls-files --others -- nginx/; stop "nginx/ còn tệp ngoài git, \`git diff\` không thấy chúng"; }
+fi
 
 # --- Sửa hai cờ ---------------------------------------------------------------
 # Ghi ra tệp tạm, kiểm, rồi mới đổi tên: đứt ở đâu thì `.env.production` cũng vẫn là một tệp trọn vẹn. `cp -p` để tệp tạm mang sẵn quyền
@@ -125,12 +175,12 @@ mv -f -- "$PART" .env.production || stop "không thay được .env.production"
 # --- Áp vào hai tầng ------------------------------------------------------------
 # Lượt trước bị ngắt giữa `up` để lại một container tạo mà chưa chạy. Compose 5.8.1 giữ nó, không khởi động, rồi báo đỏ, chạy lại bao
 # nhiêu lần cũng vậy.
-created=$("${COMPOSE[@]}" ps -aq --status created backend nginx) || stop "không hỏi được Docker có container nào tạo dở"
+created=$("${COMPOSE[@]}" ps -aq --status created backend nginx) || stop "không hỏi được Docker có container nào tạo dở, xem systemctl status docker"
 # shellcheck disable=SC2086
 [ -z "$created" ] || docker rm $created > /dev/null || stop "không bỏ được container tạo dở, xem lỗi Docker ở trên"
-"${COMPOSE[@]}" up -d --no-deps --no-build --wait backend || stop "dựng lại backend đỏ, nginx chưa đụng tới"
+step "${COMPOSE[@]}" up -d --no-deps --no-build --wait backend || stop "dựng lại backend đỏ, nginx chưa đụng tới"
 # Ảnh nền có thể đã bị dọn, mà thiếu nó thì nginx-apply.sh từ chối, chạy lại bao nhiêu lần cũng thế.
-bash scripts/nginx-anh-nen.sh chuan-bi && QLTS_NGINX_ANH_GHIM="$NGINX_IMAGE" bash scripts/nginx-apply.sh "$DOMAIN" \
+step bash scripts/nginx-anh-nen.sh chuan-bi && QLTS_NGINX_ANH_GHIM="$NGINX_IMAGE" step bash scripts/nginx-apply.sh "$DOMAIN" \
     || stop "nginx không áp được cần gạt, lý do ở trên. Nó nói candidate KHÔNG mang cấu hình của cây nguồn hiện tại thì có một lượt deploy dở: đừng dựng lại ảnh như nó bảo, báo owner"
 
 # --- Chứng minh bằng lời gọi thật, từng tầng một ----------------------------------

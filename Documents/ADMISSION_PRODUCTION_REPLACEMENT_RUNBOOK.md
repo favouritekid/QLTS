@@ -400,6 +400,10 @@ deploy đang chạy thì backend theo cờ mới, còn nginx theo cờ cũ mà l
   hướng, trang chặn) thì ra `không rõ`.
 - `CHƯA đổi gì`: sửa đúng điều dòng `DỪNG` nói rồi chạy lại.
 - `CHƯA XONG`: câu ấy nói hai cờ trong tệp đang là gì, từng tầng đang ra sao. Chạy lại đúng lệnh ấy là đi tiếp.
+- Docker không trả lời thì script không đợi mãi: một câu hỏi tối đa 1 phút, một bước tối đa 10 phút, rồi nó dừng và nói đang ở đâu.
+  Xem `systemctl status docker`, Docker trả lời lại rồi mới chạy lại. Muốn dừng sớm thì bấm Ctrl-C, đợi dấu nhắc trở lại.
+- `Khoá deploy đang bận` mà không ai đang deploy hay đổi bản: là bước cuối của một lượt gạt cần vừa rớt mạng. Nó tự xong hoặc tự
+  dừng, chậm nhất 11 phút, rồi chạy lại.
 - nginx từ chối vì `candidate KHÔNG mang cấu hình của cây nguồn hiện tại`: có một lượt deploy dở, `nginx/` của cây khác bản đang
   chạy. Báo owner. Đang đóng băng thì lúc đó backend đã đóng (tầng chặn chính), chỉ nginx là chưa; vẫn phải đóng cả nginx ngay
   thì đi đường §8.1 Step 1 (có `build nginx`): ảnh nginx sẽ đổi mã nên lượt `deploy.sh` sau dừng ở Step 3b.
@@ -407,6 +411,14 @@ deploy đang chạy thì backend theo cờ mới, còn nginx theo cờ cũ mà l
   tay từng lần, không `export`.
 - Mỗi lần gạt để lại một tag cứu hộ `qlts-nginx:truoc-ghim-<giờ>`. Lúc bình thường nó trỏ đúng ảnh đang chạy nên không tốn thêm
   đĩa, bỏ bằng `docker image rm <tag>`.
+
+**Đang ở bản cũ** (đã lùi bản) thì script từ chối, vì nó dựng backend theo tag `qlts-backend:latest`, tức ảnh bản mới. Lúc ấy muốn
+đóng hay mở đều làm như sau:
+
+- Lùi theo §8.5: `to-new`, gạt, rồi `to-old` lại, cùng một tag lùi. Sửa tay hai cờ rồi chạy lại `to-old` thì không có gì đổi: máy đã ở
+  trọn bản cũ nên nó không dựng lại container nào. Không lên được bản mới thì báo owner.
+- Lùi theo §8.1: CSDL đã về bản cũ nên không còn `to-new`. Dùng đúng các lệnh của §8.1 Step 7, đóng thì hai cờ là `true` và dòng cuối
+  phải ra 503. Cửa sổ mới thì làm §8.1 Step 0 trước.
 
 **Vì sao các lệnh quen thuộc đều không dùng được:**
 
@@ -420,8 +432,8 @@ deploy đang chạy thì backend theo cờ mới, còn nginx theo cờ cũ mà l
 **Vì sao `--no-build` + so TAG trước `up`.** Gạt cần, hay đổi bất cứ biến nào khác, là đổi ENV, không được đổi ẢNH. `up` lấy
 ảnh theo tag `qlts-<dịch vụ>:latest`, không theo container đang chạy, mà một lượt `deploy.sh` dừng sau bước build để lại tag ấy
 trỏ một ảnh chưa ai duyệt; backend lên là tự `alembic upgrade head`. Nên mọi lệnh `up` gõ tay trong sổ này đều có `--no-build`
-và đứng sau phép so tag với ảnh đang chạy: lệch ⇒ DỪNG, báo owner. Sau khi lùi (§8.1) phép so ấy đỏ là đúng, vì `:latest` vẫn là
-ảnh MỚI: mở băng lúc đó là §8.1 Step 7. Khoá tĩnh: `test_b27_xv_up_ung_dung_go_tay_phai_no_build_va_so_tag`.
+và đứng sau phép so tag với ảnh đang chạy: lệch ⇒ DỪNG, báo owner. Sau khi lùi bản thì phép so ấy đỏ là đúng, vì `:latest` vẫn
+là ảnh MỚI: xem "Đang ở bản cũ" ở trên. Khoá tĩnh: `test_b27_xv_up_ung_dung_go_tay_phai_no_build_va_so_tag`.
 
 > 🔴 **`-f docker-compose.yml` là BẮT BUỘC ở mọi lệnh production.** Thiếu nó, Compose tự nạp `docker-compose.override.yml` của
 > DEV. Trên máy có `Backend_FastAPI/.env`, nó **dựng cấu hình development trên production** mà không báo gì.
