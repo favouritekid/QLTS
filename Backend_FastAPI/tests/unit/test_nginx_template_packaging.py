@@ -7505,7 +7505,8 @@ def _kho_hai_ban(goc: Path) -> None:
     """Kho git của máy ấy: `moc_cu` là mốc cuối của bản cũ, bản mới thêm hai mốc nữa. Tag lùi chỉ vào bản cũ. Tệp migration có hai kiểu viết như
     trong kho thật, kiểu cũ không chú thích kiểu dữ liệu."""
     kieu_cu, kieu_moi = "revision = '%s'\ndown_revision = %s\n", 'revision: str = "%s"\ndown_revision: Union[str, None] = %s\n'
-    for ban, moc in (("cu", {"moc_goc": "None", "moc_truoc": "'moc_goc'", "moc_cu_b": '"moc_truoc"', "moc_cu": '(\n    "moc_truoc",\n    "moc_cu_b",\n)'}),
+    for ban, moc in (("cu", {"moc_goc": "None", "moc_truoc": "'moc_goc'", "moc_cu_b": '"moc_truoc"', "moc_cu_c": '"moc_truoc"',
+                             "moc_cu": '(\n    "moc_truoc",\n    "moc_cu_b",\n    "moc_cu_c",\n)'}),
                      ("moi", {"moc_do_dang": "'moc_cu'", "moc_moi": '"moc_do_dang"'})):
         for ten, cha in moc.items():
             _ghi_tep(goc / "Backend_FastAPI/alembic/versions" / f"{ten}.py", (kieu_cu if ten == "moc_truoc" else kieu_moi) % (ten, cha))
@@ -7522,7 +7523,8 @@ def _kho_hai_ban(goc: Path) -> None:
     pytest.param(["moc_cu"], "", id="moc-cuoi-cua-ban-cu"),
     pytest.param(["moc_truoc"], "cũ hơn bản cũ", id="chup-tu-truoc-ca-ban-cu"),
     pytest.param(["moc_goc"], "cũ hơn bản cũ", id="cha-cua-mot-tep-viet-kieu-cu"),
-    pytest.param(["moc_cu_b"], "cũ hơn bản cũ", id="cha-thu-hai-cua-tep-gop-hai-nhanh"),
+    pytest.param(["moc_cu_b"], "cũ hơn bản cũ", id="cha-thu-hai-cua-tep-gop-ba-nhanh"),
+    pytest.param(["moc_cu_c"], "cũ hơn bản cũ", id="cha-thu-ba-cua-tep-gop-ba-nhanh"),
     pytest.param(["moc_do_dang"], "export QLTS_RESTORE_VERSION=moc_do_dang", id="chup-khi-migration-da-chay-do"),
     pytest.param(["moc_do_dang", "moc_cu"], "export QLTS_RESTORE_VERSION=moc_cu,moc_do_dang", id="hai-moc-chi-moc-dau-dung"),
     pytest.param([], "không đọc được mốc của bản sao", id="khong-co-moc"),
@@ -7970,15 +7972,21 @@ def test_khoi_phuc_step_4_cua_8_1_chi_dua_ma_cu_len_khi_csdl_da_khoi_phuc_xong(t
 @_can_bash_va_git
 def test_khoi_phuc_vao_csdl_khac_khong_lam_status_noi_csdl_chinh_da_xong(tmp_path):
     """Khôi phục bản chụp vào CSDL phụ để tra các dòng sẽ mất, thấy KHÔI PHỤC XONG rồi dán Step 4: mã cũ lên khi CSDL chính chưa hề khôi phục."""
-    may, da_len = _MayCsdl(tmp_path), tmp_path / "da-len"
+    may, da_len, tag = _MayCsdl(tmp_path), tmp_path / "da-len", {"QLTS_ROLLBACK_TAG": _TAG_LUI}
+    _kho_hai_ban(tmp_path)
     _ghi_tep(tmp_path / "scripts" / "rollback-up.sh", 'echo "$*" >> da-len\n')
     lenh = may.doi_soat()
-    assert _ket_khoi_phuc(may.go(may.doi_soat("qlts_staging"))) == "xong"
-    assert may.go(_buoc_8_1("4")).returncode == 1 and not da_len.exists()
+    # Bản chụp ấy ở mốc của bản mới, mà cửa sổ đã đặt tag của bản cũ: CSDL phụ thì không phải so, mã cũ không chạy trên nó.
+    kq = may.go("bash scripts/restore-db.sh check backups/before_restore_*.sql qlts_staging", **tag)
+    assert kq.returncode == 0, _ra(kq)
+    # Còn bản sao này đúng mốc của bản cũ: chỉ tên CSDL cho biết lượt ấy không phải của CSDL chính.
+    assert _ket_khoi_phuc(may.go(may.doi_soat("qlts_staging"), **tag)) == "xong"
+    assert may.go(_buoc_8_1("4"), **tag).returncode == 1 and not da_len.exists()
     # Hỏi về đúng CSDL phụ thì vẫn hỏi được, và lượt ấy không xoá dấu của CSDL chính.
-    assert _ket_khoi_phuc(may.go("bash scripts/restore-db.sh status qlts_staging")) == "xong"
-    assert _ket_khoi_phuc(may.go(lenh)) == "xong"
-    assert _ket_khoi_phuc(may.go(may.doi_soat("qlts_staging"), hong="tat-truoc-commit", gia_hoi=60)) == "chua-biet"
+    assert _ket_khoi_phuc(may.go("bash scripts/restore-db.sh status qlts_staging", **tag)) == "xong"
+    assert _ket_khoi_phuc(may.go(lenh, **tag)) == "xong"
+    kq = may.go(may.doi_soat("qlts_staging"), hong="tat-truoc-commit", gia_hoi=60)
+    assert _ket_khoi_phuc(kq) == "chua-biet" and "hỏi lại bằng bash scripts/restore-db.sh status qlts_staging\n" in kq.stderr, _ra(kq)
     (tmp_path / "tat").unlink()
     assert may.status() == "xong" and _ket_khoi_phuc(may.go("bash scripts/restore-db.sh status qlts_staging")) == "nguyen"
 
