@@ -911,6 +911,9 @@ class DemCuaSo(NamedTuple):
 # hạn được đặt TRONG cùng script với INCR, và khoá không hạn (TTL < 0) được chữa ngay (B-D2b).
 #   ARGV[1] cửa sổ (giây, ≥ 1) · KEYS[1] bộ đếm
 # Trả {n, ttl} (n ≥ 1, ttl > 0); ô đầu -1 = giá trị đang lưu hỏng (không ghi gì), -2 = tham số sai.
+# Khoá mới chưa có hạn nên cũng rơi vào TTL < 0. ĐỪNG lấy n == 1 làm dấu hiệu khoá mới: bộ đếm vừa được trả về 0
+# (``_LUA_TRA_LAN_DEM``) thì lần này cũng ra 1, đặt hạn lại là kéo dài một cửa sổ đang mở. Cửa sổ ấy còn dưới nửa giây
+# thì TTL làm tròn về 0: báo 1, vì lần này vẫn là đã đếm. Từ lần thứ hai thì để nguyên 0, nơi gọi coi là không đếm được.
 _LUA_DEM_CUA_SO_CO_DINH = """
 local window = tonumber(ARGV[1])
 if window == nil or window < 1 or window ~= math.floor(window) then
@@ -922,9 +925,11 @@ if cur and cur ~= '0' and not string.match(cur, '^[1-9][0-9]*$') then
 end
 local n = redis.call('INCR', KEYS[1])
 local t = redis.call('TTL', KEYS[1])
-if n == 1 or t < 0 then
+if t < 0 then
   redis.call('EXPIRE', KEYS[1], window)
   t = redis.call('TTL', KEYS[1])
+elseif n == 1 and t == 0 then
+  t = 1
 end
 return {n, t}
 """
@@ -956,6 +961,25 @@ async def redis_fixed_window_incr_or_raise(counter_key: str, window_seconds: int
         )
         raise RedisUnavailableError(f"{key_label}: unexpected result")
     return DemCuaSo(count=raw[0], ttl=raw[1])
+
+
+# Trả lại MỘT lần đếm của cửa sổ trên. Bộ đếm đã hết hạn, đã về 0 hay đang hỏng thì để yên: ``DECR`` một khoá vắng là tạo
+# ra khoá ``-1`` không hạn, lần đếm sau coi là hỏng.
+_LUA_TRA_LAN_DEM = """
+local cur = redis.call('GET', KEYS[1])
+if cur and string.match(cur, '^[1-9][0-9]*$') then
+  redis.call('DECR', KEYS[1])
+end
+return 0
+"""
+
+
+async def redis_fixed_window_refund_or_raise(counter_key: str, key_label: str) -> None:
+    """Trả lại một lần ``redis_fixed_window_incr_or_raise`` đã đếm, hạn của cửa sổ giữ nguyên.
+
+    Raises ``RedisUnavailableError`` khi Redis không trả lời / từ chối vì lý do vận hành.
+    """
+    await _call_or_raise_unavailable(key_label, (counter_key,), "eval", _LUA_TRA_LAN_DEM, 1, counter_key)
 
 
 class DatChoMFA(NamedTuple):

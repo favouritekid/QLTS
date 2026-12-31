@@ -399,11 +399,15 @@ async def _handle_delivery_status(db: AsyncSession, data: dict):
 
     delivery = None
 
+    # Cả hai lượt tìm đều giữ luôn dòng tin tới lúc lưu. Người bấm "Gửi lại", lượt quét và worker cũng đổi trạng thái và
+    # lịch của nó: xét theo bản đọc từ trước là không thấy lịch họ vừa đặt nên để sót lại. Không giữ thì câu ghi ở dưới
+    # cũng phải đợi họ, trừ khi lời báo không đổi gì so với bản đã đọc.
     # Step 1: try msg_id lookup
     if msg_id:
         result = await db.execute(
             select(NotificationDelivery)
             .where(NotificationDelivery.provider_message_id == msg_id)
+            .with_for_update()
         )
         delivery = result.scalar_one_or_none()
 
@@ -414,6 +418,7 @@ async def _handle_delivery_status(db: AsyncSession, data: dict):
             result = await db.execute(
                 select(NotificationDelivery)
                 .where(NotificationDelivery.id == parsed_id)
+                .with_for_update()
             )
             delivery = result.scalar_one_or_none()
             if delivery and msg_id:
@@ -440,6 +445,10 @@ async def _handle_delivery_status(db: AsyncSession, data: dict):
         if delivery.status == "sent":
             delivery.status = "delivered"
         else:
+            if delivery.status == "queued":
+                # Lịch của tin đang chờ gửi (vừa có người bấm "Gửi lại", hay hàng đợi từ chối) chỉ để lượt quét nhìn thấy
+                # nó. Lần trước đã tới mà lịch ấy còn thì một lần gọi khác của tin báo hỏng về sau là lượt quét gửi thêm.
+                delivery.next_retry_at = None
             delivery.status = "sent"
             delivery.sent_at = datetime.now(timezone.utc)
         # Persist msg_id (covers both direct hit and fallback paths)
@@ -450,7 +459,14 @@ async def _handle_delivery_status(db: AsyncSession, data: dict):
         # KHÔNG vào cột — chỉ mã số chuẩn hoá + nhãn cố định (luật lối ra ở ``app/gateways/zalo.py``).
         from app.gateways.zalo import ZALO_LABEL_PROVIDER_ERROR, normalize_zalo_code
 
-        delivery.status = "failed"
+        if delivery.status == "queued":
+            # Họ báo về một lần gọi trước (trước lần bấm "Gửi lại", hay của worker bị tắt lúc chưa kịp lưu), tin vẫn đang
+            # chờ gửi. Đổi sang "hỏng" là hàng đợi mà từ chối nó thì không ai xếp lại nữa: việc ấy chỉ xét tin chờ gửi.
+            # Để luôn lịch, vì bị từ chối đúng lúc dòng của nó đang bị giữ ở đây thì ``schedule_unqueued`` cũng bỏ qua nó.
+            # Việc của nó đã ở trong hàng đợi thì lần xếp thêm của lượt quét là thừa, worker bỏ qua (``FIRST_ATTEMPT``).
+            delivery.next_retry_at = datetime.now(timezone.utc)
+        else:
+            delivery.status = "failed"
         delivery.error_reason = (
             f"Zalo callback error {normalize_zalo_code(error_code)}: {ZALO_LABEL_PROVIDER_ERROR}"
         )

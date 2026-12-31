@@ -7,6 +7,7 @@ nâng mức thì KHÔNG có khoá ``tuple``, nên ca thử đỏ; đó là lỗi
 Lấy pid từ ``pg_locks`` vì ``pg_stat_activity`` đứng yên trong một giao dịch.
 """
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from typing import Optional
 
@@ -76,3 +77,16 @@ async def cho_bi_chan(giu, luot: asyncio.Task, bang, pid: Optional[int] = None) 
             return
         await asyncio.sleep(0.05)
     raise AssertionError(f"không thấy lượt nào đợi một dòng của {bang.__tablename__}: {thay}")
+
+
+def chay_tien_trinh_khac(ham, *tham_so):
+    """Gọi ``ham`` ở luồng riêng, như một tiến trình khác, đợi nó xong rồi trả kết quả. Quá 30 giây là nó đang bị khoá
+    chặn: ca đỏ.
+
+    Dành cho đồ giả của một hàm THƯỜNG (lệnh xếp hàng, gọi giữa một lượt chạy): ở đó không ``await`` được. ``ham`` phải
+    mở phiên bằng ``task_db_session``, vì phiên của ca thử gắn với vòng sự kiện của ca."""
+    luong = ThreadPoolExecutor(1)
+    try:
+        return luong.submit(ham, *tham_so).result(timeout=30)
+    finally:
+        luong.shutdown(wait=False)

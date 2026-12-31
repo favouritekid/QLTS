@@ -266,7 +266,7 @@ async def replay_delivery(
     await db.commit()
 
     # Best-effort enqueue — if Celery is down, sweep task will pick it up
-    enqueued = notification_delivery_ops_service.enqueue_delivery_task(record.id)
+    enqueued = await notification_delivery_ops_service.enqueue_delivery_task(record.id)
 
     log.info("Delivery replayed", delivery_id=delivery_id, enqueued=enqueued)
     return schemas.ReplayResponse(

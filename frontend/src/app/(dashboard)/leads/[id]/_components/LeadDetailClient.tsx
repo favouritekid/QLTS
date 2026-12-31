@@ -18,8 +18,6 @@ import {
   Trash2,
   Zap,
   PhoneCall,
-  Copy,
-  Check,
   MoreHorizontal,
   TrendingUp,
   Target,
@@ -78,7 +76,8 @@ import { LeadInfoTabs } from "./LeadInfoTabs";
 import { LeadConsultSection } from "@/components/leads/LeadConsultSection";
 import { WorkflowBreadcrumb } from "@/components/common";
 import { cn, sanitizeColorCode } from "@/lib/utils";
-import { copyToClipboard } from "@/lib/clipboard";
+import { PhoneCopyButton, PhoneLink } from "@/components/common/PhoneLink";
+import { useDialNumber } from "@/hooks/useDialNumber";
 import { getLeadScoreLabel, getLeadScoreTextColor } from "@/constants";
 import type { LeadDetail, TimelineItem, LeadInsights } from "@/types/lead.types";
 
@@ -112,18 +111,10 @@ export function LeadDetailClient({ leadId, initialData, initialTimeline, initial
   const [reopenDialogOpen, setReopenDialogOpen] = useState(false);
   const [requestReopenDialogOpen, setRequestReopenDialogOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const [phoneCopied, setPhoneCopied] = useState(false);
-
-  // Copy phone number to clipboard (fallback execCommand khi HTTP/insecure)
-  const handleCopyPhone = async (phone: string) => {
-    if (await copyToClipboard(phone)) {
-      setPhoneCopied(true);
-      setTimeout(() => setPhoneCopied(false), 2000);
-    }
-  };
 
   // Fetch lead data with SSR prefetched initialData
   const { data: lead, isLoading, isError, error } = useLead(leadId, true, { initialData });
+  const dialNumber = useDialNumber(lead?.phone);
   const {
     data: timeline,
     isError: isTimelineError,
@@ -297,34 +288,28 @@ export function LeadDetailClient({ leadId, initialData, initialTimeline, initial
           <div className="flex items-center gap-3 bg-muted rounded-xl md:rounded-2xl p-2 md:p-3 border border-border">
             <div className="flex flex-col items-start md:items-end flex-1 min-w-0">
               <div className="flex items-center gap-2">
-                <span className="text-base md:text-lg font-bold text-foreground">{lead.phone}</span>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-11 w-11 sm:h-6 sm:w-6 p-0 text-muted-foreground hover:text-muted-foreground shrink-0"
-                  onClick={() => handleCopyPhone(lead.phone)}
-                  aria-label={phoneCopied ? "Đã sao chép" : "Sao chép số điện thoại"}
-                >
-                  {phoneCopied ? (
-                    <Check className="h-3.5 w-3.5 text-success-600" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                </Button>
+                <PhoneLink
+                  phone={lead.phone}
+                  contactName={lead.full_name}
+                  className="text-lg md:text-xl font-bold tabular-nums text-foreground"
+                />
+                <PhoneCopyButton phone={lead.phone} contactName={lead.full_name} />
               </div>
               <span className="text-xs text-muted-foreground">SĐT chính</span>
             </div>
-            <Button
-              size="default"
-              className="bg-gradient-to-r from-success-500 to-success-600 hover:from-success-600 hover:to-success-700 text-white font-semibold rounded-xl shadow-lg shadow-success-200 hover:shadow-success-300 transition-colors hover:scale-105 active:scale-95 md:size-lg shrink-0"
-              asChild
-            >
-              <a href={`tel:${lead.phone}`}>
-                <PhoneCall className="mr-1.5 md:mr-2 h-4 w-4 md:h-5 md:w-5" />
-                <span className="hidden sm:inline">GỌI NGAY</span>
-                <span className="sm:hidden">Gọi</span>
-              </a>
-            </Button>
+            {dialNumber && (
+              <Button
+                size="default"
+                className="bg-gradient-to-r from-success-500 to-success-600 hover:from-success-600 hover:to-success-700 text-white font-semibold rounded-xl shadow-lg shadow-success-200 hover:shadow-success-300 transition-colors hover:scale-105 active:scale-95 md:size-lg shrink-0"
+                asChild
+              >
+                <a href={`tel:${dialNumber}`}>
+                  <PhoneCall className="mr-1.5 md:mr-2 h-4 w-4 md:h-5 md:w-5" />
+                  <span className="hidden sm:inline">GỌI NGAY</span>
+                  <span className="sm:hidden">Gọi</span>
+                </a>
+              </Button>
+            )}
           </div>
 
           {/* Right: Actions */}

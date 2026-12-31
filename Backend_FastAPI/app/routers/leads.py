@@ -12,14 +12,13 @@ import structlog
 from .. import database, models, schemas
 from ..core.deps import CasbinAuth, LeadListFilter, get_current_active_user, get_lead_for_user, get_lead_list_filter, require_admin, require_admin_or_manager, require_expected_user  # ✅ Phase 2.2
 from ..schemas.collaborator import LeadValidityUpdate
-from ..services import distribution_service, insights_service, lead_service
+from ..services import distribution_service, insights_service, lead_service, pipeline_service
 from ..utils.csv_helpers import sanitize_csv_cell
 from ..services.notification_dispatcher import safe_dispatch, rooms_for_lead  # ✅ NOTIFICATION 2.0 + scoped rooms
 from ..services.notification_payloads import EventPayload  # ✅ Phase 1
 from ..core.events import SystemEvents  # ✅ NOTIFICATION 2.0
 from ..core.constants import UserRole
 from ..utils.exceptions import (
-    BusinessRuleViolation,
     ConflictError,
     ResourceNotFoundError,
 )
@@ -1158,6 +1157,8 @@ async def update_a_consultation(
     repo = LeadRepository(db)
     consultation = await repo.get_consultation_with_status_stage(consultation_id)
     old_status_id = consultation.consultation_status_id if consultation else None
+    # Chép ra biến ngay: service sửa trên CHÍNH đối tượng này.
+    old_scheduled_at = consultation.scheduled_at if consultation else None
 
     # Capture lead state before update (for cascade dispatch)
     old_lead_consultation_status = lead.consultation_status_id
@@ -1211,6 +1212,22 @@ async def update_a_consultation(
                 dedupe_key=f"lead_status_changed:{lead.id}:{lead.consultation_status_id}",
                 rooms=rooms_for_lead(lead),
             )
+
+    # Giờ hẹn đổi thì danh sách và trang lead của cán bộ phụ trách phải tự làm mới, KHÔNG
+    # xét kết quả có đổi hay không: dời / huỷ không đổi kết quả nên nhánh trên không chạy,
+    # còn đổi cả hai ở lượt không phải mới nhất thì CONSULTATION_UPDATED chỉ tới quản trị.
+    if result.scheduled_at != old_scheduled_at:
+        await safe_dispatch(
+            db=db,
+            event=SystemEvents.LEAD_UPDATED,
+            payload=EventPayload.for_lead_updated(
+                lead, current_user,
+                updated_fields=["next_activity_at"],
+                status_changed=False,
+            ),
+            dedupe_key=f"lead_updated:{lead.id}:{int(datetime.now().timestamp())}",
+            rooms=rooms_for_lead(lead),
+        )
 
     return result
 
@@ -1797,12 +1814,7 @@ async def update_lead_consultation_status(
             "Please refresh and try again."
         )
 
-    # ✅ FIX #26: Enforce loss_reason_code for final negative transitions
-    if validated_status.is_final and validated_status.outcome_type == "negative":
-        if not status_update.loss_reason_code:
-            raise BusinessRuleViolation(
-                detail="loss_reason_code is required when transitioning to a final negative status"
-            )
+    pipeline_service.ensure_loss_reason(validated_status, status_update.loss_reason_code)
 
     # Store old status for history/notification
     old_status_id = lead.consultation_status_id

@@ -1,0 +1,9 @@
+[
+  { "case": "chọn lại đúng phút đang hiện", "a": "2030-01-10T07:30:59.750Z", "b": "2030-01-10T07:30:00Z", "same": true },
+  { "case": "sang phút kế tiếp, cách nhau chưa tới một giây", "a": "2030-01-10T07:30:59.750Z", "b": "2030-01-10T07:31:00Z", "same": false },
+  { "case": "mất phần lẻ của giây", "a": "2030-01-10T07:30:42.654321Z", "b": "2030-01-10T07:30:42Z", "same": true },
+  { "case": "viết theo múi giờ khác", "a": "2030-01-10T14:30:00+07:00", "b": "2030-01-10T07:30:00Z", "same": true },
+  { "case": "cùng giờ, khác ngày", "a": "2030-01-10T07:30:00Z", "b": "2030-01-11T07:30:00Z", "same": false },
+  { "case": "cùng trống", "a": null, "b": null, "same": true },
+  { "case": "một bên trống", "a": "2030-01-10T07:30:00Z", "b": null, "same": false }
+]

@@ -11,6 +11,7 @@ import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
+from app.constants.admission_circular import VN_TZ
 from app.core.event_groups import NotificationEventGroup, DEFAULT_GROUP_CHANNELS, NotificationChannel
 from app.repositories import NotificationPreferenceRepository
 
@@ -87,7 +88,8 @@ async def is_quiet_hours(preference: models.NotificationPreference) -> bool:
     if not preference.quiet_hours_start or not preference.quiet_hours_end:
         return False
 
-    now = datetime.now().time()
+    # Người dùng đặt theo giờ Việt Nam, máy chủ chạy giờ UTC.
+    now = datetime.now(VN_TZ).time()
     start = preference.quiet_hours_start
     end = preference.quiet_hours_end
 
