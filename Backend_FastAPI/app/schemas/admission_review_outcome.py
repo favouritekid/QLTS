@@ -19,7 +19,7 @@ from .admission_review_decision import MajorRefOut
 from .admission_review_member import MemberRunRefOut, OwnerGroup
 from .admission_review_selection import INT4_MAX, SelectionQuestion
 
-CAPS_MAX_ITEMS = 500
+CAPS_MAX_ITEMS = 1000  # mỗi danh sách
 CAP_MAX = 9999
 
 BlockerCode = Literal[

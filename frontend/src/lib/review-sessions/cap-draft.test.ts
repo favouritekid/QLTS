@@ -25,7 +25,7 @@ import {
 } from "@/lib/review-sessions/cap-draft"
 import { onlyDraft } from "@/lib/review-sessions/draft-id"
 import { capsGia, capRowGia, majorRefGia } from "@/test/mocks/review-sessions-data"
-import { capsSchema, type ReviewCaps } from "@/lib/zod/review-outcome"
+import { capsPutBodySchema, capsSchema, type ReviewCaps } from "@/lib/zod/review-outcome"
 
 function caps(over: Record<string, unknown> = {}): ReviewCaps {
   return capsSchema.parse(capsGia(over))
@@ -128,6 +128,15 @@ describe("thân gửi", () => {
       gui("B", 2),
       gui("C", 3),
     ])
+  })
+
+  it("500 ngành đang lưu số, một ngành rời danh mục, thêm số cho một ngành nữa ⇒ gửi được đủ 501 số", () => {
+    const rows = Array.from({ length: 499 }, (_, i) => capRowGia({ offering_academic_info_id: i + 1 }))
+    const other_majors = [majorRefGia({ offering_academic_info_id: 501 })]
+    const c = caps({ rows, other_majors, paper_only: [cuaNganh(500, "Ngành đã xoá", 3)] })
+    const { body, valid } = buildCapsPlan(c, setCapText(addMajor(newCapDraft(2), 501), 501, "7", "<tên ngành>"), 2)
+    expect([valid, body.caps.length, body.caps.at(-2), body.caps.at(-1)]).toEqual([true, 501, guiMa(500, 3), guiMa(501, 7)])
+    expect(capsPutBodySchema.safeParse(body).success).toBe(true)
   })
 
   it("dòng theo tên: thiếu tên, thiếu số, trùng tên đều báo; dòng trống hẳn thì bỏ qua", () => {

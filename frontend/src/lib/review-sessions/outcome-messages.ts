@@ -47,6 +47,10 @@ export const CAPS_ADD_LINE = "Thêm dòng"
 export const CAPS_REMOVE_MAJOR = "Gỡ"
 /** [ĐX] */
 export const CAPS_REMOVE_LINE = "Xoá dòng"
+/** Xoá được dòng ở phần "ngành khác trên giấy"; dòng ở bảng ngành thì chỉ để trống được ô số. [ĐX] */
+export function capsTooMany(count: number, max: number): string {
+  return `Có ${count} dòng có số, quá giới hạn ${max} dòng một lần lưu. Xoá bớt dòng hoặc để trống bớt ô số rồi lưu lại.`
+}
 export const CAPS_SAVE = "Lưu"
 export const CAPS_DISCARD = "Bỏ thay đổi"
 /**

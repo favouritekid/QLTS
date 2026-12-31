@@ -80,6 +80,11 @@ describe("thân gửi đi", () => {
     expect(duoc(capsPutBodySchema, { ...SO, paper_only: [{ ...SO.paper_only[0], max_admissions: so }] })).toBe(mong)
   })
 
+  it.each(["caps", "paper_only"] as const)("%s: 1000 dòng thì gửi được, 1001 dòng thì không", (ten) => {
+    const dong = (n: number) => duoc(capsPutBodySchema, { ...SO, [ten]: Array.from({ length: n }, () => SO[ten][0]) })
+    expect([dong(1000), dong(1001)]).toEqual([true, false])
+  })
+
   it("tên ngành đếm sau khi gộp khoảng trắng, như máy chủ", () => {
     const ten = (major_label: string) => duoc(capsPutBodySchema, { ...SO, paper_only: [{ ...SO.paper_only[0], major_label }] })
     expect([ten("   "), ten("ạ".repeat(255)), ten("ạ".repeat(256)), ten(`  ${"a".repeat(200)}${" ".repeat(100)}b  `)]).toEqual([false, true, false, true])

@@ -112,6 +112,14 @@ async def test_gui_hai_danh_sach_rong_thi_xoa_het_so(client, admin_token_headers
     assert ok(await luu_so(client, h, sid))["totals"]["paper_total"] == 0 and await _so_trong_csdl(sid) == []
 
 
+async def test_luu_duoc_1000_dong_mot_lan(client, admin_token_headers, d):
+    """Khuôn dữ liệu nhận tới 1000 dòng: dịch vụ và CSDL không được chặn sớm hơn."""
+    h = admin_token_headers
+    sid = await dung(client, h, d, d["em"], kiem=False, **QUYET_DINH_CU)
+    out = ok(await luu_so(client, h, sid, theo_ten=[(f"Ngành {i:04d}", 1) for i in range(1000)]))
+    assert (len(out["paper_only"]), len(await _so_trong_csdl(sid))) == (1000, 1000)
+
+
 async def _hoc_vu_nam_khac(d) -> int:
     await sql("UPDATE offering_academic_info SET academic_year = :n WHERE id = :i", n=NAM_KHAC, i=d["ai"]["oto_lt"])
     return d["ai"]["oto_lt"]

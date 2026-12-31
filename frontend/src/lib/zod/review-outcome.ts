@@ -12,7 +12,8 @@ import { majorRefSchema } from "./review-decision"
 import { MEMBER_REMOVE_REASON_MAX_LENGTH, memberRunRefSchema } from "./review-sessions"
 
 // ───────────────────────────── giới hạn kỹ thuật ─────────────────────────────
-export const CAPS_MAX_ITEMS = 500
+/** Trần của mỗi danh sách gửi đi. Màn chặn sớm hơn: đếm chung cả hai danh sách. */
+export const CAPS_MAX_ITEMS = 1000
 export const CAP_MAX = 9999
 export const CAP_LABEL_MAX_LENGTH = 255
 

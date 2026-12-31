@@ -274,7 +274,7 @@ def test_so_em_tren_giay_tu_0_toi_9999(so, nhan):
                 dung()
 
 
-def test_moi_danh_sach_so_tren_giay_toi_da_500_dong():
+def test_moi_danh_sach_so_tren_giay_toi_da_1000_dong():
     from app.schemas.admission_review_outcome import CapsPutIn
 
     def _gui(so_dong, ten):
@@ -283,9 +283,9 @@ def test_moi_danh_sach_so_tren_giay_toi_da_500_dong():
         return CapsPutIn(**{**goc, ten: [dong[ten]] * so_dong})
 
     for ten in ("caps", "paper_only"):
-        assert len(getattr(_gui(500, ten), ten)) == 500
+        assert len(getattr(_gui(1000, ten), ten)) == 1000
         with pytest.raises(ValidationError):
-            _gui(501, ten)
+            _gui(1001, ten)
 
 
 DUNG = {"kind": "admin_add", "choice_id": 7, "note": "Lý do giả", "based_on_run_id": 3, "based_on_row_hash": "a" * 64, "supersedes_id": None}

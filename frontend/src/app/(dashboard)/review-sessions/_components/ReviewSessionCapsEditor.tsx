@@ -61,10 +61,11 @@ import {
   PAPER_NOTE,
   PAPER_TITLE,
   capsBadMemberHint,
+  capsTooMany,
   inListText,
   majorWithDegree,
 } from "@/lib/review-sessions/outcome-messages"
-import type { ReviewCaps } from "@/lib/zod/review-outcome"
+import { CAPS_MAX_ITEMS, type ReviewCaps } from "@/lib/zod/review-outcome"
 
 import { ReviewErrorAlert } from "./ReviewErrorAlert"
 
@@ -126,7 +127,9 @@ export function ReviewSessionCapsEditor({ sessionId, caps, busy, draft, onDraftC
   const addable = addableMajors(caps, draft)
   const conflicts = draft.staleConflict ? capDraftConflicts(caps, draft) : []
   const showPaper = caps.has_old_decision || caps.paper_only.length > 0 || paperRows.length > 0
-  const canSave = canEdit && !locked && plan.valid
+  const rowCount = plan.body.caps.length + plan.body.paper_only.length
+  const tooMany = rowCount > CAPS_MAX_ITEMS
+  const canSave = canEdit && !locked && plan.valid && !tooMany
   const off = !canEdit || sending
 
   const discard = () => onDraftChange(null)
@@ -285,6 +288,12 @@ export function ReviewSessionCapsEditor({ sessionId, caps, busy, draft, onDraftC
             {CAPS_ADD_LINE}
           </Button>
         </div>
+      ) : null}
+
+      {tooMany ? (
+        <p className="text-sm text-destructive" data-testid="so-em-qua-nhieu">
+          {capsTooMany(rowCount, CAPS_MAX_ITEMS)}
+        </p>
       ) : null}
 
       {failed !== null ? (

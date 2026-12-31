@@ -192,6 +192,30 @@ describe("thẻ số em — soạn", () => {
     expect(screen.getByTestId("so-em-luu")).toBeDisabled()
   })
 
+  it("quá 1000 dòng có số ⇒ khoá Lưu, nói rõ giới hạn; bớt một số thì lưu được", async () => {
+    mayChu(
+      sessionDanhSachGia(),
+      capsGia({ rows: Array.from({ length: 1000 }, (_, i) => capRowGia({ offering_academic_info_id: 1000 + i })) }),
+    )
+    const than = batPut()
+    await moTrang()
+    await moBanSoan()
+    fireEvent.click(screen.getByTestId("so-em-them-dong"))
+    go("so-em-ten-0", "Dược cũ")
+    expect(screen.queryByTestId("so-em-qua-nhieu")).toBeNull()
+    go("so-em-so-0", "7")
+    expect(screen.getByTestId("so-em-qua-nhieu").textContent).toBe(
+      "Có 1001 dòng có số, quá giới hạn 1000 dòng một lần lưu. Xoá bớt dòng hoặc để trống bớt ô số rồi lưu lại.",
+    )
+    expect(screen.getByTestId("so-em-luu")).toBeDisabled()
+    go("so-em-o-1000", "")
+    expect(screen.queryByTestId("so-em-qua-nhieu")).toBeNull()
+    fireEvent.click(screen.getByTestId("so-em-luu"))
+    await waitFor(() => expect(than).toHaveLength(1))
+    const { caps, paper_only } = than[0] as { caps: unknown[]; paper_only: unknown[] }
+    expect([caps.length, paper_only]).toEqual([999, [{ major_label: "Dược cũ", max_admissions: 7 }]])
+  })
+
   it("409: hiện câu, giữ chữ, ngành người khác vừa thêm hiện ra; chỉ nút đè mới gửi version mới", async () => {
     const moi = capsGia({ session_version: 3, rows: [capRowGia(), capRowGia({ offering_academic_info_id: 60, max_admissions: 7 })] })
     mayChu(sessionDanhSachGia(), capsGia(), moi)
