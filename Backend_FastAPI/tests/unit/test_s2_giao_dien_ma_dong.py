@@ -23,6 +23,7 @@ from app.schemas.admission_review import SeatTieOut
 from app.services import admission_review_errors as loi
 from app.services import admission_review_outcome as luat
 from app.services import admission_review_outcome_text as chu
+from app.services import admission_review_reason_catalog as bang_ly_do
 from app.services import admission_review_selection_service as dich_vu
 from app.services import council_set_gate_service as cong
 from app.utils.exceptions import ProfileHeldByReviewSession
@@ -179,9 +180,9 @@ TEN_TREN_MAN = {
 
 
 def _ten_duoc_goi():
-    """Mọi tên trong ngoặc kép ở câu của hai mô-đun kết quả xét, trừ chú thích và nhãn nút trả lời (máy chủ gửi chính nhãn ấy lên màn)."""
+    """Mọi tên trong ngoặc kép ở câu của bảng lý do và hai mô-đun kết quả xét, trừ chú thích và nhãn nút trả lời (máy chủ gửi chính nhãn ấy lên màn)."""
     ra = set()
-    for mo_dun in (luat, chu):
+    for mo_dun in (bang_ly_do, luat, chu):
         cay = ast.parse(Path(mo_dun.__file__).read_text(encoding="utf-8"))
         chu_thich = {id(n.value) for n in ast.walk(cay) if isinstance(n, ast.Expr)}
         for nut in ast.walk(cay):

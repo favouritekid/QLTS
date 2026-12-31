@@ -771,6 +771,15 @@ async def test_tep_theo_nhom_chi_co_muc_cua_nhom_ay(client, admin_token_headers,
     assert ky_vong and [d[5] for d in dong[7:]] == ky_vong
 
 
+async def test_em_hoc_phi_khac_nganh_la_viec_cua_can_bo_ho_so_khong_phai_cua_ke_toan(client, admin_token_headers, da_kiem):
+    """Đo ở ô lọc "Ai xử lý" và ở tệp Excel: hai nơi cán bộ mở ra để lấy việc của mình."""
+    h, sid, ma = admin_token_headers, da_kiem["sid"], "HS-2026-%05d" % da_kiem["hs"]["lech"]
+    for nhom, co in (("profile_officer", True), ("accountant", False)):
+        o_loc = {x["profile_code"] for x in (await bang(client, h, sid, owner_group=nhom))["items"]}
+        trong_tep = {d[1] for d in (await _tai(client, h, sid, owner_group=nhom))[1][7:]}
+        assert (ma in o_loc, ma in trong_tep) == (co, co), nhom
+
+
 async def test_tai_tep_ghi_vet_bo_loc_va_so_dong(client, admin_token_headers, admin_user_in_db, da_kiem):
     h, sid = admin_token_headers, da_kiem["sid"]
     _, dong, _ = await _tai(client, h, sid, result="passed")

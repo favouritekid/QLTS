@@ -13,6 +13,7 @@ import pytest
 from app.models import admission_review_selection as m
 from app.services import admission_review_answers as A
 from app.services import admission_review_outcome as O
+from app.services import admission_review_reason_catalog as C
 from app.services import admission_review_rules as R
 from app.services import admission_review_selection_service as S
 from tests.unit import test_gd2b_luat_thuan as B
@@ -668,6 +669,12 @@ def test_hoc_phi_khac_nganh_ma_ho_so_khong_con_nut_yeu_cau_sua_thi_cau_dan_van_c
     """Nút ấy chỉ có khi hồ sơ đã nộp hoặc đã nộp lại, mà điều vướng này nêu cả hồ sơ ở trạng thái khác."""
     cau = O.BLOCKER_BY_CODE["tuition_major_mismatch"].next_step
     assert 'Còn nút "Yêu cầu sửa" thì bấm' in cau and 'Không còn nút ấy, hoặc không sửa, thì Ban thư ký chọn "Loại khỏi lần này"' in cau
+
+
+def test_hoc_phi_khac_nganh_thi_danh_sach_em_va_the_chot_giao_cung_nguoi_dan_cung_cau():
+    """Cùng một em mà hai màn giao cho hai người thì hai bên chờ nhau."""
+    o_danh_sach, o_the_chot = C.REASON_BY_CODE["tuition_major_mismatch"], O.BLOCKER_BY_CODE["tuition_major_mismatch"]
+    assert (o_danh_sach.owner_group, o_danh_sach.next_step) == (o_the_chot.owner_group, o_the_chot.next_step)
 
 
 def test_dang_xet_nguyen_vong_ke_ma_con_cho_thi_cau_dan_neu_ca_bo_lua_chon():

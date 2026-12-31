@@ -53,7 +53,11 @@ VANG_6_1 = (
     ("tuition_not_cleared", "Học phí học kỳ 1 chưa đủ", "accountant", "Đối chiếu khoản học phí và chứng từ."),
     ("thieu_hoc_phi_hk1", "Chưa có khoản học phí học kỳ 1", "accountant", "Đối chiếu ngành xét và lập khoản học phí."),
     ("hoc_phi_chua_gan_nganh", "Khoản học phí học kỳ 1 chưa gắn ngành", "accountant", "Gắn ngành cho khoản học phí."),
-    ("tuition_major_mismatch", "Học phí ghi khác ngành đang xét", "accountant", "Đối chiếu học phí theo nguyện vọng đang xét."),
+    (
+        "tuition_major_mismatch", "Học phí ghi khác ngành đang xét", "profile_officer",
+        'Quản lý hoặc Admin mở hồ sơ. Còn nút "Yêu cầu sửa" thì bấm, tích "Cho phép đổi ngành", cán bộ soát nguyện vọng rồi nộp lại, kế '
+        'toán xác nhận học phí. Không còn nút ấy, hoặc không sửa, thì Ban thư ký chọn "Loại khỏi lần này".',
+    ),
     ("application_fee_not_cleared", "Chưa đóng hoặc miễn lệ phí xét tuyển", "accountant", "Đối chiếu lệ phí với chứng từ."),
     ("mandatory_document_missing", "Thiếu giấy bắt buộc", "profile_officer",
      "Nhắc em nộp, hoặc nộp lại giấy bị từ chối, rồi tải lên hồ sơ."),

@@ -38,6 +38,13 @@ class ReasonEntry:
     next_step: str
 
 
+#: Bước gỡ khoản học phí ghi khác ngành — MỘT câu cho danh sách em và thẻ "Chốt lần xét" (``admission_review_outcome.BLOCKERS``). Việc bắt
+#: đầu ở hồ sơ, kế toán không có nút đổi ngành mà chỉ xác nhận học phí ở bước cuối ⇒ hai màn cùng giao Cán bộ hồ sơ.
+TUITION_MAJOR_MISMATCH_NEXT_STEP = (
+    'Quản lý hoặc Admin mở hồ sơ. Còn nút "Yêu cầu sửa" thì bấm, tích "Cho phép đổi ngành", cán bộ soát nguyện vọng rồi nộp lại, kế '
+    'toán xác nhận học phí. Không còn nút ấy, hoặc không sửa, thì Ban thư ký chọn "Loại khỏi lần này".'
+)
+
 #: Hợp đồng §6.1 — trạng thái, tiền, giấy.
 _STATUS_FEE_DOCUMENT: Tuple[ReasonEntry, ...] = (
     ReasonEntry("profile_draft", "Hồ sơ còn là bản nháp, chưa nộp", GROUP_PROFILE_OFFICER, "Hoàn thiện rồi nộp hồ sơ."),
@@ -79,8 +86,7 @@ _STATUS_FEE_DOCUMENT: Tuple[ReasonEntry, ...] = (
         "Gắn ngành cho khoản học phí.",
     ),
     ReasonEntry(
-        "tuition_major_mismatch", "Học phí ghi khác ngành đang xét", GROUP_ACCOUNTANT,
-        "Đối chiếu học phí theo nguyện vọng đang xét.",
+        "tuition_major_mismatch", "Học phí ghi khác ngành đang xét", GROUP_PROFILE_OFFICER, TUITION_MAJOR_MISMATCH_NEXT_STEP,
     ),
     ReasonEntry(
         "application_fee_not_cleared", "Chưa đóng hoặc miễn lệ phí xét tuyển", GROUP_ACCOUNTANT,

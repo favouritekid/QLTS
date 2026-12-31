@@ -67,6 +67,7 @@ from app.services.admission_review_reason_catalog import (
     GROUP_ADMIN,
     GROUP_PROFILE_OFFICER,
     GROUP_SECRETARY,
+    TUITION_MAJOR_MISMATCH_NEXT_STEP,
 )
 from app.services.admission_review_rules import (
     ALL_CHOICES_FAILED,
@@ -158,11 +159,7 @@ BLOCKERS: Tuple[BlockerEntry, ...] = (
         "Phần mềm chưa xét nguyện vọng kế trong cùng một lần xét. Em muốn học ngành khác thì Quản lý hoặc Admin yêu cầu sửa hồ sơ, cho "
         'phép đổi ngành. Không thì chọn câu khác, bỏ lựa chọn này, hoặc chọn "Loại khỏi lần này".',
     ),
-    BlockerEntry(
-        BLOCK_TUITION_MAJOR_MISMATCH, GROUP_PROFILE_OFFICER, True, True,
-        'Quản lý hoặc Admin mở hồ sơ. Còn nút "Yêu cầu sửa" thì bấm, tích "Cho phép đổi ngành", cán bộ soát nguyện vọng rồi nộp lại, kế '
-        'toán xác nhận học phí. Không còn nút ấy, hoặc không sửa, thì Ban thư ký chọn "Loại khỏi lần này".',
-    ),
+    BlockerEntry(BLOCK_TUITION_MAJOR_MISMATCH, GROUP_PROFILE_OFFICER, True, True, TUITION_MAJOR_MISMATCH_NEXT_STEP),
     BlockerEntry(
         BLOCK_SESSION_CAP_MISSING, GROUP_ADMIN, True, True, 'Nhập số em của ngành ở thẻ "Số em theo Quyết định".',
     ),
