@@ -9023,22 +9023,30 @@ def test_muc_8_5_loi_bao_nao_duoc_giai_thich_cung_la_loi_script_dang_in():
     assert len(loi) == 2 and all(c in deploy for c in loi), f"deploy.sh không in câu nào như vậy: {loi}"
 
 
-def test_so_dan_khoi_dong_lai_celery_worker_thi_xem_viec_dang_chay_ca_truoc_lan_sau():
-    """Khởi động lại celery-worker là mất việc nó đang chạy dở. Trước lệnh ấy: xem nhật ký rồi chờ, đủ lâu cho việc dài nhất, không chen lượt chạy
-    nào vào giữa, vì trong lúc chạy nó nhận thêm việc mà không ai xem. Sau lệnh ấy: xem lại, ghi việc đã mất, rồi mới chạy lại lệnh đổi bản."""
+def test_so_dan_dung_celery_worker_thi_xem_viec_dang_chay_ca_truoc_lan_sau():
+    """Dừng celery-worker là mất việc nó đang chạy dở. Trước khi dừng: xem nhật ký rồi chờ, đủ lâu cho việc dài nhất, không chen lượt chạy nào vào
+    giữa, vì trong lúc chạy nó nhận thêm việc mà không ai xem. Dừng rồi: xem lại, ghi việc đã mất, rồi mới bật lên và chạy lại lệnh đổi bản. Lệnh
+    kia xoá container ấy cùng nhật ký, nên trước nó cũng dừng và ghi. Không dùng `restart`: chưa ai kịp xem thì nó đã nhận việc tiếp."""
     app = _GOC / "Backend_FastAPI" / "app"
     han = [int(s) for tep in (app / "celery_app.py", *(app / "tasks").glob("*.py"))
            for s in re.findall(r"(?m)^ *(?:TASK_TIME_LIMIT_SECONDS = |(?:task_)?time_limit=)(\d+)", _doc(tep))]
-    cho = [(d[:m.start()], d[m.end():]) for ten in _TAI_LIEU_VAN_HANH for d in _doc(_GOC / ten).splitlines()
-           for m in re.finditer(r"docker (container )?restart [^`]*celery-worker", d)]
-    assert len(han) >= 3 and cho, "tiền đề sai: không đọc được hạn của việc, hay sổ không còn chỗ nào dặn như vậy"
-    for truoc, sau in cho:
+    dung = "`docker stop qlts-celery-worker-1`"
+    gach = [d for ten in _TAI_LIEU_VAN_HANH for d in _doc(_GOC / ten).splitlines()
+            if re.search(r"docker (container )?(stop|restart|kill) [^`]*celery-worker", d)]
+    assert len(han) >= 3 and gach, "tiền đề sai: không đọc được hạn của việc, hay sổ không còn chỗ nào dặn như vậy"
+    for d in gach:
+        assert not re.search(r"docker (container )?(restart|kill) [^`]*celery-worker", d), "phải dừng hẳn rồi mới xem lại được"
+        truoc, co_dung, sau = d.partition(dung)
         _, co_xem, doi = truoc.rpartition("xem `docker logs --since 1h qlts-celery-worker-1`")
-        assert co_xem and "`received`" in doi, truoc[-300:]
+        assert co_dung and co_xem and "`received`" in doi, truoc[-300:]
         assert int(re.search(r"lâu nhất (\d+) phút", doi)[1]) * 60 >= max(han), doi
         assert "chạy lại" not in doi, doi
-        xem_lai = sau.partition("chạy lại đúng lệnh")[0]
-        assert "xem lại nhật ký" in xem_lai and "vào biên bản" in xem_lai, sau[:400]
+        xem_lai, co_chay_lai, roi = sau.partition("chạy lại đúng lệnh")
+        assert co_chay_lai and "xem lại nhật ký" in xem_lai and "vào biên bản" in xem_lai, sau[:400]
+        assert "vào biên bản" in xem_lai.partition("docker start")[0], "bật lên rồi mới ghi thì việc mới lẫn vào"
+        truoc_lenh_kia, co_lenh_kia, cuoi = roi.partition("chạy lệnh kia")
+        assert co_lenh_kia and re.search(re.escape(dung) + ".*xem lại và ghi", truoc_lenh_kia), roi[:300]
+        assert "Bản kia cũng vậy thì báo owner" in cuoi, "thiếu lối ra cuối thì người trực đổi qua đổi lại mãi"
 
 
 # ---------------------------------------------------------------------------
