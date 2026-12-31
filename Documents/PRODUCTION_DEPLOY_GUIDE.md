@@ -455,8 +455,9 @@ từ mã Celery 5.5.3, **chưa chạy thử trên production** — kiểm một 
 4. **Không xác nhận được** — coi là "chưa biết", KHÔNG coi là "rảnh":
    - `inspect` / `control` im lặng (rc ≠ 0, "No nodes replied within time constraint") không
      có nghĩa là không có việc. Thử lại với `-t 10`; xem log worker gần đây
-     (`docker logs --since 10m qlts-celery-worker-1`: dòng "received" chưa có "succeeded" /
-     "failed" tương ứng). Đừng dán dòng log lên kênh chung — có thể chứa dữ liệu cá nhân.
+     (`docker logs --since 1h qlts-celery-worker-1`: dòng "received" mà sau đó chưa có dòng
+     "succeeded", "raised", "retry" hay "ignored" cùng mã). Đừng dán dòng log lên kênh chung — có
+     thể chứa dữ liệu cá nhân.
    - `active` còn việc: chờ tới hạn đã định. Mọi task bị Celery tự giết ở ≤ 600 s (riêng
      watchdog lead 900 s), nên chờ quá mức đó mà `active` vẫn không rỗng là bất thường.
    - Quá hạn mà vẫn phải tạo lại: tạo lại = **chấp nhận mất** các việc ACK sớm đang chạy lúc

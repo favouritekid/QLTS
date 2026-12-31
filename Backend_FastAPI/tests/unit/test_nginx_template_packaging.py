@@ -9023,6 +9023,19 @@ def test_muc_8_5_loi_bao_nao_duoc_giai_thich_cung_la_loi_script_dang_in():
     assert len(loi) == 2 and all(c in deploy for c in loi), f"deploy.sh không in câu nào như vậy: {loi}"
 
 
+def test_so_dan_khoi_dong_lai_celery_worker_thi_bao_xem_viec_dang_chay_truoc():
+    """Khởi động lại celery-worker là mất việc nó đang chạy dở: trước lệnh ấy sổ phải bảo xem nhật ký rồi chờ, đủ lâu cho việc dài nhất."""
+    app = _GOC / "Backend_FastAPI" / "app"
+    han = [int(s) for tep in (app / "celery_app.py", *(app / "tasks").glob("*.py"))
+           for s in re.findall(r"(?m)^ *(?:TASK_TIME_LIMIT_SECONDS = |(?:task_)?time_limit=)(\d+)", _doc(tep))]
+    truoc = [d[:m.start()] for ten in _TAI_LIEU_VAN_HANH for d in _doc(_GOC / ten).splitlines()
+             if (m := re.search(r"docker (container )?restart [^`]*celery-worker", d))]
+    assert len(han) >= 3 and truoc, "tiền đề sai: không đọc được hạn của việc, hay sổ không còn chỗ nào dặn như vậy"
+    for doan in truoc:
+        assert "xem `docker logs --since 1h qlts-celery-worker-1`" in doan and "`received`" in doan, doan[-300:]
+        assert int(re.search(r"lâu nhất (\d+) phút", doan)[1]) * 60 >= max(han), doan[-300:]
+
+
 # ---------------------------------------------------------------------------
 # Cổng phải là LỆNH CHẶN, không phải một dòng chữ
 # ---------------------------------------------------------------------------
