@@ -1897,18 +1897,24 @@ async def get_organization_tree_with_aggregation(
     cache_key = f"{ORG_TREE_AGG_CACHE_KEY}:{academic_year}:{include_inactive}"
 
     # Try cache first
+    cached_nodes = None
     try:
         cached_data = await safe_redis_get(cache_key)
         if cached_data:
             log.debug("Cache hit for organization tree aggregation", cache_key=cache_key)
             cached_list = json.loads(cached_data)
             # Convert back to Pydantic models
-            return [
+            cached_nodes = [
                 schemas.OrganizationTreeNodeWithAggregation.model_validate(item)
                 for item in cached_list
             ]
     except Exception as e:
         log.error("Failed to get aggregation from cache", error=str(e))
+
+    # Đệm chứa cây đầy đủ dùng chung cho mọi người. Lọc ngoài khối try: lỗi khi lọc
+    # không được coi là lỗi đọc đệm.
+    if cached_nodes is not None:
+        return await _scope_agg_tree_for_user(db, cached_nodes, current_user)
 
     log.info(
         "Building organization tree with aggregation (3-tier)",
@@ -2068,20 +2074,33 @@ async def get_organization_tree_with_aggregation(
     except Exception as e:
         log.error("Failed to cache organization tree aggregation", error=str(e))
 
-    # ✅ M12 FIX: Filter aggregation tree by user's managed units
-    if current_user is not None:
-        role = getattr(current_user, "role", None)
-        if role == UserRole.MANAGER:
-            managed_ids = set(await _get_managed_unit_ids(db, current_user.id))
-            root_nodes = _filter_agg_tree_by_managed_units(root_nodes, managed_ids)
-        elif role == UserRole.OFFICER:
-            unit_id = getattr(current_user, "unit_id", None)
-            if unit_id:
-                root_nodes = _filter_agg_tree_by_managed_units(root_nodes, {unit_id})
-            else:
-                root_nodes = []
+    return await _scope_agg_tree_for_user(db, root_nodes, current_user)
 
-    return root_nodes
+
+async def _scope_agg_tree_for_user(
+    db: AsyncSession,
+    nodes: List[schemas.OrganizationTreeNodeWithAggregation],
+    current_user=None,
+) -> List[schemas.OrganizationTreeNodeWithAggregation]:
+    """
+    Filter the aggregation tree by the user's role (M12).
+
+    Manager: managed units and their subtrees. Officer: own unit subtree, nothing
+    without a unit. Admin, other roles and no user: unfiltered.
+    """
+    if current_user is None:
+        return nodes
+
+    role = getattr(current_user, "role", None)
+    if role == UserRole.MANAGER:
+        managed_ids = set(await _get_managed_unit_ids(db, current_user.id))
+        return _filter_agg_tree_by_managed_units(nodes, managed_ids)
+    if role == UserRole.OFFICER:
+        unit_id = getattr(current_user, "unit_id", None)
+        if not unit_id:
+            return []
+        return _filter_agg_tree_by_managed_units(nodes, {unit_id})
+    return nodes
 
 
 def _filter_agg_tree_by_managed_units(

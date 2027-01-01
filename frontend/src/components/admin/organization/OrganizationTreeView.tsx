@@ -171,19 +171,19 @@ const TreeNode = memo(function TreeNode({ node, level, onNodeClick }: TreeNodePr
             {/* Statistics */}
             <div className="flex items-center gap-4 mt-1 text-xs text-muted-foreground flex-wrap">
               {/* Direct Programs */}
-              {node.stats.direct_programs > 0 && (
+              {node.stats.direct_majors > 0 && (
                 <div className="flex items-center gap-1">
                   <GraduationCap className="h-3 w-3" />
-                  <span>{node.stats.direct_programs} chương trình</span>
+                  <span>{node.stats.direct_majors} chương trình</span>
                 </div>
               )}
 
               {/* Total Programs (including descendants) */}
-              {node.stats.total_programs > node.stats.direct_programs && (
+              {node.stats.total_majors > node.stats.direct_majors && (
                 <div className="flex items-center gap-1">
                   <GraduationCap className="h-3 w-3" />
                   <span className="font-medium">
-                    {node.stats.total_programs} chương trình (tổng)
+                    {node.stats.total_majors} chương trình (tổng)
                   </span>
                 </div>
               )}
@@ -298,7 +298,7 @@ export function OrganizationTreeView({
 
     const countNode = (node: OrganizationTreeNodeWithAggregation) => {
       totalUnits++;
-      totalMajors += node.stats.direct_programs;
+      totalMajors += node.stats.direct_majors;
       if (node.stats.total_admission_quota) {
         totalQuota += node.stats.total_admission_quota;
       }

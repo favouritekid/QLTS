@@ -272,9 +272,8 @@ export interface MajorProgramWithStats {
  * Aggregated statistics for a unit (including descendants)
  */
 export interface UnitAggregatedStats {
-  total_programs: number; // Total MajorPrograms (including descendants)
-  direct_programs: number; // Direct MajorPrograms only
-  total_offerings: number; // Total ProgramOfferings
+  total_majors: number; // Total majors (including descendants)
+  direct_majors: number; // Direct majors only
   total_admission_quota?: number | null;
   avg_tuition_fee?: number | null; // HK1 semester tuition average
   min_tuition_fee?: number | null; // HK1 semester tuition min

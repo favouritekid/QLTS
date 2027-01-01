@@ -20,6 +20,7 @@ The reason is written into the service docstring —
 KEEPS its filter (``app/services/organization_service.py:1985-2005``); do not
 generalise the exception to it.
 """
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -469,3 +470,69 @@ async def test_get_all_academic_infos_manager_filtered(mock_db_session, manager_
     )
     # Only info_managed should remain (offering_id=100 is in allowed set)
     assert len(result) == 1
+
+
+# =============================================================================
+# TESTS: get_organization_tree_with_aggregation — nhánh đọc đệm vẫn lọc theo đơn vị
+# =============================================================================
+
+
+def _cached_agg_tree():
+    """Cây đầy đủ nằm trong đệm: 1 → (10 → 11, 20); 2."""
+    tree = [
+        _make_agg_node(1, children=[
+            _make_agg_node(10, children=[_make_agg_node(11)]),
+            _make_agg_node(20),
+        ]),
+        _make_agg_node(2),
+    ]
+    return json.dumps([node.model_dump() for node in tree])
+
+
+async def _read_cached_agg_tree(db, mocker, user, managed=()):
+    mocker.patch(
+        "app.services.organization_service.safe_redis_get",
+        new_callable=AsyncMock,
+        return_value=_cached_agg_tree(),
+    )
+    mocker.patch(
+        "app.services.organization_service._get_managed_unit_ids",
+        new_callable=AsyncMock,
+        return_value=list(managed),
+    )
+    repo = mocker.patch("app.services.organization_service.OrganizationRepository", autospec=True)
+    result = await organization_service.get_organization_tree_with_aggregation(
+        db, academic_year=2030, current_user=user
+    )
+    repo.assert_not_called()  # đúng là đi nhánh đọc đệm
+    return result
+
+
+@pytest.mark.asyncio
+async def test_cached_agg_tree_manager_sees_managed_units_only(mock_db_session, manager_user, mocker):
+    """Trưởng đơn vị đọc từ đệm chỉ thấy đơn vị mình quản lý và đơn vị con."""
+    result = await _read_cached_agg_tree(mock_db_session, mocker, manager_user, managed=[10])
+    assert [node.id for node in result] == [10]
+    assert [child.id for child in result[0].children] == [11]
+
+
+@pytest.mark.asyncio
+async def test_cached_agg_tree_officer_sees_own_unit_only(mock_db_session, officer_user, mocker):
+    """Cán bộ đọc từ đệm chỉ thấy đơn vị của mình."""
+    result = await _read_cached_agg_tree(mock_db_session, mocker, officer_user)
+    assert [node.id for node in result] == [20]
+
+
+@pytest.mark.asyncio
+async def test_cached_agg_tree_officer_without_unit_sees_nothing(mock_db_session, mocker):
+    """Cán bộ không có đơn vị đọc từ đệm nhận danh sách rỗng."""
+    officer = models.User(id=5, username="nounit", role=UserRole.OFFICER, unit_id=None)
+    assert await _read_cached_agg_tree(mock_db_session, mocker, officer) == []
+
+
+@pytest.mark.asyncio
+async def test_cached_agg_tree_admin_sees_everything(mock_db_session, admin_user, mocker):
+    """Admin đọc từ đệm thấy đủ cây."""
+    result = await _read_cached_agg_tree(mock_db_session, mocker, admin_user)
+    assert [node.id for node in result] == [1, 2]
+    assert [child.id for child in result[0].children] == [10, 20]
