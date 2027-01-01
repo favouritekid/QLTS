@@ -5713,6 +5713,7 @@ NAV_NON_GATES: Dict[Callable[..., Any], str] = {
     database.get_db: "phiên CSDL",
     get_review_snapshot: "phiên CSDL chỉ đọc trên một ảnh chụp (S1) — không từ chối",
     get_lead_list_filter: "bộ lọc phạm vi lead; chỉ từ chối Quản lý chưa gán đơn vị (R128 Q9 chấp nhận)",
+    get_lead_visibility: "điều kiện xem lead của trang cán bộ — không từ chối (không có quyền = danh sách rỗng)",
     get_user_directory_scope: "bộ giải phạm vi danh sách tài khoản — không từ chối (phạm vi rỗng = danh sách rỗng)",
     get_user_admin_directory_scope: "bộ giải phạm vi danh sách tài khoản (dạng đầy đủ) — không từ chối",
 }
