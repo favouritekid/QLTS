@@ -329,20 +329,18 @@ fi
 
 ### 5.5. Restore rehearsal (BẮT BUỘC trước cutover)
 
-⚠️ **File location mismatch fix**: `pg_restore` chạy **inside container** nhưng dump file ở **host** (do Phần 5.1 redirect). Phải pipe qua stdin hoặc copy vào container TRƯỚC.
-
 ```bash
-# Trên staging env (KHÔNG phải production)
+# Trên staging env (KHÔNG phải production), đã dừng backend, celery-worker và celery-beat của nó
 DB_USER=${POSTGRES_USER:-qlts}
 STAGING_DB=qlts_staging  # hoặc tên DB staging tương ứng
 
-# Step 1: Pipe dump file qua stdin để pg_restore container đọc được
+# Step 1: Đúng lệnh của §8.1 Step 3, chỉ thêm tên CSDL ở cuối. Lệnh `restore` phải in KHÔI PHỤC XONG, chưa đạt thì chưa được cutover.
+BAN_SAO=prod_${DATE}_pre_cutover.dump
+bash scripts/restore-db.sh check "$BAN_SAO" "$STAGING_DB"
+MA="<mã xác nhận mà lệnh trên in ra>"
+RESTORE_TIME=
 START_TIME=$(date +%s)
-cat prod_${DATE}_pre_cutover.dump | \
-    docker compose -f docker-compose.yml exec -T postgres pg_restore \
-        -U ${DB_USER} -d ${STAGING_DB} --clean --if-exists --no-owner --no-acl
-END_TIME=$(date +%s)
-RESTORE_TIME=$((END_TIME - START_TIME))
+bash scripts/restore-db.sh restore "$BAN_SAO" "$MA" "$STAGING_DB" && RESTORE_TIME=$(($(date +%s) - START_TIME))
 
 # Step 2: Verify count match production qua psql trực tiếp (ổn định hơn Python ad-hoc)
 docker compose -f docker-compose.yml exec -T postgres psql -U ${DB_USER} -d ${STAGING_DB} <<'SQL'
@@ -358,12 +356,11 @@ SELECT 'payment', COUNT(*) FROM payment;
 SQL
 
 # Step 3: Document restore time + counts
-echo "Restore time: ${RESTORE_TIME}s" >> backup_rehearsal_log_${DATE}.md
-echo "Restore date: $(date)" >> backup_rehearsal_log_${DATE}.md
+echo "Restore time: ${RESTORE_TIME:?lệnh restore ở Step 1 chưa in KHÔI PHỤC XONG}s, $(date)" >> backup_rehearsal_log_${DATE}.md
 ```
 
 **Acceptance gate (BẮT BUỘC pass trước cutover)**:
-- [ ] Restore complete với exit code 0 (không có ERROR trong stderr).
+- [ ] Lệnh `restore` in `KHÔI PHỤC XONG`.
 - [ ] Restore time documented (cho window estimate cutover Phần 7.2).
 - [ ] Row count 5 critical table match production exactly.
 - [ ] Smoke query: `SELECT * FROM admission_profile LIMIT 1` trả 1 row có dữ liệu.
@@ -905,12 +902,27 @@ Reference PLAN Phần 6 test strategy + RISK_REVIEW Phần 6 E2E checklist.
 
 ### 8.1. Default rollback
 
+Dữ liệu không hỏng và migration của bản mới chỉ THÊM ⇒ xem §8.5 trước: đủ ba điều kiện ở đó thì lùi nhanh hơn và không mất phần nhập sau lần sao lưu.
+
 ```
 Default = restore DB snapshot + old images + old env/config
 Estimate recovery: 1-2h
 ```
 
 ```bash
+# Step 0: GIỮ KHOÁ DEPLOY tới hết §8.1, Step 8 mới nhả. `rollback-up.sh` và `nginx-apply.sh` không tự giữ khoá nào: thiếu dòng này thì
+# một lượt deploy, hay `rollback-keep-data.sh` của §8.5, đổi container đồng thời được. Shell đang giữ khoá mà chạy lại dòng này thì khoá
+# giữ nguyên. Đổi ý sang §8.5 thì chạy `exec 9>&-` trước.
+# Shell này thoát là khoá nhả, lượt khác có thể chen vào. Mở shell mới thì chạy Step 0 trước mọi lệnh khác, đặt lại `DATE` và
+# `export QLTS_ROLLBACK_TAG=<tag>`, rồi hỏi `bash scripts/restore-db.sh status`. Nó in cả giờ bắt đầu của lượt khôi phục gần nhất. Giờ ấy có
+# trước lần lùi này (lượt của một lần lùi cũ), hay nó nói chưa có lượt nào, hay CSDL còn nguyên, thì làm lại từ Step 1. Nó trả lời `xong`,
+# cho đúng bản sao của lần lùi này, thì làm tiếp từ bước dở, đừng dán lại Step 2: dòng cuối ở đó đánh dấu một lượt lùi MỚI, từ đấy `status`
+# thôi nhận lần khôi phục này. Trả lời khác thì làm theo lời nó in.
+{ [ /proc/self/fd/9 -ef /run/lock/qlts-deploy.lock ] || exec 9>>/run/lock/qlts-deploy.lock; } && flock -n 9 || { echo "Khoá deploy đang bận: có lượt deploy hoặc đổi bản khác đang chạy. Chờ nó xong — DỪNG"; exit 1; }
+# Khoá rảnh chưa nói được là không còn migration nào chạy: lượt deploy bị giết thì lệnh alembic của nó vẫn chạy tiếp trong container riêng.
+CON_CHAY=$(docker ps --filter label=com.docker.compose.oneoff=True --filter label=com.docker.compose.service=backend --format '{{.Names}}: {{.Command}}, {{.RunningFor}}') \
+    && [ -z "$CON_CHAY" ] || { echo "Không hỏi được Docker, hoặc backend còn lệnh chạy một lần, có thể là migration: $CON_CHAY. Chờ nó xong rồi làm lại — DỪNG"; exit 1; }
+
 # Step 1: Re-freeze admission (block writes during rollback window)
 # Edit .env.production: ADMISSION_FROZEN=true + NGINX_ADMISSION_FROZEN=true
 # Rồi theo §6.1b — quy trình DUY NHẤT. Đây là thời điểm TỆ NHẤT để cần gạt câm:
@@ -931,11 +943,13 @@ set -a && source .env.production && set +a
 # Backend: đổi ENV, KHÔNG đổi ẢNH (§6.1b "Vì sao `--no-build` + so TAG"). Ở ĐÂY chưa lùi gì
 # nên container và tag `:latest` PHẢI là cùng ảnh vừa deploy; lệch ⇒ DỪNG, không dựng lại.
 TRUOC_BE=$(docker inspect -f '{{.Image}}' qlts-backend-1) \
-    || { echo "DUNG LAI: không đọc được ảnh của backend đang chạy."; exit 1; }
+    || { echo "DUNG LAI: không có container tên qlts-backend-1, hoặc Docker không trả lời. docker ps -a thấy tên <mã>_qlts-backend-1 là một lần up trước bị ngắt giữa chừng: docker rename nó về qlts-backend-1, docker start qlts-backend-1, rồi làm lại."; exit 1; }
 TAG_BE=$(docker image inspect -f '{{.Id}}' qlts-backend:latest) \
     || { echo "DUNG LAI: không đọc được tag qlts-backend:latest."; exit 1; }
 [ -n "$TRUOC_BE" ] && [ "$TAG_BE" = "$TRUOC_BE" ] \
     || { echo "DUNG LAI: tag qlts-backend:latest LỆCH ảnh backend đang chạy — dựng lại sẽ ĐỔI ẢNH. KHÔNG dựng lại; báo owner."; exit 1; }
+# `up` đỏ thì vẫn đi tiếp: bản đang lùi có thể chính là bản không lên nổi. Dòng cuối ra 503 là không còn ghi mới từ ngoài vào, đủ cho cửa
+# sổ lùi. Nó KHÔNG nói tầng chặn trong backend đã đóng: nginx đóng một mình cũng ra 503.
 docker compose -f docker-compose.yml --env-file .env.production --profile production up -d --no-deps --no-build --wait backend
 docker compose -f docker-compose.yml --env-file .env.production --profile production build nginx
 bash scripts/nginx-apply.sh "$DOMAIN"
@@ -945,12 +959,21 @@ curl -s -o /dev/null -w 'POST admissions -> %{http_code}\n' -X POST "https://$DO
 #
 # Thứ tự này là toàn bộ vấn đề. Bản trước khôi phục CSDL ở Step 2 rồi mới đi
 # tìm ảnh cũ ở Step 3. Nếu ảnh không còn (registry đã dọn, tag đã trôi, máy đã
-# prune) thì lúc phát hiện ra, `pg_restore --clean` đã xoá và nạp lại lược đồ
+# prune) thì lúc phát hiện ra, bước khôi phục đã xoá và nạp lại lược đồ
 # CŨ trong khi mã đang chạy vẫn là mã MỚI — không tiến được, không lùi được.
 #
 # Script fail-closed ở cả năm ca; `docker pull ... || echo` của bản trước thì
 # KHÔNG: nó trả exit 0, in ra chữ "DỪNG LẠI" rồi chạy tiếp.
-export QLTS_ROLLBACK_TAG=pre-admission-cutover-${DATE}   # tag đã ghi ở §5.4
+export QLTS_ROLLBACK_TAG=pre-admission-cutover-${DATE}   # tag đã ghi ở §5.4; lượt deploy thường: tag của chính lượt ấy, tìm như ở §8.5
+# Bản kê của lượt deploy thường nằm trong thư mục mang tên tag. Bản kê không ghi digest nào thì ảnh của nó chỉ có trên máy này: không có gì
+# để hỏi registry, nên Step 2a khỏi đăng nhập và preflight chỉ kiểm ảnh trên máy. Có digest mà registry không trả lời, trong khi ảnh vẫn còn trên
+# máy, thì chạy thêm `export QLTS_ROLLBACK_LOCAL_ONLY=1` ngay sau khối này.
+# Chép ra tên tạm rồi mới đổi tên: đứt giữa chừng thì làm lại là chép lại, chứ không gặp một bản kê cụt mà tưởng đã có.
+BAN_KE=rollback_manifest_${QLTS_ROLLBACK_TAG}.txt
+[ -e "$BAN_KE" ] || { cp "/opt/qlts-ops/rollback/${QLTS_ROLLBACK_TAG}/$BAN_KE" "$BAN_KE.part" && sync -- "$BAN_KE.part" && mv -f -- "$BAN_KE.part" "$BAN_KE"; } \
+    || { echo "Không thấy bản kê của tag $QLTS_ROLLBACK_TAG, có thể là đặt nhầm tag. CSDL còn nguyên — DỪNG"; exit 1; }
+export QLTS_ROLLBACK_LOCAL_ONLY=1
+if grep -q '@sha256:' rollback_manifest_${QLTS_ROLLBACK_TAG}.txt; then QLTS_ROLLBACK_LOCAL_ONLY=0; fi
 
 # Step 2a: ĐĂNG NHẬP REGISTRY TRƯỚC KHI CHẠY PREFLIGHT
 #
@@ -961,7 +984,7 @@ export QLTS_ROLLBACK_TAG=pre-admission-cutover-${DATE}   # tag đã ghi ở §5.
 #
 # Quy trình vận hành CỐ Ý logout sau mỗi lần dùng: token nằm base64 KHÔNG mã hoá
 # trong $HOME/.docker/config.json. Nên trạng thái BÌNH THƯỜNG của máy chủ là
-# CHƯA đăng nhập, và bước này là bắt buộc chứ không phải tuỳ tình huống.
+# CHƯA đăng nhập, và bản kê có digest thì bước này là bắt buộc chứ không phải tuỳ tình huống.
 #
 # Scope chỉ cần `read:packages` — rollback chỉ ĐỌC ảnh. `write:packages` chỉ cần
 # khi TẠO thế hệ mới ở §5.4. Cấp đúng quyền tối thiểu cho việc đang làm.
@@ -981,7 +1004,9 @@ export QLTS_ROLLBACK_TAG=pre-admission-cutover-${DATE}   # tag đã ghi ở §5.
 #   * `if … then … else rc=$?; …; exit "$rc"; fi` chứ không `…; unset PAT`:
 #     `unset` luôn trả 0 nên nó NUỐT mã lỗi của login, và người trực chạy trong
 #     script sẽ đi tiếp như thể đã đăng nhập. `unset PAT` nằm ở CẢ HAI nhánh.
-if read -rs PAT && printf %s "$PAT" | docker login ghcr.io -u favouritekid --password-stdin; then
+if [ "$QLTS_ROLLBACK_LOCAL_ONLY" = 1 ]; then
+    echo "Ảnh chỉ có trên máy này, khỏi đăng nhập registry"
+elif read -rs PAT && printf %s "$PAT" | docker login ghcr.io -u favouritekid --password-stdin; then
     unset PAT
 else
     rc=$?; unset PAT; exit "$rc"
@@ -1007,14 +1032,41 @@ bash scripts/rollback-preflight.sh || exit 1
 # — chỉ khi ảnh giao diện không có `nav-contract.json` VÀ bản kê nguồn trong ảnh
 # không đọc được. Đặt TRÊN CHÍNH DÒNG LỆNH; có trong `.env.production` / `.env`
 # ⇒ script ĐỎ. Dùng cờ ⇒ in ra stderr + ghi vào tệp kế hoạch.
+# Làm lại từ Step 1 thì xoá hai tệp ấy trước, nó không ghi đè: rm -f rollback_plan_${QLTS_ROLLBACK_TAG}.txt{,.sha256}
 bash scripts/rollback-up.sh plan || exit 1
 
-# Step 3: Restore DB từ pre-cutover backup
-# Pipe file vào container stdin (tránh file location mismatch)
-cat prod_${DATE}_pre_cutover.dump | \
-    docker compose -f docker-compose.yml exec -T postgres pg_restore \
-        -U ${POSTGRES_USER:-qlts} -d ${POSTGRES_DB:-qlts_production} \
-        --clean --if-exists --no-owner --no-acl
+# Ảnh nginx trong bản kê phải khớp `nginx/` của đúng commit ấy trong git. Không khớp (nó từng được dựng từ một `nginx/` có sửa tay) thì
+# `nginx-apply.sh` từ chối nó ở Step 5b, lúc CSDL và ứng dụng đã lùi xong. Đây là chính phép so ấy, hỏi trước khi chạm CSDL. Bản kê v1
+# không ghi ảnh nginx, Step 5 dựng lại nó từ nguồn. Đỏ mà vẫn phải lùi thì cũng đi cách ấy: ở Step 5 sửa dòng gán thành `NGINX_ANH_GHIM=`,
+# khi đó phần sửa tay không theo sang và marker không tự ghi được, y như bản kê v1.
+ANH_NGINX_CU=$(awk -F'\t' '$1=="nginx"{print $3}' rollback_manifest_${QLTS_ROLLBACK_TAG}.txt) \
+    || { echo "Không đọc được rollback_manifest_${QLTS_ROLLBACK_TAG}.txt ở thư mục này. Step 5 cũng đọc nó ở đây, lúc CSDL đã khôi phục: chép nó về đã. CSDL còn nguyên — DỪNG"; exit 1; }
+NGUON_NGINX_CU=$(mktemp -d)
+[ -z "$ANH_NGINX_CU" ] || {
+    git archive "$(awk -F'\t' '$1=="# git-rev"{print $2}' rollback_manifest_${QLTS_ROLLBACK_TAG}.txt)" nginx/ | tar -x -C "$NGUON_NGINX_CU" \
+        && QLTS_NGINX_DOCKERFILE="$NGUON_NGINX_CU/nginx/Dockerfile" bash scripts/nginx-anh-nen.sh chuan-bi \
+        && bash scripts/nginx-apply.sh --so-anh "$ANH_NGINX_CU" "$NGUON_NGINX_CU/nginx"
+} || { echo "Ảnh nginx của bản cũ KHÔNG khớp nginx/ của nó trong git, hoặc không so được: lý do ở trên. CSDL còn nguyên — DỪNG, báo owner"; exit 1; }
+
+# Để dấu cho §8.5: từ đây lượt gần nhất đụng tới máy là lượt lùi này. Thiếu nó mà giữa chừng đổi sang §8.5 thì script ở đó có thể
+# bắt dùng tag của một lượt deploy khác, tức đưa bản của lượt ấy lên trên lược đồ vừa khôi phục.
+echo "$(date -u +%Y%m%dT%H%M%SZ) ${QLTS_ROLLBACK_TAG:?}" > /opt/qlts-ops/rollback/last-switch
+
+# Step 3: Restore DB từ bản sao chụp ngay trước lượt deploy muốn lùi: `.dump` chụp tay ở §5.1, hoặc `.sql` mà lượt nào `deploy.sh`
+# cũng tự chụp ở Step 5 của nó. Lượt ấy đi tiếp sau một migration đỏ thì lấy tệp của lượt đỏ đầu tiên, vì tệp của lượt đi tiếp chụp
+# khi migration đã chạy dở. Giờ trong tên tệp là giờ máy chủ, giờ trong tag lùi là giờ UTC. Tệp `.sql.gz` thì `gunzip -k` trước.
+#
+# Dừng mọi thứ ghi vào CSDL trước. Việc ACK sớm mà celery-worker đang chạy lúc đó có thể MẤT: còn thời gian thì đọc mục 6b của
+# `Documents/PRODUCTION_DEPLOY_GUIDE.md` và làm bước 1–2 của nó NGAY TRƯỚC lệnh này.
+docker compose -f docker-compose.yml --env-file .env.production --profile production stop -t 60 celery-beat backend celery-worker
+BAN_SAO=prod_${DATE}_pre_cutover.dump   # lượt deploy thường: BAN_SAO=backups/pre_deploy_<giờ của lượt ấy>.sql
+bash scripts/restore-db.sh check "$BAN_SAO"
+# Lệnh ấy chưa đổi gì trong CSDL. Bản sao không ở đúng mốc lược đồ của bản cũ thì nó dừng ngay và nói vì sao. Làm theo câu ấy, đừng lấy đại
+# một tệp cũ hơn vì tệp ấy được nhận: mất thêm mọi thứ nhập giữa hai lần chụp. Đúng mốc thì nó chụp CSDL đang có ra một tệp và kê từng bảng
+# sẽ mất bao nhiêu dòng đã ghi sau bản sao; chính các dòng ấy nằm ở tệp `.lost`. Mốc lược đồ (`alembic_version`), và bảng nào migration có
+# sửa, thì lúc nào cũng có mặt. Trích ra những gì phải nhập lại, RỒI chạy dòng `restore` mà nó in ở cuối. Có ghi mới sau lúc `check` thì
+# `restore` từ chối khi chưa đổi gì: `check` lại.
+# CHỈ đi tiếp khi thấy KHÔI PHỤC XONG. Cửa sổ đóng giữa chừng, hay nó nói chưa biết, thì hỏi lại như ở Step 0.
 
 # Step 4: Deploy old images — MỘT quy trình duy nhất
 #
@@ -1044,10 +1096,6 @@ cat prod_${DATE}_pre_cutover.dump | \
 # image=qlts-backend:<cũ> build=false`; không có rollback `image=None build=true`.
 # Tệp kế hoạch BẤT BIẾN; mỗi lần `apply` ghi nối `rollback_apply_${QLTS_ROLLBACK_TAG}.log`.
 #
-# ⚠️ Lệnh dưới cũng TẠO LẠI celery-worker (đổi ảnh): việc ACK sớm đang chạy lúc đó có thể
-# MẤT. Nếu còn thời gian, đọc mục 6b của `Documents/PRODUCTION_DEPLOY_GUIDE.md` và làm
-# bước 1–2 của nó NGAY TRƯỚC lệnh này (không làm bước 3 riêng — lệnh này đã là việc tạo lại).
-#
 # MARKER `/opt/qlts-ops/rollback/last-deploy.marker` (gói dọn nhỏ lượt 3, 09-12-2026): sau khi
 # ĐO xong bốn container, `apply` ghi lại marker theo bản vừa lùi về — `# deployed-sha` = `# git-rev`
 # của bản kê, dòng ảnh = ảnh đang chạy, CÙNG định dạng Step 8c của deploy.sh — để deploy.sh Step 3b
@@ -1070,24 +1118,30 @@ cat prod_${DATE}_pre_cutover.dump | \
 # `|| exit 1` dừng khối lệnh: đó là để bạn ĐỌC, không phải lùi hỏng. Đi tiếp như sau:
 #   1. Dòng ấy nói marker cũ "KHÔNG vô hiệu được" ⇒ chạy NGAY lệnh `mv -T … .stale-tay` mà
 #      script vừa in (marker cũ còn nói SHA bản lỗi), trước mọi việc khác.
-#   2. KHÔNG lặp Step 3 / Step 4, KHÔNG `up` tay. Shell đã thoát ⇒ mở shell mới, nạp lại
-#      `QLTS_ROLLBACK_TAG` (Step 2) và `DATE`.
-#   3. Chạy tiếp TỪ DÒNG NGAY SAU lệnh apply vừa dừng: sau Step 4 là Step 5; sau Step 5 là
-#      `source .env.production` + Step 5b (BẮT BUỘC — bước duy nhất đưa nginx về ảnh bản lùi);
-#      sau Step 7 là `nginx-apply.sh` + curl.
+#   2. KHÔNG lặp Step 3 / Step 4, KHÔNG `up` tay. Cửa sổ đã đóng ⇒ mở cửa sổ mới, làm như Step 0 dặn.
+#   3. Chạy tiếp TỪ DÒNG NGAY SAU lệnh apply vừa dừng: sau Step 4 là Step 5; sau Step 5 là Step 5b
+#      (BẮT BUỘC — bước duy nhất đưa nginx về ảnh bản lùi); sau Step 7 là khối nginx ngay dưới nó.
 #   4. Sửa nguyên nhân ở dòng `[ĐỎ]` rồi chạy lại `rollback-up.sh apply --no-deps` (nó ghi
 #      marker khi mọi dịch vụ đã đồng bộ); vẫn hỏng ⇒ báo owner.
+#
+# Hỏi CSDL trước: chưa khôi phục xong mà mã cũ đã lên thì nó chạy trên lược đồ mới, và từ đó không bước nào phát hiện ra.
+bash scripts/restore-db.sh status || exit 1
 bash scripts/rollback-up.sh apply || exit 1
 
 # Quên đặt QLTS_ROLLBACK_TAG thì lệnh ĐỔ ngay (`:?` trong tệp rollback) thay vì
 # lặng lẽ dựng lại ảnh hiện hành — đúng cái bẫy của quy trình cũ.
 
 # Step 5: Restore env/config từ backup
+# Lượt deploy thường không chụp các tệp này: năm lệnh dưới báo không thấy tệp, tệp đang có trên máy giữ nguyên, cứ đi tiếp.
 tar xzf config_backup_${DATE}.tar.gz
 cp env_backup_${DATE}.txt .env
 cp backend_env_backup_${DATE}.txt Backend_FastAPI/.env
 cp frontend_env_backup_${DATE}.txt frontend/.env.local
 cp prod_env_backup_${DATE}.txt .env.production
+# Bản sao ấy chụp lúc chưa đóng băng: hai cờ của nó là false, hay không có. Đóng lại ngay, Step 7 mới mở.
+sed -i -E -e '/^(NGINX_)?ADMISSION_FROZEN=/d' -e '$a\' .env.production && printf 'ADMISSION_FROZEN=true\nNGINX_ADMISSION_FROZEN=true\n' >> .env.production \
+    || { echo "không đóng lại được hai cờ trong .env.production — DỪNG"; exit 1; }
+set -a && source .env.production && set +a   # biến đã nạp ở Step 1 thắng cả `--env-file`, nên nạp lại trước các lệnh dưới
 # Cấu hình nginx đi theo IMAGE: khôi phục = đưa cây về ĐÚNG commit rồi BUILD
 # LẠI. `cp` vào `nginx/conf.d/` là vô nghĩa (thư mục ấy không còn được mount);
 # và `restart nginx` KHÔNG nạp lại biến môi trường.
@@ -1099,9 +1153,9 @@ cp prod_env_backup_${DATE}.txt .env.production
 PRE_SHA=$(awk -F'\t' '$1=="# git-rev"{print $2}' rollback_manifest_${QLTS_ROLLBACK_TAG}.txt)
 [ -n "$PRE_SHA" ] || { echo "manifest thiếu git-rev — DỪNG"; exit 1; }
 
-git checkout "$PRE_SHA" -- nginx/     # đưa mọi tệp được theo dõi về đúng bản cũ
-git clean -fd nginx/                  # xoá tệp CHỈ CÓ ở bản lỗi
-git status --porcelain nginx/         # chỉ để NHÌN; cổng thật là hai dòng dưới
+git checkout --no-overlay "$PRE_SHA" -- nginx/   # về đúng bản cũ; thiếu --no-overlay thì tệp bản lỗi THÊM vào còn nguyên
+git clean -fd nginx/                             # xoá tệp chưa từng vào git
+git status --porcelain nginx/                    # chỉ để NHÌN; cổng thật là hai dòng dưới
 # ⚠️ HAI LUỒNG, HAI PHÉP SO — đừng dùng chung một lệnh cho cả hai.
 #   * Luồng bình thường (§6.1b, Step 1): so với `HEAD`, vì cây PHẢI khớp bản
 #     đang deploy.
@@ -1115,40 +1169,27 @@ git diff --quiet "$PRE_SHA" -- nginx/ || { echo "cây nginx CHƯA khớp $PRE_SH
 # `clean` lẫn `diff` mà `COPY` vẫn nhặt vào image. Nên phải hỏi thẳng, và hỏi
 # KHÔNG kèm `--exclude-standard`.
 [ -z "$(git ls-files --others -- nginx/)" ] || { echo "nginx/ còn tệp UNTRACKED sau git clean — DỪNG"; git ls-files --others -- nginx/; exit 1; }
-# nginx — ĐỔI CHÍNH SÁCH 24-09-2026 (Đường A). Bản kê v2 CÓ tài sản ảnh nginx
-# nên lùi bằng ĐÚNG ẢNH CŨ, KHÔNG build lại. Dựng lại từ nguồn không tương
-# đương lùi ảnh: base image, build-arg và cache đều có thể đã đổi.
+# nginx: bản kê v2 CÓ tài sản ảnh nginx nên lùi bằng ĐÚNG ẢNH CŨ, KHÔNG build lại. Dựng lại từ nguồn không
+# tương đương lùi ảnh: base image, build-arg và cache đều có thể đã đổi.
 NGINX_ANH_GHIM=$(awk -F'	' '$1=="nginx"{print $3}' rollback_manifest_${QLTS_ROLLBACK_TAG}.txt)
 if [ -n "$NGINX_ANH_GHIM" ]; then
-  echo "bản kê CÓ tài sản nginx: $NGINX_ANH_GHIM — KHÔNG build, áp bằng ảnh ghim ở Step 5b"
-  # Phan giai ref ghim thanh IMAGE ID chinh tac, bang MOT lenh chan. Dieu ⑤ cua
-  # Step 7 doi dung hinh dang `VAR=$(docker image inspect --format ...)` — gan
-  # thang "$NGINX_ANH_GHIM" thi guard khong con gi de doi chieu.
-  NGINX_IMG_SAU_BUILD=$(docker image inspect --format '{{.Id}}' "$NGINX_ANH_GHIM") || { echo "ảnh nginx đã ghim KHÔNG có trên máy — DỪNG"; exit 1; }
+  NGINX_ANH_AP=$(docker image inspect --format '{{.Id}}' "$NGINX_ANH_GHIM") || { echo "ảnh nginx đã ghim KHÔNG có trên máy — DỪNG"; exit 1; }
 else
-  echo "⚠️ bản kê LEGACY (v1): KHÔNG có ảnh nginx đã ghim — buộc DỰNG LẠI từ nguồn."
-  echo "   Đây KHÔNG phải rollback ảnh; base image/build-arg/cache có thể đã đổi."
-  docker compose -f docker-compose.yml --env-file .env.production --profile production build nginx
-  NGINX_IMG_SAU_BUILD=$(docker image inspect --format '{{.Id}}' qlts-nginx:local) || { echo "không đọc được image ID của qlts-nginx:local ngay sau build — DỪNG"; exit 1; }
+  echo "⚠️ bản kê LEGACY (v1): KHÔNG có ảnh nginx đã ghim — buộc DỰNG LẠI từ nguồn, đây KHÔNG phải rollback ảnh."
+  docker compose -f docker-compose.yml --env-file .env.production --profile production build nginx || { echo "dựng ảnh nginx hỏng: qlts-nginx:local còn là ảnh của bản lỗi — DỪNG"; exit 1; }
+  NGINX_ANH_AP=$(docker image inspect --format '{{.Id}}' qlts-nginx:local) || { echo "không đọc được image ID của qlts-nginx:local ngay sau build — DỪNG"; exit 1; }
 fi
-# GHI LẠI ID ẢNH VỪA DỰNG. Step 7 CỐ Ý không build lần hai (lý lẽ ở Step 7), nên
-# nó phải chứng minh được `qlts-nginx:local` lúc ấy vẫn là ĐÚNG ảnh này. Một cái
-# TAG không chứng minh gì: `docker tag` tay, một lần build ở shell khác, hay
-# stack E2E (`-p qltsngx`) đều có thể đã trỏ tag ấy sang chỗ khác.
-[ -n "$NGINX_IMG_SAU_BUILD" ] || { echo "image ID rỗng sau build — DỪNG"; exit 1; }
-echo "nginx image sau Step 5: $NGINX_IMG_SAU_BUILD"   # chép vào sổ ca trực
+# Ghi mã ảnh ấy ra đĩa TRƯỚC lệnh `apply` dưới: `apply` chỉ hỏng phần marker thì cửa sổ này cũng đóng. Step 5b và Step 7 chỉ áp đúng ảnh
+# này, không tin tag `qlts-nginx:local`: `docker tag` tay hay một lần build ở cửa sổ khác đều trỏ nó sang ảnh khác được.
+echo "$NGINX_ANH_AP" > rollback_manifest_${QLTS_ROLLBACK_TAG}.nginx.txt || { echo "không ghi được mã ảnh nginx — DỪNG"; exit 1; }
 # Nhưng bốn service ứng dụng thì CÓ: thiếu `-f docker-compose.rollback.yml` ở
 # đây là dựng lại chúng từ mã MỚI, hoàn tác đúng thứ Step 4 vừa làm.
-# ⚠️ Lệnh dưới cũng TẠO LẠI celery-worker: cùng cảnh báo mất việc ACK sớm như ở Step 4 — đọc
-# mục 6b của `Documents/PRODUCTION_DEPLOY_GUIDE.md`; bước 1–2 của nó NGAY TRƯỚC lệnh này.
+# ⚠️ Lệnh dưới TẠO LẠI celery-worker: cùng cảnh báo mất việc ACK sớm như ở Step 3, bước 1–2 của mục 6b NGAY TRƯỚC lệnh này.
 bash scripts/rollback-up.sh apply --no-deps || exit 1
-set -a && source .env.production && set +a
-# Step 5b — ÁP nginx. Bản kê v2 ⇒ truyền ảnh ghim; `nginx-apply.sh` vẫn chạy ĐỦ
-# candidate → G1 (nội dung) → nginx-verify.sh (TLS + SNI thật) → G2 rồi mới thay
+
+# Step 5b — ÁP nginx của bản cũ. Khối này chỉ cần `QLTS_ROLLBACK_TAG`, mọi thứ khác nó đọc từ đĩa: làm được từ cửa sổ mới, và nó đỏ
+# thì cửa sổ vẫn còn. `nginx-apply.sh` vẫn chạy ĐỦ candidate → G1 (nội dung) → nginx-verify.sh (TLS + SNI thật) → G2 rồi mới thay
 # container đang phục vụ. KHÔNG có đường tắt nào bỏ verify.
-# ⭐ `git checkout "$PRE_SHA" -- nginx/` ở Step 5 BẮT BUỘC đứng TRƯỚC lệnh này:
-# G1 so nội dung ảnh với cây `nginx/` hiện tại, nên chạy sai thứ tự thì G1 từ
-# chối — đó là hành vi ĐÚNG, không phải lỗi.
 #
 # ⚠️ ẢNH nginx TRƯỚC N17.04 BỊ VERIFY MỚI TỪ CHỐI (PR #718, 01-11-2026). Step 5
 # chỉ lùi `nginx/`; `scripts/nginx-verify.sh` vẫn là bản MỚI, có đầu dò query
@@ -1160,71 +1201,50 @@ set -a && source .env.production && set +a
 # ⇒ Phương án lùi nginx phải được XÉT RIÊNG, TRƯỚC deploy có PR #718 — không
 # quyết giữa cửa sổ rollback. Lùi cả `scripts/nginx-verify.sh` để cho ảnh cũ
 # qua cổng là MỞ LẠI rò PII N17.04: thao tác có chủ đích, cần owner chấp thuận.
-QLTS_NGINX_ANH_GHIM="${NGINX_ANH_GHIM:-}" bash scripts/nginx-apply.sh "$DOMAIN"
+(
+  BAN_KE=rollback_manifest_${QLTS_ROLLBACK_TAG:?}
+  PRE_SHA=$(awk -F'\t' '$1=="# git-rev"{print $2}' "$BAN_KE.txt") && ANH=$(cat "$BAN_KE.nginx.txt") && [ -n "$PRE_SHA" ] && [ -n "$ANH" ] \
+    && git diff --quiet "$PRE_SHA" -- nginx/ && [ -z "$(git ls-files --others -- nginx/)" ] \
+    || { echo "Step 5 chưa ghi mã ảnh nginx cho tag này, hoặc nginx/ không ở đúng bản cũ: làm lại Step 5 — DỪNG"; exit 1; }
+  set -a && source .env.production && set +a
+  QLTS_NGINX_ANH_GHIM="$ANH" bash scripts/nginx-apply.sh "$DOMAIN" \
+    && curl -s -o /dev/null -w 'POST admissions -> %{http_code}\n' -X POST "https://$DOMAIN/api/admissions/"
+)   # còn đóng băng nên PHẢI 503
 
 # Step 6: Verify smoke
 curl http://localhost:8000/api/admissions/health  # Expect 200
-docker compose -f docker-compose.yml exec -T postgres psql -U ${POSTGRES_USER:-qlts} -d ${POSTGRES_DB:-qlts_production} \
-    -c "SELECT COUNT(*) FROM admission_profile"   # Expect: count match pre-cutover
+docker compose -f docker-compose.yml --env-file .env.production exec -T postgres \
+    sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT COUNT(*) FROM admission_profile"'   # Expect: count match pre-cutover
 
 # Step 7: Unlock (nếu smoke PASS)
 # Edit .env.production: ADMISSION_FROZEN=false + NGINX_ADMISSION_FROZEN=false
-# Theo §6.1b — cùng quy trình với Step 1, phép chứng minh đảo chiều.
-# VẪN mang cả hai `-f`: stack đang chạy ảnh CŨ, và lệnh mở băng này dựng lại
-# backend. Thiếu tệp rollback ở bước cuối cùng là lùi xong rồi tiến lại.
+# KHÔNG dùng lệnh của §6.1b ở đây: nó lấy backend từ `:latest`, ảnh của bản lỗi. Lệnh dưới mang cả hai `-f`, giữ ảnh cũ. Về sau, máy còn ở
+# bản cũ mà phải ĐÓNG lại, thì cũng dùng đúng các lệnh dưới: cửa sổ mới làm Step 0 trước, hai cờ là true, dòng cuối PHẢI ra 503.
 #
-# ⛔ KHÔNG `build nginx` lần thứ hai ở đây — và đó là một QUYẾT ĐỊNH, không phải
-# một chỗ quên. Step 5 đã `checkout $PRE_SHA`, dọn untracked, build và áp ảnh.
-# Từ đó tới đây chỉ có curl, psql và một lần sửa `.env.production`; không gì
-# chạm `nginx/`. Đổi env thì `up -d` tự recreate vì MODEL lệch — không cần ảnh
-# mới. Build lại giữa cửa sổ rollback vừa thừa vừa thêm một điểm có thể hỏng
-# (và nó build từ CÂY, nên nếu cây đã trôi thì chính nó là đường đưa cái trôi
-# ấy lên, đúng lúc tệ nhất).
-#
-# Cái giá của quyết định ấy là NĂM tiền đề phải còn đúng. Chúng được kiểm bằng
-# LỆNH THOÁT, không bằng `&&` và không bằng một dòng nhắc trong chú thích: nối
-# `&&` chỉ IN ra rồi chạy tiếp — đúng loại cổng đã làm một lần approval trễ 17
-# giây vì nó "xanh" trong khi chẳng chặn gì.
-#
-# ① $PRE_SHA còn tồn tại — và đây còn là phép kiểm "vẫn ĐÚNG shell đã chạy Step
-#    5": mở shell mới lúc 3 giờ sáng thì biến rỗng, và `git diff --quiet ""` sẽ
-#    so với cây làm việc chứ không đỏ.
-#
-#    ⚠️ Cổng này đỏ vì shell mới thì ĐỪNG bỏ qua nó — nạp lại hai biến rồi chạy
-#    lại. Cả hai đều lấy lại được, không phải đi lại từ đầu:
-#      PRE_SHA=$(awk -F'\t' '$1=="# git-rev"{print $2}' rollback_manifest_${QLTS_ROLLBACK_TAG}.txt)
-#      NGINX_IMG_SAU_BUILD=<ID đã in ở Step 5, chép từ sổ ca trực>
-#    KHÔNG lấy `NGINX_IMG_SAU_BUILD` bằng cách hỏi lại `docker image inspect`:
-#    làm thế là so một giá trị với chính nó, cổng ⑤ sẽ xanh với MỌI ảnh.
-[ -n "$PRE_SHA" ] || { echo "PRE_SHA rỗng — đây không phải shell đã chạy Step 5. DỪNG"; exit 1; }
-git rev-parse --verify --quiet "$PRE_SHA^{commit}" >/dev/null || { echo "PRE_SHA không còn phân giải được thành commit — DỪNG"; exit 1; }
-# ② nginx/ vẫn khớp $PRE_SHA — PHÉP SO CỦA LUỒNG ROLLBACK. Ở đây KHÔNG được so
-#    với HEAD: cây `nginx/` đang CỐ Ý khác HEAD kể từ Step 5.
-git diff --quiet "$PRE_SHA" -- nginx/ || { echo "nginx/ đã trôi khỏi $PRE_SHA sau Step 5 — ảnh đang chạy không còn là thứ cây này mô tả. DỪNG"; git diff --stat "$PRE_SHA" -- nginx/; exit 1; }
-# ③ không có untracked dưới nginx/ — `git diff` ở ② mù với chúng.
-[ -z "$(git ls-files --others -- nginx/)" ] || { echo "nginx/ có tệp UNTRACKED mới xuất hiện sau Step 5 — DỪNG"; git ls-files --others -- nginx/; exit 1; }
-# ④ docker-compose.yml không trôi — PHÉP SO CỦA LUỒNG BÌNH THƯỜNG, cố ý khác ②.
-#    Rollback chỉ đưa `nginx/` về bản cũ; `docker-compose.yml` và
-#    `docker-compose.rollback.yml` phải vẫn là bản HEAD đang dùng để lùi.
+# docker-compose.yml không trôi: rollback chỉ đưa `nginx/` về bản cũ, hai tệp này phải vẫn là bản HEAD đang dùng để lùi.
 git diff --quiet HEAD -- docker-compose.yml docker-compose.rollback.yml || { echo "docker-compose*.yml đã trôi khỏi HEAD giữa cửa sổ rollback — DỪNG"; git status --porcelain -- docker-compose.yml docker-compose.rollback.yml; exit 1; }
-# ⑤ ảnh `qlts-nginx:local` vẫn ĐÚNG ID đã ghi ở Step 5. Đây là điều kiện cho
-#    phép bỏ build: nếu tag đã bị trỏ sang chỗ khác thì `nginx-apply.sh` sẽ đo
-#    một ảnh không ai kiểm, và vẫn báo ĐẠT.
-[ -n "$NGINX_IMG_SAU_BUILD" ] || { echo "NGINX_IMG_SAU_BUILD rỗng — Step 5 chưa ghi ID, hoặc shell đã đổi. DỪNG"; exit 1; }
-[ "$(docker image inspect --format '{{.Id}}' qlts-nginx:local)" = "$NGINX_IMG_SAU_BUILD" ] || { echo "qlts-nginx:local KHÔNG còn là ảnh Step 5 đã dựng ($NGINX_IMG_SAU_BUILD) — DỪNG"; exit 1; }
 set -a && source .env.production && set +a
 # L1b: mở băng cũng đi qua `rollback-up.sh apply --no-deps` (không gõ tay `up … backend`).
 # Compose chỉ tạo lại service có MODEL đổi — đổi `.env.production` thì backend VÀ
-# celery-worker/beat (cùng `env_file`) được tạo lại: cùng cảnh báo ACK sớm như Step 4.
+# celery-worker/beat (cùng `env_file`) được tạo lại: cùng cảnh báo ACK sớm như Step 3.
 # Marker: đây là lần `apply` đầu tiên SAU Step 5b (nginx đã chạy ảnh ghim) ⇒ nó GHI marker theo
 # bản lùi (dòng "✓ marker: …"). Vẫn thấy "marker CHƯA ghi" ⇒ nginx (hoặc dịch vụ in trong câu ấy)
 # chưa chạy ảnh của bản lùi: máy KHÔNG có marker, deploy.sh / setup-ssl.sh sẽ DỪNG — báo owner.
 # Bản kê v1 (không có hàng nginx — xem Step 4): ở ĐÂY cũng KHÔNG ghi được, luôn "marker CHƯA ghi"
 # — không phải lỗi của bước này; đi tiếp hết §8.1 rồi báo owner khởi tạo marker có phê duyệt.
-# Gặp "LÙI ĐẠT — CHỈ MARKER HỎNG" ⇒ làm theo mục cùng tên ở Step 4 (đi tiếp `nginx-apply.sh` + curl).
+# Gặp "LÙI ĐẠT — CHỈ MARKER HỎNG" ⇒ làm theo mục cùng tên ở Step 4 (đi tiếp khối nginx dưới đây).
 bash scripts/rollback-up.sh apply --no-deps || exit 1
-bash scripts/nginx-apply.sh "$DOMAIN"
-curl -s -o /dev/null -w 'POST admissions -> %{http_code}\n' -X POST "https://$DOMAIN/api/admissions/"   # PHẢI THÔI 503
+# nginx: đúng khối của Step 5b, lần này nó nạp cờ vừa sửa. KHÔNG `build nginx` lần nữa: build lấy từ CÂY, nên nó chính là đường đưa một
+# cây đã trôi lên, đúng lúc tệ nhất. Đổi env thì `up -d` tự tạo lại container, không cần ảnh mới.
+(
+  BAN_KE=rollback_manifest_${QLTS_ROLLBACK_TAG:?}
+  PRE_SHA=$(awk -F'\t' '$1=="# git-rev"{print $2}' "$BAN_KE.txt") && ANH=$(cat "$BAN_KE.nginx.txt") && [ -n "$PRE_SHA" ] && [ -n "$ANH" ] \
+    && git diff --quiet "$PRE_SHA" -- nginx/ && [ -z "$(git ls-files --others -- nginx/)" ] \
+    || { echo "Step 5 chưa ghi mã ảnh nginx cho tag này, hoặc nginx/ không ở đúng bản cũ: làm lại Step 5 — DỪNG"; exit 1; }
+  set -a && source .env.production && set +a
+  QLTS_NGINX_ANH_GHIM="$ANH" bash scripts/nginx-apply.sh "$DOMAIN" \
+    && curl -s -o /dev/null -w 'POST admissions -> %{http_code}\n' -X POST "https://$DOMAIN/api/admissions/"
+)   # PHẢI THÔI 503
 
 # Step 8: LOGOUT REGISTRY — bước CUỐI CÙNG, không phải bước tuỳ chọn
 #
@@ -1279,6 +1299,7 @@ print("✓ không còn credential nào cho ghcr.io trong config.json")
 PY
 # ⚠️ Sau bước này, chạy lại `rollback-preflight.sh` sẽ ĐỎ với thông báo
 # "CHƯA ĐĂNG NHẬP" — đó là trạng thái ĐÚNG và mong muốn, không phải hỏng hóc.
+exec 9>&-   # nhả khoá của Step 0
 ```
 
 ### 8.2. KHÔNG rollback nửa vời
@@ -1318,6 +1339,79 @@ Nếu cutover đã apply một trong 5 migration trên + phát hiện bug critic
 - Log worker có `Received unregistered task of type …` là bình thường, KHÔNG xoá hàng đợi: worker bản cũ gặp việc
   nền mà nó chưa có thì bỏ việc ấy. Ví dụ `refresh_due_appointments_task`: mất vài lượt tính lại hẹn vừa qua, không
   mất dữ liệu. Lên lại bản mới thì các lượt sau tự tính bù, vì tác vụ chọn lead theo cờ đang lệch chứ không theo giờ chạy.
+- Nhập lại xong phần đã trích ở §8.1 Step 3 thì xoá `backups/before_restore_*`: trong đó là cả CSDL trước lúc lùi, có dữ liệu cá nhân.
+- Lùi theo §8.1 thì `nginx/` trên đĩa còn là của bản cũ (Step 5). Trước lượt deploy kế tiếp phải trả nó về HEAD:
+  `git restore --source=HEAD --staged --worktree -- nginx/`. Quên thì `deploy.sh` dừng ở Step 3, lúc chưa đổi gì, và kê ra
+  các tệp còn khác. Lùi theo §8.5 thì không có bước này.
+
+### 8.5. Lùi bản GIỮ NGUYÊN dữ liệu
+
+Trang web gián đoạn khoảng nửa phút (đo trên máy thử) và không mất phần nhập sau lần sao lưu. Dùng khi đủ cả ba:
+
+1. Dữ liệu không hỏng.
+2. Migration của bản mới chỉ THÊM (bảng, cột có mặc định, quyền): không xoá, không đổi tên, không siết ràng buộc trên bảng cũ.
+3. Bản cũ đã chạy thử trên lược đồ mới và bằng `docker-compose.yml` của bản mới, cả phần đọc lẫn các luồng GHI. Chỉ THÊM chưa đủ: cột mới có mặc định thì bản cũ vẫn ghi được, không báo lỗi, mà bản ghi có thể thiếu nghĩa (ví dụ lùi qua PR #816: nộp lại hồ sơ thì khu vực ưu tiên để trống). Mọi luồng như vậy phải ngừng được trong lúc chạy bản cũ.
+
+Thiếu một điều ⇒ §8.1. Đã khôi phục CSDL theo §8.1 rồi thì ở đây chỉ còn dùng được `to-old`; lên lại bản mới thì phải deploy.
+
+Lượt deploy đỏ thì xem nó đỏ ở bước nào (lượt gõ tay với `QLTS_SKIP_ROLLBACK_ASSET=1` không để lại tag: báo owner, đừng làm theo ba gạch dưới):
+
+- Trước Step 6: CSDL chưa bị đụng, và `deploy.sh` tự mở lại bản cũ nếu đã dừng nó. Không có gì để lùi, trừ khi nó in `mở lại container cũ KHÔNG đạt` hay `mở lại container cũ CHƯA XÁC ĐỊNH`, hoặc nó chết mà chưa kịp in gì: lúc ấy chạy `to-old` bằng tag của chính lượt ấy, tức tag mang giờ nó chạy (giờ UTC). Không có tag nào như vậy thì đừng lùi: nó chưa dừng gì, tag mới nhất lúc ấy là của một lượt trước. Lượt đi tiếp sau một migration đỏ (`QLTS_DI_TIEP_SAU_MIGRATE_DO=1`) thì xem như đỏ ở Step 6.
+- Step 6 hay Step 7: migration có thể đã chạy. Đọc lời `deploy.sh` in ra trước đã: nó báo `ĐÃ mở lại container CŨ` thì thôi, còn ứng dụng đang dừng thì nó ưu tiên đi tiếp bằng bản đã sửa. Đủ ba điều kiện trên, xét cả phần migration đã kịp chạy, mới chạy `to-old`, và chạy rồi thì không đi tiếp cách ấy được nữa, lên lại bằng deploy thường.
+- Từ Step 8: cái đang chạy đã là bản mới. Đăng nhập được cũng phải `to-old` trước rồi mới deploy lại.
+
+Mục này không khôi phục CSDL, không `alembic downgrade`, không dựng lại postgres hay redis (đang dừng thì chỉ bật lại). Nó vẫn có ghi CSDL: backend cũ lúc khởi động chạy `sync_notification_rules`, thêm quy tắc thông báo và kênh gửi mặc định mà danh mục của nó có còn CSDL thiếu; hàng đang có giữ nguyên.
+
+**Trước khi chạy:**
+
+- Báo người dùng ngừng các luồng ghi thiếu nghĩa ở điều 3, vì bản cũ vẫn nhận mà không báo gì.
+- Cần đóng băng tuyển sinh thì gạt cần theo §6.1b TRƯỚC `to-old`, và mở băng SAU khi đã về bản mới hoặc đã deploy bản đã sửa. Đang ở bản cũ thì đừng gạt cần theo §6.1b: backend ở đó được dựng lại theo tag `:latest`, tức ảnh bản mới; còn ảnh nginx cũ thì bị so với `nginx/` của bản mới, hai bản khác `nginx/` là bị từ chối. Phải gạt ngay lúc ấy thì `to-new`, gạt, rồi `to-old` lại.
+- Còn thời gian thì làm bước 1–2 mục 6b của `Documents/PRODUCTION_DEPLOY_GUIDE.md` ngay trước `to-old` hay `to-new`, vì cả hai tạo lại celery-worker.
+
+```bash
+cd /opt/qlts || exit 1
+# Tag của CHÍNH lượt deploy muốn lùi, dạng pre-<bản mới>-from-<bản cũ>-<giờ UTC của lượt ấy>: Step 3b của nó in ra, tìm lại bằng
+# ls -d /opt/qlts-ops/rollback/pre-<8 chữ đầu của bản mới>-from-*
+export QLTS_ROLLBACK_TAG="<tag ấy>"
+bash scripts/rollback-keep-data.sh to-old
+```
+
+**Chỉ dòng `HOÀN TẤT` mới là xong**; các dòng `ĐẠT` ở giữa là lời của từng bước. Hai lệnh, cùng một `QLTS_ROLLBACK_TAG`:
+
+| Muốn | Lệnh |
+|---|---|
+| Về bản cũ: bản đang chạy trước lượt deploy ấy | `bash scripts/rollback-keep-data.sh to-old` |
+| Thôi không lùi, hoặc bản cũ không lên nổi: về lại bản mới mà lượt deploy ấy đưa lên | `bash scripts/rollback-keep-data.sh to-new` |
+
+Trước khi rời bản mới, `to-old` giữ năm ảnh của nó dưới tag `kept-<SHA bản mới>`, bản kê nằm trong thư mục cùng tên; `to-new` dùng đúng bộ ảnh ấy. Ảnh nginx của nó không còn trên máy (có người đã dựng lại nginx, ví dụ để gạt cần đóng băng), hay còn mà được dựng từ một `nginx/` có sửa tay, thì script dựng lại từ `nginx/` của đúng bản ấy trong git, phần sửa tay không theo sang, xong rồi mới đổi bản. HEAD ở bản nào cũng được, kể cả khi một lượt deploy sau đó đã kéo nó đi rồi bị từ chối: tệp Compose và `nginx/` lấy từ git, theo hai bản của tag. Lùi xa hơn một bản thì lùi từng bản một, mỗi lần bằng tag của đúng lượt deploy ấy, và ba điều kiện trên phải đúng cho cả đoạn, kể cả phần migration mà một lượt deploy đỏ đã kịp chạy; sau một lượt đỏ như vậy thì `to-new` cũng phải xét lại ba điều ấy. Lượt deploy gõ tay với `QLTS_SKIP_ROLLBACK_ASSET=1` không để lại tag, script không biết có nó: đừng dùng mục này để lùi nó, báo owner. Dọn tag lùi cũ thì dọn cả `kept-…` và `qlts-nginx:truoc-ghim-…`.
+
+Đang ở trọn bản cũ mà có bản đã sửa ⇒ deploy thẳng theo đường thường. Bản đã sửa phải còn đủ tệp migration của bản mới, vì CSDL vẫn ở mốc ấy: bỏ một thay đổi thì chỉ bỏ phần mã, giữ nguyên `Backend_FastAPI/alembic/versions/`. Thiếu tệp thì lượt deploy đỏ ở Step 6, lúc ứng dụng đã dừng. Hai lệnh trên không đổi, không thêm tệp nào trong kho, nên không có gì phải trả lại trước: mỗi lượt chạy trong một cây riêng, `/opt/qlts-ops/rollback/<tag>/qlts`, kế hoạch và nhật ký của nó cũng ở đó.
+
+Dừng dở ở đâu cũng vậy (bước đỏ, Docker treo, rớt mạng, tắt máy): sửa nguyên nhân rồi chạy lại `to-old`, hoặc chạy `to-new`. Mỗi lệnh tự đưa năm dịch vụ và marker về trọn một bản, không cần biết lượt trước dừng ở bước nào. Lệnh hay mục khác mà các dòng `[ROLLBACK-UP]`, `[NGINX]`, `[ERROR]` gợi ý là viết cho §8.1, ở đây đừng làm theo. Đừng deploy lúc dở dang: `deploy.sh` thường tự dừng trước khi dựng ảnh, vì backend không chạy hoặc marker không còn khớp năm container; còn nếu nó đi tiếp được thì một container tạo dở có thể làm nó đỏ giữa chừng.
+
+**Đang chạy mà muốn dừng:** bấm Ctrl-C, đợi dấu nhắc trở lại (tối đa 1 phút), rồi chạy lại. Bước nào treo cũng tự dừng sau 15 phút. Rớt mạng: nối lại, `cd` và `export` lại như khối lệnh trên (cửa sổ mới chưa có tag), rồi chạy lại đúng lệnh ấy; bước cuối của lượt trước còn chạy thì lượt mới tự đợi nó, quá 1 phút thì tự dừng nó, rồi đi tiếp.
+
+- Báo đang có lượt deploy hay lượt đổi bản khác ⇒ script in ra ai đang giữ khoá. Chờ nó xong rồi chạy lại, đừng giết nó.
+- Báo `chính cửa sổ lệnh này đang giữ khoá` ⇒ cửa sổ ấy đã chạy dòng lấy khoá, của §8.1 hay của `deploy.sh`: `exec 9>&-` rồi chạy lại.
+- Báo Docker lỗi hoặc không trả lời ⇒ `systemctl status docker`; Docker trả lời lại rồi mới chạy lại.
+- Báo `không có container redis` ⇒ có người đã xoá nó. Chưa có gì bị đổi. Chép nguyên lệnh script in ngay dưới dòng ấy để tạo lại nó, rồi chạy lại đúng lệnh vừa gõ: dữ liệu của redis nằm ở volume nên container mới dùng tiếp được. Thiếu container postgres, hay có hơn một container của một trong hai dịch vụ ấy, thì báo owner, đừng tự tạo lại, đừng xoá cái nào.
+- Dừng ngay sau một dòng đỏ `[NGINX-NEN]` ⇒ máy thiếu ảnh nền nginx của bản đích mà không kéo về được. Chưa có gì bị đổi: nối lại được mạng ngoài rồi chạy lại.
+- Báo `ảnh nginx … không khớp nginx/ của nó trong git` ⇒ ảnh ấy từng được dựng từ một `nginx/` có sửa tay trên máy này. Chưa có gì bị đổi, chạy lại vẫn thế. Là ảnh của bản cũ thì mục này không đưa về bản ấy được: ở lại bản mới, đang dở thì chạy `to-new`, rồi báo owner. Là ảnh giữ cho bản mới thì về trọn bản cũ bằng `to-old`, rồi deploy lại bản mới.
+- Báo `không so được ảnh nginx của bản …` ⇒ xem lý do ở ngay trên dòng ấy, thường là Docker lỗi. Chưa có gì bị đổi: chạy lại đúng lệnh ấy. Vẫn vậy thì làm như gạch trên.
+- Bước nginx đỏ sau khi bốn dịch vụ ứng dụng đã đổi ⇒ trang web vẫn chạy, bằng nginx của bản vừa rời. Sửa nguyên nhân rồi chạy lại đúng lệnh ấy; vẫn đỏ thì chạy lệnh kia để về trọn bản vừa rời, rồi báo owner. Đừng dựng lại ảnh theo lệnh mà các dòng ở đó gợi ý, nó dựng từ `nginx/` của HEAD.
+- Báo `máy đang ở bản … không phải bản nào của tag` ⇒ lấy nhầm tag: dùng tag bắt đầu bằng đúng những chữ mà dòng ấy in ra, trừ khi chính tag ấy vừa báo `CSDL đang ở mốc …`: lúc ấy làm theo gạch của câu đó.
+- Báo `chỉ nhận tag của lượt gần nhất` ⇒ sau tag đang gõ còn một lượt chưa trọn; dùng đúng tag mà dòng ấy in ra, trừ khi chính tag ấy vừa báo `CSDL đang ở mốc …`: lúc ấy làm theo gạch dưới. Là một lượt deploy đỏ giữa chừng thì chạy `to-old`: về trọn một bản là đã lùi xong nó. Là một lượt đổi bản bỏ dở thì `to-old` hay `to-new` đều được, trừ lượt §8.1 đã khôi phục CSDL: chỉ `to-old`. Chỉ dùng tag cũ hơn khi còn muốn lùi xa hơn nữa. Bản của lượt gần nhất không lên nổi, mà ba điều kiện đúng cho cả đoạn, thì chuyển hẳn sang tag cũ hơn bằng hai lệnh sau rồi chạy `to-old`: `export QLTS_ROLLBACK_TAG="<tag cũ hơn>"` và `echo "$(date -u +%Y%m%dT%H%M%SZ) $QLTS_ROLLBACK_TAG" > /opt/qlts-ops/rollback/last-switch`.
+- Báo `CSDL đang ở mốc …, còn thiếu migration của bản …` ⇒ CSDL cũ hơn bản đang muốn về, thường là vì đã được khôi phục từ một bản sao (§8.1). Chưa đổi bản nào. Chỉ còn về được bản cũ: `to-old` bằng tag bắt đầu bằng đúng những chữ mà dòng ấy in ra. Tag ấy lại bị từ chối thì chạy `mv /opt/qlts-ops/rollback/last-deploy.marker{,.stale-tay}` và hai lệnh ở gạch trên, rồi chạy lại `to-old`. Muốn bản mới thì deploy sau khi đã về trọn bản cũ.
+- Báo `không đọc được mốc lược đồ của CSDL` ⇒ chưa đổi bản nào. Chưa ai khôi phục CSDL thì ĐỪNG khôi phục, làm vậy là mất mọi thứ nhập sau bản sao: thường chỉ là postgres chưa kịp trả lời, chạy lại đúng lệnh ấy là được; vẫn vậy thì báo owner. Đang khôi phục bằng một lệnh khác mà nó đứt hay báo lỗi thì nhiều bảng có thể còn trống dù trang web vẫn mở được: lấy khoá như §8.1 Step 0, làm Step 3 ở đó tới khi thấy `KHÔI PHỤC XONG`, `exec 9>&-`, rồi mới chạy lại ở đây.
+- Báo `backend còn lệnh chạy một lần` ⇒ dòng ấy in tên, lệnh và tuổi của nó. Lệnh `alembic …` là migration của một lượt deploy đứt giữa chừng: lượt ấy chết rồi mà nó vẫn chạy tiếp. Lệnh `…/docker-entrypoint.sh …`, ví dụ một cửa sổ `bash` ai đó mở, cũng chạy migration trước, xong thì nhật ký có dòng `Startup complete`. Đang chạy migration thì chờ nó xong rồi chạy lại, đừng giết nó; xem nó bằng `docker logs -f <tên>`. Nhật ký đứng yên lâu chưa phải là hỏng, migration dài cũng im; không chắc thì báo owner. Lệnh không chạy migration thì hỏi người mở nó rồi `docker stop <tên>`.
+- Báo `không giữ được ảnh … của bản mới` ⇒ ảnh mà marker ghi không còn trên máy (có người dựng lại hay dọn ảnh). Chưa có gì bị đổi. Là ảnh nginx thì script đã thử dựng lại mà không được, thường vì không kéo được ảnh nền: nối lại được mạng ngoài rồi chạy lại. Vẫn phải lùi thì `mv /opt/qlts-ops/rollback/last-deploy.marker{,.stale-tay}` rồi chạy lại `to-old`: từ đó không còn `to-new`, muốn lên lại thì deploy.
+- Báo một dịch vụ `không chạy liền được 30 giây` ⇒ nó vừa khởi động lại, hoặc chết rồi được dựng lên, lặp mãi. Chạy lại đúng lệnh ấy. Vẫn vậy thì xem `docker logs` của nó, không sửa được ngay thì chạy lệnh kia: trang web có thể vẫn vào được nhưng việc nền thì đứng. Là postgres hay redis thì lệnh kia không giúp được, vì bản nào cũng dùng chính container ấy: báo owner.
+- Báo postgres hay redis `không trả lời được` ⇒ nó treo, còn đang nạp dữ liệu, hoặc hết chỗ ghi đĩa. Xem `docker logs` của nó, đợi một phút rồi chạy lại đúng lệnh ấy. Vẫn vậy thì báo owner: lệnh kia không giúp được, bản nào cũng dùng chính container ấy.
+- Báo `ứng dụng chưa tới được đủ postgres, redis và celery-worker` ⇒ năm dịch vụ đã đúng bản, trang web có thể mở được, nhưng chưa dùng được trọn. Phần nào hỏng thì câu ấy ghi `down` ở tên nó: `database` là postgres, `celery_broker` là celery-worker, `redis_cache` là redis, mà redis hỏng thì `celery_broker` cũng `down`. Không ghi phần nào thì `docker logs` của backend nói tên nó. Xem `docker logs` của phần ấy, đợi một phút rồi chạy lại đúng lệnh ấy. Vẫn vậy mà chỉ còn `celery_broker` là `down` thì phải khởi động lại celery-worker: redis đứt mạng rồi nối lại thì có khi nó còn treo ở kết nối cũ, hơn 2 phút vẫn chưa tự hết. Dừng nó là mất những việc nó đang chạy dở, hầu hết không tự chạy lại (mục 6b của `Documents/PRODUCTION_DEPLOY_GUIDE.md`, bước 4), nên xem `docker logs --since 1h qlts-celery-worker-1` trước: còn việc nào có dòng `received` mà sau đó chưa có dòng `succeeded`, `raised`, `retry` hay `ignored` cùng mã thì chờ nó xong, lâu nhất 15 phút. Rồi `docker stop qlts-celery-worker-1` và xem lại nhật ký ấy: việc nào vẫn không có dòng kết thúc nào như trên, kể cả vừa mới nhận, thì có thể đã mất, ghi giờ, tên và mã của nó vào biên bản (đừng ghi tham số) và xử lý như bước 4 ấy. Xong thì `docker start qlts-celery-worker-1` rồi chạy lại đúng lệnh ấy. Vẫn vậy nữa, hay phần hỏng là backend, thì `docker stop qlts-celery-worker-1`, xem lại và ghi như thế trước, rồi mới chạy lệnh kia: lệnh ấy xoá container của celery-worker cùng nhật ký. Bản kia cũng vậy thì báo owner. Là postgres hay redis thì báo owner ngay, lệnh kia không giúp được: nó vẫn chạy mà ứng dụng không tới được thì có thể nó đã đứt khỏi mạng của cụm.
+- Backend khởi động lại liên tục, nhật ký có `Can't locate revision` ⇒ bản cũ đang chạy bằng container không mang cờ tắt migration (ví dụ có người gõ tay `docker compose up` hay `docker start`). Dữ liệu không mất; chạy `to-old` bằng tag của lượt gần nhất: lượt deploy vừa đỏ, hoặc lượt vừa lùi.
+- `to-new` báo `chưa lần nào giữ được ảnh của bản mới` ⇒ thường là lượt deploy đỏ giữa chừng, bản mới chưa lên trọn lần nào: chỉ về được bản cũ, và `to-old` đã báo trước điều ấy. Bản cũ cũng không lên nổi ⇒ deploy bản đã sửa: `deploy.sh` nhận khi backend đang chạy và marker còn khớp cả năm container, dù trang web đang hỏng. Nó dừng ở cổng menu (G2, backend không chạy) hay ở Step 3b (marker không khớp) thì báo owner, đừng gõ tay `docker compose up`.
+- Đã làm mục 6b ⇒ sau cùng luôn kiểm `active_queues` (6b, "Sau khi tạo lại"), kể cả khi lệnh báo `CHƯA đổi gì`: celery-worker không bị tạo lại thì vẫn đang ngừng nhận việc, cho nó nghe lại theo "Cách lùi khi bỏ dở".
+- Cả hai lệnh đều dùng tệp Compose của bản mới, nên biến môi trường bản mới thêm vào (ví dụ `TZ` của giao diện) có hiệu lực với cả ảnh cũ.
 
 ## 9. Go/No-Go Checklist
 

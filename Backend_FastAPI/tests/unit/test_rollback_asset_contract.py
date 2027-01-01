@@ -1721,12 +1721,42 @@ def test_b27_xv_runbook_8_1_dung_thu_tu_va_khong_up_tay():
 
     preflight = vt(lambda l: "rollback-preflight.sh" in l and l.startswith("bash"), "rollback-preflight.sh")[0]
     plan = vt(lambda l: re.search(r"rollback-up\.sh plan\b", l), "rollback-up.sh plan")
-    restore = vt(lambda l: "pg_restore" in l, "pg_restore")[0]
+    restore = vt(lambda l: "restore-db.sh" in l, "restore-db.sh")[0]
     apply_ = vt(lambda l: re.search(r"rollback-up\.sh apply$|rollback-up\.sh apply \|\|", l), "rollback-up.sh apply")
     apply_nd = vt(lambda l: "rollback-up.sh apply --no-deps" in l, "rollback-up.sh apply --no-deps")
     assert len(plan) == 1 and preflight < plan[0] < restore < apply_[0] < apply_nd[0], (preflight, plan, restore, apply_, apply_nd)
     up_tay = [l for i, l in lenh if i > plan[0] and _la_up_ung_dung(l)]
     assert not up_tay, "§8.1 còn `docker compose … up` gõ tay chạm dịch vụ ứng dụng sau khi lập kế hoạch lùi: %s" % up_tay
+
+
+# Dạng dài thì cửa sổ đang giữ khoá chạy lại nó vẫn giữ nguyên khoá.
+_DONG_GIU_KHOA_DAI = re.compile(
+    r"\{ \[ /proc/self/fd/9 -ef (/run/lock/qlts-deploy\.lock) \] \|\| exec 9>>\1; \} && flock -n 9 \|\| .*\bexit 1\b")
+_DONG_GIU_KHOA = re.compile(r"exec 9>>/run/lock/qlts-deploy\.lock && flock -n 9 \|\| .*\bexit 1\b")
+
+
+def test_runbook_8_1_giu_khoa_deploy_tu_dau_toi_cuoi():
+    """`rollback-up.sh`, `nginx-apply.sh` không tự giữ khoá nào. Thiếu khoá thì một lượt deploy, hay `rollback-keep-data.sh`, đổi
+    container ngay giữa lúc đang lùi. `restore-db.sh` thì tự lấy khoá, nhưng thoát là nhả."""
+    lenh = [l for _, l in _lenh_noi_dong("\n".join(_vung_8_1()))]
+    giu = [i for i, l in enumerate(lenh) if _DONG_GIU_KHOA_DAI.match(l)]
+    nha = [i for i, l in enumerate(lenh) if l == "exec 9>&-"]
+    doi_may = [i for i, l in enumerate(lenh)
+               if re.search(r"\bdocker compose\b.* (?:up|build|exec|stop) |rollback-up\.sh apply|nginx-apply\.sh|restore-db\.sh", l)]
+    assert len(giu) == 1 and len(nha) == 1 and len(doi_may) > 5, (giu, nha, doi_may)
+    assert giu[0] < min(doi_may) and max(doi_may) < nha[0], (giu, nha, doi_may)
+    truoc_khoa = [l for l in lenh[: giu[0]] if re.search(r"\b(?:docker|git|curl|psql|bash)\b", l)]
+    assert not truoc_khoa, f"đo trước khi giữ khoá thì tới lúc làm số đo có thể đã cũ: {truoc_khoa}"
+
+
+def test_noi_khac_tom_tat_cach_lui_cung_bat_dau_bang_giu_khoa():
+    claude = _doc(DUONG_CLAUDE_MD)
+    muc = claude[claude.index("### Rollback"):]
+    dau = _lenh_noi_dong(muc[: muc.index("\n---")])[0][1]
+    assert _DONG_GIU_KHOA.match(dau), dau
+    guide = _doc(DUONG_GUIDE)
+    rb = guide[guide.index("\n## Rollback"):]
+    assert "\n0. **Giữ khoá deploy** (§8.1 Step 0)" in rb and "`scripts/restore-db.sh check`" in rb
 
 
 def test_b27_xv_claude_md_va_huong_dan_deploy_di_qua_script():

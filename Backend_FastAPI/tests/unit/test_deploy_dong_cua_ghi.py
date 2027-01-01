@@ -38,11 +38,15 @@ stub (`lenh.log.goi`: stdin từng lời gọi docker + argv) qua các helper
 
 from __future__ import annotations
 
+import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from tests.unit.test_deploy_startup_gates import (
+    _BASH,
     _COMPOSE,
     _DEPLOY,
     _MOC_ALEMBIC,
@@ -252,8 +256,47 @@ def test_v3_migration_do_huong_dan_doi_soat_noi_moc_va_duong_tien(tmp_path: Path
     assert "mốc T0 20" in ra, "hướng dẫn không nói mốc T0 của bản sao (ghi SAU mốc ấy sẽ mất nếu phát lại)"
     assert "Ưu tiên ĐI TIẾP" in ra
     assert "ĐỐI SOÁT TRƯỚC" in ra and "TỪNG khoá" in ra
-    assert "dump --clean --if-exists KHÔNG xoá object" in ra
+    ban_sao = re.search(r"\(a\) chạy: bash scripts/restore-db\.sh check (\S+)\n", ra)
+    assert ban_sao and list((goc / "backups").glob("pre_deploy_*.sql")) == [goc / ban_sao[1]], f"lệnh đối soát không trỏ vào bản sao của lượt này: {ban_sao}"
+    assert "tự nói CSDL đã khôi phục xong hay còn nguyên" in ra, "hứa CSDL còn nguyên khi chưa hỏi"
+    assert "nó in KHÔI PHỤC XONG là CSDL đã đúng như bản sao: làm bước 4" in ra, "đòi so lại vân tay thì không bao giờ được mở lại mã cũ"
+    assert "Mốc trong bảng alembic_version phải có trong mã cũ" in ra, "mở lại mã cũ trên mốc nó không biết thì backend chết lặp"
+    assert "lượt này ĐI TIẾP từ" not in ra, "lượt thường mà dặn lấy tệp của lượt khác"
     assert "Database restored" not in ra, "còn lời khẳng định đã khôi phục"
+
+
+def _loi_phuc_hoi(tmp_path: Path) -> tuple[str, re.Match[str], str]:
+    """Phần PHỤC HỒI CÓ ĐỐI SOÁT mà deploy.sh in ra khi migration đỏ, dòng lấy khoá trong đó, và tệp khoá của lượt ấy."""
+    goc = _dung_san_khau(tmp_path)
+    ket, _ = _chay_deploy(goc, STUB_ALEMBIC_RC="1", **_NHANH)
+    loi = _ra(ket)[_ra(ket).index("PHỤC HỒI CÓ ĐỐI SOÁT"):]
+    lenh = re.search(r"\{ \[ /proc/self/fd/9 -ef (\S+) \] \|\| exec 9>>(\S+); \} && flock -n 9 \|\| \{ .*\}", loi)
+    assert lenh, f"không đưa lệnh lấy khoá:\n{loi}"
+    return loi, lenh, str(goc / "deploy.lock")
+
+
+@_bo_qua_neu_khong_posix
+def test_v3_migration_do_thi_dan_giu_khoa_truoc_khi_do(tmp_path: Path) -> None:
+    """`deploy.sh` thoát là nhả khoá. So vân tay xong rồi mới lấy khoá thì một lượt khác đổi lược đồ được ở giữa, và mã cũ được mở lại theo một
+    phép đo đã hết đúng."""
+    loi, lenh, khoa = _loi_phuc_hoi(tmp_path)
+    assert lenh[1] == lenh[2] == khoa, f"không phải khoá mà lượt này dùng: {lenh[0]}"
+    lenh_do = re.search(r"\bdocker (?!deploy)", loi)
+    assert loi.index("   0. Lấy khoá deploy TRƯỚC khi đo") < lenh.start() < lenh_do.start() < loi.index("   2. So vân tay"), loi
+    for dan in ("Số đo in ở TRÊN chỉ để tham khảo", "Cửa sổ ấy đóng là khoá nhả: cũng làm lại từ bước 0", "chạy exec 9>&- trước khi sang đó",
+                "KHÔNG còn migration nào chạy, kể cả của lượt khác",
+                "đã chạy lệnh restore ở bước 5 rồi thì lấy khoá xong hỏi ngay: bash scripts/restore-db.sh status"):
+        assert dan in loi, f"thiếu {dan!r}:\n{loi}"
+
+
+@_bo_qua_neu_khong_posix
+@pytest.mark.skipif(shutil.which("flock") is None, reason="cần flock thật")
+def test_v3_dong_lay_khoa_in_ra_giu_duoc_khoa_va_dung_khi_khoa_ban(tmp_path: Path) -> None:
+    _, lenh, khoa = _loi_phuc_hoi(tmp_path)
+    thu = [_BASH, "-c", f"{lenh[0]}\necho giu-duoc"]
+    assert subprocess.run(thu, capture_output=True, text=True, timeout=30).stdout == "giu-duoc\n"
+    ban = subprocess.run(["flock", khoa, *thu], capture_output=True, text=True, timeout=30)
+    assert ban.returncode == 1 and "giu-duoc" not in ban.stdout, f"khoá bận mà vẫn đi tiếp: {ban.stdout}"
 
 
 @_bo_qua_neu_khong_posix
@@ -1094,19 +1137,25 @@ def _pha_cua(tep: Path) -> list[str]:
 @_bo_qua_neu_khong_posix
 def test_v4_trap_in_dung_lenh_di_tiep_va_lenh_ay_dua_he_thong_len(tmp_path: Path) -> None:
     import re
+    import shutil
 
     goc = _san_khau_hai_luot(tmp_path)
+    # Hợp đồng menu THẬT của kho: số 0 của sân khấu làm cổng G2 không hỏi gì, và lệnh in ra bị G2 từ chối cũng không ai thấy.
+    shutil.copy(_DEPLOY.parents[1] / "frontend" / "nav-contract.json", goc / "frontend" / "nav-contract.json")
     ra1 = _ra(_luot_do(goc))
-    m = re.search(r"QLTS_DI_TIEP_SAU_MIGRATE_DO=1 QLTS_DI_TIEP_TU=(\S+) bash scripts/deploy\.sh", ra1)
+    m = re.search(r"SHA_MONG_DOI=<40 hex commit sửa> ((?:[A-Z0-9_]+=\S+ )+)bash scripts/deploy\.sh", ra1)
     assert m, f"trap không in lệnh đi tiếp:\n{ra1[-2500:]}"
-    assert m.group(1) == str(_tt(goc, _TS_DO)), f"lệnh in sai tệp trạng thái: {m.group(1)}"
-    # Chạy ĐÚNG đường dẫn trap in ra.
-    ket, n0 = _luot_tiep(goc, QLTS_DI_TIEP_TU=m.group(1))
+    bien = dict(b.split("=", 1) for b in m[1].split())
+    assert bien.get("QLTS_DI_TIEP_TU") == str(_tt(goc, _TS_DO)), f"lệnh in sai tệp trạng thái: {bien}"
+    # Chạy ĐÚNG các biến trap in ra, không thêm biến nào.
+    khong_san = {"QLTS_DI_TIEP_SAU_MIGRATE_DO": None, "QLTS_DI_TIEP_TU": None}
+    ket, n0 = _luot_tiep(goc, **{"SHA_MONG_DOI": "1" * 40, **khong_san, **bien})
     ra = _ra(ket)
     assert ket.returncode == 0, ra[-3000:]
+    assert "[G2] backend KHÔNG chạy — đi tiếp theo cờ" in ra, "lượt này không đi qua cổng G2 thì không canh được cờ của nó"
     assert _pha_cua(_tt(goc, _TS_TIEP)) == ["chua_dong", "da_dong", "dang_migrate", "da_migrate", "buoc8", "xong"]
     tt2 = _tt(goc, _TS_TIEP).read_text(encoding="utf-8")
-    assert f"di_tiep_tu\t{m.group(1)}" in tt2
+    assert f"di_tiep_tu\t{bien['QLTS_DI_TIEP_TU']}" in tt2
     goi = _cac_loi_goi(goc)[n0:]
     assert not any(g["args"][:1] == ["stop"] for g in goi), "đi tiếp mà vẫn `docker stop` — ba service đã dừng từ lượt đỏ"
     assert _lenh_mo_lai_cu(goc, n0) == [], f"đi tiếp mà bật mã CŨ: {_lenh_mo_lai_cu(goc, n0)}"
@@ -1220,6 +1269,19 @@ def test_v4_di_tiep_do_truoc_migrate_thi_khong_mo_ma_cu_va_in_lenh_voi_tep_goc(t
     assert "ĐI TIẾP dừng TRƯỚC migration" in ra, ra[-2500:]
     assert _lenh_mo_lai_cu(goc, n0) == [], f"đi tiếp đỏ trước migrate mà BẬT mã cũ: {_lenh_mo_lai_cu(goc, n0)}"
     assert f"QLTS_DI_TIEP_TU={_tt(goc, _TS_DO)} bash scripts/deploy.sh" in ra, "không in lệnh đi tiếp với tệp GỐC"
+
+
+@_bo_qua_neu_khong_posix
+def test_v4_di_tiep_lai_do_o_migration_thi_dan_lay_tep_cua_luot_do_dau_tien(tmp_path: Path) -> None:
+    """Vân tay, T0, bộ đếm, bản sao của lượt đi tiếp đều chụp SAU khi migration đỏ lần trước đã chạy: khớp với chúng chưa phải là bản cũ."""
+    goc = _san_khau_hai_luot(tmp_path)
+    _luot_do(goc)
+    ket, n0 = _luot_tiep(goc, STUB_ALEMBIC_RC="1")
+    ra = _ra(ket)
+    assert ket.returncode != 0 and _pha_cua(_tt(goc, _TS_TIEP))[-1] == "migrate_do", ra[-2500:]
+    assert f"lượt này ĐI TIẾP từ {_tt(goc, _TS_DO)}: vân tay 4c, T0, bộ đếm và bản sao" in ra, "không dặn lấy tệp của lượt đỏ ĐẦU TIÊN"
+    assert "(a) chạy: bash scripts/restore-db.sh check backups/pre_deploy_<giờ lượt đỏ ĐẦU TIÊN>.sql\n" in ra, "bản sao của lượt đi tiếp chụp khi migration đã chạy dở"
+    assert _lenh_mo_lai_cu(goc, n0) == [] and _vi_pham_phat_lai(goc, n0) == []
 
 
 # --- Vòng 4b: hai guard SAU Step 3a (kiểm độc lập của coordinator: X6, X7 sống) ---
@@ -1990,6 +2052,7 @@ def test_v6b_treo_voi_ngan_sach_nho_thi_trap_dung_dung_han_chua_xac_dinh(tmp_pat
     assert da <= tran + 3, f"trap chạy {da:.1f}s — VƯỢT ngân sách {tran}s (hạn tổng không được thực thi)"
     assert "mo_lai_cu\tCHUA_XAC_DINH" in tt
     assert _DAU_HET_NS in ra and "het_ngan_sach\thuong_dan_ngan" in tt
+    assert ra.index("Lấy khoá deploy trước") < ra.index("đo TAY trong chính cửa sổ ấy"), "bản ngắn cũng phải dặn giữ khoá rồi mới đo"
     for dv in ("backend", "celery-worker", "celery-beat"):
         assert _so_lan_goi(goc, "start", _cid_gia(dv)) == 1, f"lệnh ghi cho {dv} bị CHẠY LẠI"
 
@@ -2911,3 +2974,70 @@ def test_kiem_nguoc_f65_go_tung_phan_ban_va(tmp_path: Path, ten_ca: str, cu: str
         goc = _san_khau_7d(tmp_path, deploy_sh=dot)
         _ca_f65_qua_han(goc)
         assert _tu_luc_treo(goc) > 1 + 5 + 4, f"{ten_ca}: vẫn xong nhanh ⇒ ca quá-hạn không canh {ten_ca}"
+
+
+# =============================================================================
+# Step 3: ảnh nginx phải dựng từ đúng `nginx/` của commit mà marker sẽ ghi
+# =============================================================================
+_GIT_THAT = shutil.which("git")
+_can_git_that = pytest.mark.skipif(_GIT_THAT is None, reason="cần git thật")
+
+
+def _git(goc: Path, *lenh: str) -> None:
+    subprocess.run(
+        [_GIT_THAT, "-c", "user.name=ca-kiem", "-c", "user.email=ca-kiem@example.invalid", "-c", "commit.gpgsign=false", *lenh],
+        cwd=str(goc), check=True, capture_output=True, timeout=60)
+
+
+def _san_khau_kho_that(tmp_path: Path, hong: str = "") -> Path:
+    """`nginx/` nằm trong một kho git thật, đã commit. deploy.sh hỏi `git diff`, `git ls-files` thì git thật trả lời, các lệnh git khác vẫn là
+    bản giả. `hong`: lệnh git nào báo lỗi."""
+    goc = _dung_san_khau(tmp_path)
+    (goc / "nginx" / "nginx.conf").write_text("goc\n", encoding="utf-8", newline="\n")
+    (goc / ".gitignore").write_text("nginx-test.env\n", encoding="utf-8", newline="\n")
+    _git(goc, "init", "-q")
+    _git(goc, "add", "nginx", ".gitignore")
+    _git(goc, "commit", "-q", "-m", "goc")
+    gia = goc / "bin" / "git"
+    dau, than = gia.read_text(encoding="utf-8").split("\n", 1)
+    gia.write_text(
+        f'{dau}\n[ "$1" != "{hong}" ] || {{ echo "fatal: git gia bao loi" >&2; exit 128; }}\n'
+        f'case "$1" in diff | ls-files) exec "{Path(_GIT_THAT).as_posix()}" "$@" ;; esac\n{than}', encoding="utf-8", newline="\n")
+    return goc
+
+
+def _phai_dung_truoc_moi_thay_doi(goc: Path, loi: str) -> None:
+    ket, nhat_ky = _chay_deploy(goc, **_NHANH)
+    assert ket.returncode != 0 and loi in _ra(ket) and "chưa chạm gì" in _ra(ket), _ra(ket)[-2500:]
+    doi = [d for d in _dong(nhat_ky) if re.search(r"^docker (tag|stop|start|restart|rm|pull)\b|\b(build|up|run|exec -T postgres)\b", d)]
+    assert not doi, f"đã đổi máy trước khi dừng: {doi}"
+
+
+@_bo_qua_neu_khong_posix
+@_can_git_that
+@pytest.mark.parametrize("tep, sua", [
+    pytest.param("nginx/nginx.conf", lambda goc, tep: tep.write_text("sua tay\n", encoding="utf-8"), id="sua-tay"),
+    pytest.param("nginx/nginx.conf", lambda goc, tep: [tep.write_text("sua tay\n", encoding="utf-8"), _git(goc, "add", "nginx")], id="sua-tay-da-git-add"),
+    pytest.param("nginx/nginx.conf", lambda goc, tep: tep.unlink(), id="xoa-mot-tep"),
+    pytest.param("nginx/templates/la.template", lambda goc, tep: tep.write_text("la\n", encoding="utf-8"), id="tep-ngoai-git"),
+    pytest.param("nginx/nginx-test.env", lambda goc, tep: tep.write_text("la\n", encoding="utf-8"), id="tep-gitignore-che"),
+])
+def test_nginx_khac_commit_sap_len_thi_dung_truoc_moi_thay_doi(tmp_path: Path, tep: str, sua) -> None:
+    """Ảnh nginx dựng từ tệp trên đĩa, marker thì ghi commit. Để lọt thì lần lùi bản sau mới lộ ra, giữa lúc đang đổi dịch vụ."""
+    goc = _san_khau_kho_that(tmp_path)
+    sua(goc, goc / tep)
+    _phai_dung_truoc_moi_thay_doi(goc, f"\n{tep}\n")
+
+
+@_bo_qua_neu_khong_posix
+@_can_git_that
+@pytest.mark.parametrize("lenh", ["diff", "ls-files"])
+def test_khong_hoi_duoc_git_ve_nginx_thi_dung_chu_khong_coi_la_sach(tmp_path: Path, lenh: str) -> None:
+    _phai_dung_truoc_moi_thay_doi(_san_khau_kho_that(tmp_path, hong=lenh), "không hỏi được git")
+
+
+@_bo_qua_neu_khong_posix
+@_can_git_that
+def test_nginx_dung_commit_sap_len_thi_deploy_di_het(tmp_path: Path) -> None:
+    ket, _ = _chay_deploy(_san_khau_kho_that(tmp_path), **_NHANH)
+    assert ket.returncode == 0, _ra(ket)[-2500:]

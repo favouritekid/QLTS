@@ -41,6 +41,11 @@ services:
   backend:
     image: qlts-backend:${QLTS_ROLLBACK_TAG:?dat QLTS_ROLLBACK_TAG = tag da ghi o RUNBOOK 5.4}
     build: !reset null
+    # Ảnh cũ mà tự chạy `alembic upgrade head` lúc khởi động trên lược đồ mới hơn nó thì gặp mốc nó không biết rồi
+    # dừng, lặp mãi, cả trang web mất. Lược đồ đúng bằng bản của ảnh thì bước ấy vốn không có gì để làm. Đặt ở đây
+    # chứ không ở `.env.production`: tệp này chỉ có mặt khi lùi, nên lượt deploy sau tự về mặc định `true`.
+    environment:
+      RUN_MIGRATIONS_ON_STARTUP: "false"
 
   celery-worker:
     image: qlts-celery-worker:${QLTS_ROLLBACK_TAG:?dat QLTS_ROLLBACK_TAG}

@@ -3,6 +3,7 @@
 # QLTS — áp cấu hình nginx: THỬ TRƯỚC, THAY SAU
 # =============================================================================
 # Usage: scripts/nginx-apply.sh <domain>
+#        scripts/nginx-apply.sh --so-anh <ảnh> <thư mục nginx/>   chỉ so, không áp gì: xem "CHỈ SO"
 #
 # Biến môi trường (chỉ để bài kiểm hồi quy trỏ script này vào một stack cô lập;
 # bỏ trống là chạy đúng như prod):
@@ -60,7 +61,6 @@ _COMPOSE=(docker compose -f docker-compose.yml --env-file "$_ENV_FILE" "${_EXTRA
 _don_candidate() {
     "${_COMPOSE[@]}" --profile candidate rm -sfv nginx-candidate >/dev/null 2>&1 || true
 }
-trap _don_candidate EXIT
 
 _nhat_ky() {
     "${_COMPOSE[@]}" --profile production --profile candidate logs --tail=60 "$1" 2>&1 || true
@@ -100,8 +100,10 @@ _nhat_ky() {
 # ra để chặn, chỉ ở chiều ngược lại.
 _HEX64='^[0-9a-f]{64}$'
 _MOC_LIET_KE='__QLTS_HET__'
-_GOC_REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
-_DOCKERFILE_NGINX="$_GOC_REPO/nginx/Dockerfile"
+_NGUON_NGINX="$(cd "$SCRIPT_DIR/.." && pwd)/nginx"   # cây nguồn để so; `--so-anh` trỏ sang cây khác
+_DOCKERFILE_NGINX="$_NGUON_NGINX/Dockerfile"
+# Số chỗ mà ảnh CHẮC CHẮN khác nguồn ở lần so gần nhất. Mã 1 của `_cong_noi_dung` gộp cả ca không đọc được.
+_SO_LECH=0
 
 # Bảng suy TỪ CHÍNH `nginx/Dockerfile`, không chép tay (CLAUDE.md §6). Hai loại
 # dòng, cùng một lần đọc — MỘT nguồn chuẩn cho cả hai chiều của cổng (§7):
@@ -158,7 +160,7 @@ _bang_tep_trong_anh() {
                 */) ;;
                 *) echo "COPY thư mục nhưng đích không kết thúc bằng '/': $dong" >&2; return 1 ;;
             esac
-            base="$_GOC_REPO/nginx/${src%/}"
+            base="$_NGUON_NGINX/${src%/}"
             if [ ! -d "$base" ]; then
                 echo "thiếu thư mục nguồn $base" >&2
                 return 1
@@ -168,7 +170,7 @@ _bang_tep_trong_anh() {
                 printf 'F\t%s\t%s\n' "$f" "$dst$rel"
             done < <(find "$base" -type f | LC_ALL=C sort)
         else
-            nguon="$_GOC_REPO/nginx/$src"
+            nguon="$_NGUON_NGINX/$src"
             if [ ! -f "$nguon" ]; then
                 echo "thiếu tệp nguồn $nguon" >&2
                 return 1
@@ -351,6 +353,7 @@ _cong_noi_dung() {
     local cid="$1" bang so=0 hong=0 loai nguon dich
     local hh hc nen dich_tm=() cho_phep="|" ds_anh ds_nen f thua=""
     local anh_ref roots_anh loai_ls r d co nen_ra nen_rc
+    _SO_LECH=0
     if [ -z "$cid" ]; then
         log "  cổng nội dung: không có container để soi"
         return 1
@@ -385,13 +388,20 @@ _cong_noi_dung() {
             hong=$((hong + 1)); continue
         fi
         if ! printf '%s' "$hc" | grep -Eq "$_HEX64"; then
-            log "  ✗ không đọc được checksum TRONG container ($cid): $dich"
+            # Ảnh THIẾU tệp ấy là lệch thật, còn không đọc được thì chưa biết gì. Chỉ tin là thiếu khi chính
+            # container trả lời thế: `docker exec` hỏng cũng ra đúng mã 1, như `test -e` trượt.
+            if [ "$(docker exec "$cid" sh -c '[ -e "$1" ] || echo thieu' sh "$dich" 2>/dev/null)" = thieu ]; then
+                log "  ✗ LỆCH: ảnh THIẾU $dich, còn nguồn có $nguon"
+                _SO_LECH=$((_SO_LECH + 1))
+            else
+                log "  ✗ không đọc được checksum TRONG container ($cid): $dich"
+            fi
             hong=$((hong + 1)); continue
         fi
         if [ "$hh" != "$hc" ]; then
             log "  ✗ LỆCH: $nguon ($hh)"
             log "         ≠ $dich ($hc)"
-            hong=$((hong + 1))
+            hong=$((hong + 1)); _SO_LECH=$((_SO_LECH + 1))
         fi
     done <<< "$bang"
     if [ "$so" -eq 0 ]; then
@@ -466,7 +476,7 @@ _cong_noi_dung() {
                         log "  ✗ MỒ CÔI (đích tệp): $r"
                         log "         do một lệnh COPY ĐÃ BỊ XOÁ khỏi nginx/Dockerfile sinh ra"
                         thua="$thua$r "
-                        hong=$((hong + 1))
+                        hong=$((hong + 1)); _SO_LECH=$((_SO_LECH + 1))
                         ;;
                 esac
                 ;;
@@ -526,7 +536,7 @@ _cong_noi_dung() {
         case "$cho_phep" in *"|$f|"*) continue ;; esac
         log "  ✗ MỒ CÔI: $f còn trong ảnh nhưng KHÔNG còn ở cây nguồn"
         thua="$thua$f "
-        hong=$((hong + 1))
+        hong=$((hong + 1)); _SO_LECH=$((_SO_LECH + 1))
     done <<< "$ds_anh"
     if [ -n "$thua" ]; then
         log "  cổng nội dung: tệp mồ côi vẫn được entrypoint render/thi hành: $thua"
@@ -615,6 +625,29 @@ _cho_healthy() {
     log "  '$ten' quá hạn ${han}s (status=${tt:-?}, health=${sk:-?})"
     return 1
 }
+
+# --- CHỈ SO: `--so-anh <ảnh> <thư mục nginx/>` -------------------------------
+# Cũng cổng nội dung ở trên, cho một ảnh chưa chạy và một cây nguồn bất kỳ. `rollback-keep-data.sh` hỏi trước khi đổi
+# dịch vụ nào: tới lúc áp mới bị từ chối thì bốn dịch vụ ứng dụng đã đổi xong. Không đụng tới nginx đang chạy, tag hay Compose.
+#
+# Container để đọc chạy `sleep` thay cho nginx, không mạng, và tự gỡ sau 5 phút nếu script này bị giết. Chỉ `docker create`
+# thì phải đọc bằng cách khác `docker exec`, tức là có hai cổng để trôi khỏi nhau. `--pull never`: ảnh không có trên máy thì
+# đỏ, không đi kéo.
+#
+# Mã thoát: 0 khớp · 10 LỆCH · mã khác là KHÔNG so được. Lệch không dùng mã 1, vì lỗi nào của bash cũng thoát 1.
+if [ "$DOMAIN" = --so-anh ]; then
+    [ "$#" -eq 3 ] || error "cách dùng: nginx-apply.sh --so-anh <ảnh> <thư mục nginx/>"
+    _NGUON_NGINX="$(cd "$3" && pwd)" || error "không vào được thư mục '$3'"
+    _DOCKERFILE_NGINX="$_NGUON_NGINX/Dockerfile"
+    _CID_SO=$(docker run -d --rm --pull never --network none --entrypoint sleep "$2" 300) \
+        || error "không tạo được container từ ảnh '$2' để so (lỗi Docker ở trên)"
+    trap 'docker rm -f "$_CID_SO" >/dev/null 2>&1 || true' EXIT
+    _RC_G1=0
+    _cong_noi_dung "$_CID_SO" || _RC_G1=$?
+    [ "$_SO_LECH" -eq 0 ] || exit 10
+    exit "$_RC_G1"
+fi
+trap _don_candidate EXIT
 
 # --- Nhịp 0: bảo đảm upstream sẵn sàng (chỉ khi được yêu cầu) ---------------
 # nginx phân giải `upstream backend { server backend:8000; }` NGAY LÚC NẠP
