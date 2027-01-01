@@ -1,4 +1,4 @@
-"""Chạy THẬT các câu SQL mà Step 4c của `scripts/deploy.sh` gửi vào PostgreSQL.
+"""Chạy THẬT các câu SQL mà Step 4c của `scripts/deploy.sh`, và `scripts/restore-db.sh`, gửi vào PostgreSQL.
 
 Vì sao tệp này tồn tại
 ----------------------
@@ -13,16 +13,20 @@ Tệp này nạp CHÍNH chuỗi SQL từ deploy.sh (không chép tay) và chạy
   * vân tay ĐỔI khi có bảng mới / cột mới (đúng ca F35: migration hỏng để lại
     object) và trở về y nguyên sau ROLLBACK;
   * ba câu đo còn lại (phiên lạ, bộ đếm bảng, pg_stat_database) chạy được và
-    trả đúng hình dạng mà deploy.sh kiểm.
+    trả đúng hình dạng mà deploy.sh kiểm;
+  * hai khối của lượt khôi phục CSDL: giữ đủ mọi bảng, và không gỡ bảng nào mới
+    được tạo sau lúc giữ.
 """
 
 from __future__ import annotations
 
+import asyncio
 import re
 from pathlib import Path
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from app.database import AsyncSessionLocal
 
@@ -110,3 +114,48 @@ async def test_ba_cau_do_con_lai_chay_duoc_va_dung_hinh_dang(setup_test_database
     assert isinstance(phien, int) and phien >= 0
     assert dem and all(re.fullmatch(r"[^|]+\|[0-9]+", d) for d in dem), dem[:5]
     assert re.fullmatch(r"[0-9]+(\|[0-9]+){4}", csdl), csdl
+
+
+# Khối đầu nằm trong một heredoc mà bash còn thay biến, nên `$$` của nó được viết là `\$\$`.
+_GIU_MOI_BANG, _SO_THU_VUA_GO = (
+    khoi.replace("\\$", "$")
+    for khoi in re.findall(r"(?ms)^DO .*?^END [\\$]+;$", _tim_deploy_sh().with_name("restore-db.sh").read_text(encoding="utf-8"))
+)
+_BANG_CHUA_GIU = """SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p')
+    AND NOT EXISTS (SELECT FROM pg_locks WHERE pid = pg_backend_pid() AND mode = 'ShareRowExclusiveLock' AND relation = pg_class.oid)"""
+
+
+@pytest.mark.parametrize("bang_moi", ["khong-co", "co-truoc-luc-go", "chua-commit-luc-go"])
+async def test_khoi_phuc_giu_du_moi_bang_va_khong_go_bang_moi_tao(setup_test_database, bang_moi) -> None:
+    """Sót một bảng là ghi lọt vào nó sau lúc đo rồi mất. Bảng tạo sau lúc giữ thì không ai giữ được, kể cả bảng mà lệnh gỡ
+    phải đợi phiên kia COMMIT mới thấy: gỡ xong phải nhận ra để huỷ cả giao dịch."""
+    async with AsyncSessionLocal() as khoi_phuc, AsyncSessionLocal() as phien_khac:
+        a, b = await khoi_phuc.connection(), await phien_khac.connection()
+        try:
+            await a.exec_driver_sql("SET LOCAL lock_timeout = '30s'")
+            await a.exec_driver_sql(_GIU_MOI_BANG)
+            chua_giu = (await a.exec_driver_sql(_BANG_CHUA_GIU)).scalars().all()
+            assert chua_giu == [], "có bảng chưa được giữ"
+            if bang_moi != "khong-co":
+                await b.exec_driver_sql("CREATE TABLE public._kp_moi (id int)")
+            if bang_moi == "co-truoc-luc-go":
+                await phien_khac.commit()
+            go = asyncio.create_task(a.exec_driver_sql("DROP SCHEMA public CASCADE"))
+            if bang_moi == "chua-commit-luc-go":
+                for _ in range(200):
+                    if (await b.exec_driver_sql("SELECT count(*) FROM pg_locks WHERE NOT granted")).scalar_one():
+                        break
+                    await asyncio.sleep(0.05)
+                assert not go.done(), "lệnh gỡ không đợi phiên đang tạo bảng"
+                await phien_khac.commit()
+            await go
+            if bang_moi == "khong-co":
+                await a.exec_driver_sql(_SO_THU_VUA_GO)
+            else:
+                with pytest.raises(DBAPIError, match="vừa được tạo"):
+                    await a.exec_driver_sql(_SO_THU_VUA_GO)
+        finally:
+            await khoi_phuc.rollback()
+            await phien_khac.rollback()
+            await phien_khac.execute(text("DROP TABLE IF EXISTS public._kp_moi"))
+            await phien_khac.commit()

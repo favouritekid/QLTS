@@ -1721,12 +1721,42 @@ def test_b27_xv_runbook_8_1_dung_thu_tu_va_khong_up_tay():
 
     preflight = vt(lambda l: "rollback-preflight.sh" in l and l.startswith("bash"), "rollback-preflight.sh")[0]
     plan = vt(lambda l: re.search(r"rollback-up\.sh plan\b", l), "rollback-up.sh plan")
-    restore = vt(lambda l: "pg_restore" in l, "pg_restore")[0]
+    restore = vt(lambda l: "restore-db.sh" in l, "restore-db.sh")[0]
     apply_ = vt(lambda l: re.search(r"rollback-up\.sh apply$|rollback-up\.sh apply \|\|", l), "rollback-up.sh apply")
     apply_nd = vt(lambda l: "rollback-up.sh apply --no-deps" in l, "rollback-up.sh apply --no-deps")
     assert len(plan) == 1 and preflight < plan[0] < restore < apply_[0] < apply_nd[0], (preflight, plan, restore, apply_, apply_nd)
     up_tay = [l for i, l in lenh if i > plan[0] and _la_up_ung_dung(l)]
     assert not up_tay, "§8.1 còn `docker compose … up` gõ tay chạm dịch vụ ứng dụng sau khi lập kế hoạch lùi: %s" % up_tay
+
+
+# Dạng dài thì cửa sổ đang giữ khoá chạy lại nó vẫn giữ nguyên khoá.
+_DONG_GIU_KHOA_DAI = re.compile(
+    r"\{ \[ /proc/self/fd/9 -ef (/run/lock/qlts-deploy\.lock) \] \|\| exec 9>>\1; \} && flock -n 9 \|\| .*\bexit 1\b")
+_DONG_GIU_KHOA = re.compile(r"exec 9>>/run/lock/qlts-deploy\.lock && flock -n 9 \|\| .*\bexit 1\b")
+
+
+def test_runbook_8_1_giu_khoa_deploy_tu_dau_toi_cuoi():
+    """`rollback-up.sh`, `nginx-apply.sh` không tự giữ khoá nào. Thiếu khoá thì một lượt deploy, hay `rollback-keep-data.sh`, đổi
+    container ngay giữa lúc đang lùi. `restore-db.sh` thì tự lấy khoá, nhưng thoát là nhả."""
+    lenh = [l for _, l in _lenh_noi_dong("\n".join(_vung_8_1()))]
+    giu = [i for i, l in enumerate(lenh) if _DONG_GIU_KHOA_DAI.match(l)]
+    nha = [i for i, l in enumerate(lenh) if l == "exec 9>&-"]
+    doi_may = [i for i, l in enumerate(lenh)
+               if re.search(r"\bdocker compose\b.* (?:up|build|exec|stop) |rollback-up\.sh apply|nginx-apply\.sh|restore-db\.sh", l)]
+    assert len(giu) == 1 and len(nha) == 1 and len(doi_may) > 5, (giu, nha, doi_may)
+    assert giu[0] < min(doi_may) and max(doi_may) < nha[0], (giu, nha, doi_may)
+    truoc_khoa = [l for l in lenh[: giu[0]] if re.search(r"\b(?:docker|git|curl|psql|bash)\b", l)]
+    assert not truoc_khoa, f"đo trước khi giữ khoá thì tới lúc làm số đo có thể đã cũ: {truoc_khoa}"
+
+
+def test_noi_khac_tom_tat_cach_lui_cung_bat_dau_bang_giu_khoa():
+    claude = _doc(DUONG_CLAUDE_MD)
+    muc = claude[claude.index("### Rollback"):]
+    dau = _lenh_noi_dong(muc[: muc.index("\n---")])[0][1]
+    assert _DONG_GIU_KHOA.match(dau), dau
+    guide = _doc(DUONG_GUIDE)
+    rb = guide[guide.index("\n## Rollback"):]
+    assert "\n0. **Giữ khoá deploy** (§8.1 Step 0)" in rb and "`scripts/restore-db.sh check`" in rb
 
 
 def test_b27_xv_claude_md_va_huong_dan_deploy_di_qua_script():
@@ -2047,9 +2077,10 @@ def test_b27_xv_up_ung_dung_go_tay_phai_no_build_va_so_tag():
         pham, gap, so_up, so_dat = pham + p, gap + g, so_up + u, so_dat + d
     # Thứ tự khẳng định: phạm TRƯỚC (đỏ đúng lý do), rồi neo, rồi ngoại lệ.
     assert not pham, "`up` gõ tay chạm dịch vụ ứng dụng không chứng minh được là CHỈ đổi env:\n  " + "\n  ".join(pham)
-    # neo — không xanh rỗng (đếm 07-12: 11 `up` chạm dịch vụ ứng dụng, 7 qua đủ hai vế: RUNBOOK 5, CLAUDE.md 1, GUIDE MFA 1)
+    # neo — không xanh rỗng (8 `up` chạm dịch vụ ứng dụng, 4 qua đủ hai vế: RUNBOOK 2, CLAUDE.md 1, GUIDE MFA 1). Cần gạt đóng băng không
+    # còn gõ tay: hai vế ấy của `scripts/admission-freeze.sh` do các ca `test_can_gat_…` ở test_nginx_template_packaging.py giữ.
     assert so_compose >= 20, "bộ đọc lệnh đã mù: %d lệnh compose" % so_compose
-    assert so_up >= 10 and so_dat >= 7, "bộ đọc `up` đã mù: %d `up` chạm dịch vụ ứng dụng, %d qua đủ hai vế" % (so_up, so_dat)
+    assert so_up >= 8 and so_dat >= 4, "bộ đọc `up` đã mù: %d `up` chạm dịch vụ ứng dụng, %d qua đủ hai vế" % (so_up, so_dat)
     assert sorted(gap) == sorted(_NGOAI_LE_UP_UNG_DUNG), (
         "ngoại lệ phải gặp ĐÚNG MỘT lần mỗi cặp (chết ⇒ dọn; chép lần hai ⇒ đỏ): %s" % gap
     )
@@ -2296,8 +2327,8 @@ def test_b27_xv_up_go_tay_cham_ung_dung_phai_no_deps():
         p, g, u, c = _up_thieu_no_deps(_doc(duong), duong.name)
         pham, gap, so_up, so_co = pham + p, gap + g, so_up + u, so_co + c
     assert not pham, "`up` gõ tay chạm dịch vụ ứng dụng thiếu `--no-deps`:\n  " + "\n  ".join(pham)
-    # neo (đếm 07-12: 11 `up` chạm dịch vụ ứng dụng — 8 có `--no-deps`: RUNBOOK 5, CLAUDE.md 1, GUIDE 2; 3 ngoại lệ)
-    assert so_up >= 10 and so_co >= 8, "bộ đọc đã mù: %d `up` chạm dịch vụ ứng dụng, %d có --no-deps" % (so_up, so_co)
+    # neo (8 `up` chạm dịch vụ ứng dụng — 5 có `--no-deps`: RUNBOOK 2, CLAUDE.md 1, GUIDE 2; 3 ngoại lệ)
+    assert so_up >= 8 and so_co >= 5, "bộ đọc đã mù: %d `up` chạm dịch vụ ứng dụng, %d có --no-deps" % (so_up, so_co)
     assert sorted(gap) == sorted(_MIEN_NO_DEPS), "ngoại lệ --no-deps phải gặp ĐÚNG MỘT lần mỗi cặp: %s" % gap
     hai_ve = {k: _NGOAI_LE_UP_UNG_DUNG.get(k) for k in _MIEN_NO_DEPS}
     assert all(v in ("ca-hai-ve-khi-chua-co-he", "ca-hai-ve") for v in hai_ve.values()), (
