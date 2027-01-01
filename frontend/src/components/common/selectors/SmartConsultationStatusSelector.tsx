@@ -74,6 +74,11 @@ export interface SmartConsultationStatusSelectorProps {
   excludeStatusIds?: string[];
   /** Only show these specific status IDs (for status transitions) */
   allowedStatusIds?: string[];
+  /**
+   * Status that stays listed whatever the filters say. Used when editing a record: its current status must show by
+   * name even when it is no longer a valid pick for a new one.
+   */
+  keepStatusId?: string | null;
   /** Filter to only show final statuses */
   finalOnly?: boolean;
   /** Filter to only show non-final statuses */
@@ -117,11 +122,12 @@ function processStatuses(
     filterOutcomeType?: OutcomeType;
     excludeStatusIds?: string[];
     allowedStatusIds?: string[];
+    keepStatusId?: string | null;
     finalOnly?: boolean;
     nonFinalOnly?: boolean;
   }
 ): StatusWithStage[] {
-  const { filterStageId, filterOutcomeType, excludeStatusIds, allowedStatusIds, finalOnly, nonFinalOnly } = options;
+  const { filterStageId, filterOutcomeType, excludeStatusIds, allowedStatusIds, keepStatusId, finalOnly, nonFinalOnly } = options;
 
   // Create stage lookup
   const stageMap = new Map(stages.map((s) => [s.id, s]));
@@ -137,6 +143,9 @@ function processStatuses(
       };
     })
     .filter((status) => {
+      // Trạng thái đang có của bản ghi phải hiện được tên, dù không còn được chọn mới.
+      if (keepStatusId && status.id === keepStatusId) return true;
+
       // ✅ FSM v3.0 Permission Logic
       // 1. SYSTEM statuses are never manually selectable
       if (status.selectable_mode === SelectableMode.SYSTEM) return false;
@@ -422,6 +431,7 @@ export function SmartConsultationStatusSelector({
   filterOutcomeType,
   excludeStatusIds,
   allowedStatusIds,
+  keepStatusId,
   finalOnly = false,
   nonFinalOnly = false,
   disabled = false,
@@ -458,10 +468,11 @@ export function SmartConsultationStatusSelector({
         filterOutcomeType,
         excludeStatusIds,
         allowedStatusIds,
+        keepStatusId,
         finalOnly,
         nonFinalOnly,
       }),
-    [statuses, stages, userRole, filterStageId, filterOutcomeType, excludeStatusIds, allowedStatusIds, finalOnly, nonFinalOnly]
+    [statuses, stages, userRole, filterStageId, filterOutcomeType, excludeStatusIds, allowedStatusIds, keepStatusId, finalOnly, nonFinalOnly]
   );
 
   // Render based on variant
