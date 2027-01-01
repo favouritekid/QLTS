@@ -665,16 +665,23 @@ def test_viec_can_nguoi_khac_bam_thi_noi_ro_ai_bam(ma, ai_lam):
     assert muc.owner_group != "admin" and ai_lam in muc.next_step
 
 
-def test_hoc_phi_khac_nganh_ma_ho_so_khong_con_nut_yeu_cau_sua_thi_cau_dan_van_co_loi_ra():
-    """Nút ấy chỉ có khi hồ sơ đã nộp hoặc đã nộp lại, mà điều vướng này nêu cả hồ sơ ở trạng thái khác."""
+def test_hoc_phi_khac_nganh_ma_ho_so_thieu_nut_hoac_thieu_o_thi_cau_dan_van_co_loi_ra():
+    """Nút "Yêu cầu sửa" chỉ có khi hồ sơ đã nộp hoặc đã nộp lại. Có nút mà ô "Cho phép đổi ngành" vẫn ẩn: tính năng đổi ngành đang tắt, hoặc
+    lần đổi trước còn chờ kế toán xác nhận."""
     cau = O.BLOCKER_BY_CODE["tuition_major_mismatch"].next_step
-    assert 'Còn nút "Yêu cầu sửa" thì bấm' in cau and 'Không còn nút ấy, hoặc không sửa, thì Ban thư ký chọn "Loại khỏi lần này"' in cau
+    assert 'bấm "Yêu cầu sửa", tích "Cho phép đổi ngành"' in cau
+    assert 'Không thấy nút hoặc ô ấy, hoặc không sửa, thì Ban thư ký chọn "Loại khỏi lần này"' in cau
 
 
-def test_hoc_phi_khac_nganh_thi_danh_sach_em_va_the_chot_giao_cung_nguoi_dan_cung_cau():
+def test_hoc_phi_khac_nganh_thi_danh_sach_em_va_the_chot_giao_cung_nguoi():
     """Cùng một em mà hai màn giao cho hai người thì hai bên chờ nhau."""
-    o_danh_sach, o_the_chot = C.REASON_BY_CODE["tuition_major_mismatch"], O.BLOCKER_BY_CODE["tuition_major_mismatch"]
-    assert (o_danh_sach.owner_group, o_danh_sach.next_step) == (o_the_chot.owner_group, o_the_chot.next_step)
+    assert C.REASON_BY_CODE["tuition_major_mismatch"].owner_group == O.BLOCKER_BY_CODE["tuition_major_mismatch"].owner_group
+
+
+def test_cau_dan_o_danh_sach_em_khong_bao_gio_dan_loai_em():
+    """Danh sách và tệp Excel vẫn nêu lý do của em ĐÃ bị loại, mà cổng ghi từ chối loại em ấy lần nữa (:func:`O.answer_refusal`)."""
+    assert O.answer_refusal(LOAI, _dong(), _tra_loi(m.SELECTION_ADMIN_REMOVE)) is not None
+    assert [e.code for e in (*C.REASON_BY_CODE.values(), *C.WARNINGS) if "Loại khỏi lần này" in e.next_step] == []
 
 
 def test_dang_xet_nguyen_vong_ke_ma_con_cho_thi_cau_dan_neu_ca_bo_lua_chon():
