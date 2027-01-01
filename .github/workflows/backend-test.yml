@@ -1362,7 +1362,7 @@ jobs:
           # `test_deploy_dong_cua_ghi.py` vào Tier 5 (đường A, 12-10-2026): cùng
           # họ với ba tệp `test_deploy_*` — chạy THẬT `scripts/deploy.sh` với
           # stub `docker`/`git`, không đụng CSDL. Nó khoá Step 4c (đóng cửa ghi
-          # trước pg_dump, bước (d) trước phát lại, trap theo pha). Ghim WHOLE-FILE.
+          # trước pg_dump, bước (d) trước phát lại, trap theo pha). Ghim WHOLE-FILE. Nay ở lát riêng `Tier 5s` cuối khối matrix.
           # `test_deploy_van_tay_luoc_do_sql.py` (vòng 2) cũng ở đây: nó chạy THẬT các câu SQL
           # của Step 4c (vân tay lược đồ, phiên lạ, bộ đếm) trên CSDL test — stub `docker`
           # không bao giờ đưa SQL tới PostgreSQL. Ghim WHOLE-FILE.
@@ -1507,7 +1507,6 @@ jobs:
               tests/unit/test_gitignore_export_pii.py
               tests/unit/test_deploy_ghim_sha.py
               tests/unit/test_deploy_atomic_writers.py
-              tests/unit/test_deploy_dong_cua_ghi.py
               tests/integration/test_deploy_van_tay_luoc_do_sql.py
               tests/unit/test_smoke_stack_co_lap.py
               tests/unit/test_smoke_bootstrap_personas.py
@@ -1997,6 +1996,11 @@ jobs:
               tests/integration/test_kpi_history_backfill_load.py
               tests/integration/test_kpi_history_backfill_mutations.py
               tests/unit/test_celery_task_registry.py
+          # `deploy.sh` chạy THẬT với `docker` / `git` giả, mỗi ca vài giây: tệp này mất 27 phút trong 64 phút của lát Tier 5,
+          # sát trần 75 phút (trần KHÔNG nâng: nâng là che bệnh). Lát RIÊNG thì cả hai dưới 40 phút. Ghim WHOLE-FILE, ở ĐÚNG MỘT lát.
+          - tier: Tier 5s — Cửa ghi của deploy.sh
+            tests: >-
+              tests/unit/test_deploy_dong_cua_ghi.py
 
     env:
       APP_ENV: test
