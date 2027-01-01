@@ -613,6 +613,13 @@ async def _qs_so_va_ghi_de(goi, k, dich, khac, muc_tieu):
     return (await dich.get(k) == "moi", await khac.get(k) == "moi")
 
 
+async def _qs_tra_lan_dem(goi, k, dich, khac, muc_tieu):
+    await dich.set(k, "3", ex=600)
+    await khac.set(k, "3", ex=600)
+    await goi(k)
+    return (await dich.get(k) == "2", await khac.get(k) == "2")
+
+
 async def _qs_doi_ma(goi, k, dich, khac, muc_tieu):
     """Con trỏ, mã và tiền tố mã đều cùng họ với ``k`` (cùng đích) — hàm bọc nhận ba khoá."""
     await db_module.redis_swap_link_code_or_raise(k + "-p", k + ":AB12CD", "AB12CD", "41", 600, k + ":", "d4b12")
@@ -662,6 +669,9 @@ QUAN_SAT_HAM_BOC = {
     "redis_swap_link_code_or_raise": (_qs_doi_ma, None),
     "redis_count_failure_or_raise": (_qs_ghi, lambda k: db_module.redis_count_failure_or_raise(k, 300, "d4b12")),
     "redis_fixed_window_incr_or_raise": (_qs_ghi, lambda k: db_module.redis_fixed_window_incr_or_raise(k, 60, "d4b12")),
+    "redis_fixed_window_refund_or_raise": (
+        _qs_tra_lan_dem, lambda k: db_module.redis_fixed_window_refund_or_raise(k, "d4b12"),
+    ),
     "safe_redis_pipeline": (_qs_pipeline, None),
     "redis_distributed_lock": (_qs_khoa_phan_tan, None),
 }

@@ -18,7 +18,7 @@ import asyncio
 import inspect
 import json
 import textwrap
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
 import pytest
 import pytest_asyncio
@@ -739,8 +739,24 @@ async def test_huy_ghi_nhan_dieu_chinh_bat_lai_dong_da_bo(client, hs, ad):
 
 
 # ═══════════════════════════════ C6 — tái dựng bản ký + so với hiện tại (F245) ═════════════════
+#: Ngày ký của tờ giấy được tái dựng: nằm trong năm IN SẴN của mẫu Quyết định giả (``_mau_quyet_dinh``). Không lấy hôm nay —
+#: khác năm in sẵn thì máy chủ từ chối (đúng), ca đỏ vì lý do khác thứ nó đo.
+NGAY_BAN_KY = date(2026, 12, 31)
+
+
+async def _bo_in_ban_dau(client, h, hs):
+    """Bộ in ban đầu của tờ giấy ấy: ngày dựng lùi về :data:`NGAY_BAN_KY` (máy chủ chặn giấy ký trước khi in)."""
+    s0 = await _bo_ok(client, h, hs, SACH)
+    await _sql(
+        "UPDATE council_document_set SET tao_luc = :t WHERE id = :s",
+        t=datetime.combine(NGAY_BAN_KY, time(1), timezone.utc),
+        s=s0["id"],
+    )
+    return s0
+
+
 async def test_tai_dung_ban_ky_dong_sua_tay_va_em_da_rut(client, hs, ad):
-    s0 = await _bo_ok(client, ad, hs, SACH)
+    s0 = await _bo_in_ban_dau(client, ad, hs)
     await _sql(
         "UPDATE admission_profile SET full_name = 'Họ Giả Sửa Tay' WHERE id = :p", p=hs[SACH[1]][1]
     )
@@ -749,7 +765,7 @@ async def test_tai_dung_ban_ky_dong_sua_tay_va_em_da_rut(client, hs, ad):
     assert r.status_code == 400 and "trang_thai_chan" in _ma_chan(r), r.text
     than = {
         "so_quyet_dinh": "901",
-        "ngay_ky": _ngay().isoformat(),
+        "ngay_ky": NGAY_BAN_KY.isoformat(),
         "dong_sua_tay": [2],
         "ly_do": "GIA truong sua tay ho ten tren ban ky",
     }
@@ -779,20 +795,20 @@ async def test_tai_dung_ban_ky_dong_sua_tay_va_em_da_rut(client, hs, ad):
     r = await client.post(P + "/sets/%d/dung-lai-ban-ky" % s0["id"], json=thieu, headers=ad)
     assert r.status_code == 422, r.text
     # ghi nhận bộ tái dựng: em đã rút được LIỆT KÊ, Admin xác nhận (C3) — không chặn
-    r = await _ghi(client, ad, rb["id"], so="901", so_hs=3)
+    r = await _ghi(client, ad, rb["id"], so="901", so_hs=3, ngay=NGAY_BAN_KY)
     assert r.status_code == 409 and r.json()["xac_nhan_can"]["so_ho_so_theo_loai"] == {
         "withdrawn": 1
     }, r.text
-    r = await _ghi(client, ad, rb["id"], so="902", so_hs=3, xac_nhan={"withdrawn": 1})
+    r = await _ghi(client, ad, rb["id"], so="902", so_hs=3, ngay=NGAY_BAN_KY, xac_nhan={"withdrawn": 1})
     assert r.status_code == 400, r.text  # P5: số ≠ số bản ký đã khai
-    await _ghi_ok(client, ad, rb["id"], so="901", so_hs=3, xac_nhan={"withdrawn": 1})
+    await _ghi_ok(client, ad, rb["id"], so="901", so_hs=3, ngay=NGAY_BAN_KY, xac_nhan={"withdrawn": 1})
 
 
 async def test_tai_dung_dong_sua_tay_trang_thai_chan_f228_chi_liet_ke(client, hs, ad):
     # Đặc tả 3.1 bước 6 + P3: CHÍNH dòng sửa tay có trạng thái chặn F228 ("Nháp") ⇒ đường tái dựng KHÔNG chặn
     # (trạng thái chỉ liệt kê lúc ghi nhận — C3); bộ xét mới thì chặn. Trạng thái đặt bằng SQL ⇒ học phí còn nguyên
     # (khác ca ba lớp ở dưới).
-    s0 = await _bo_ok(client, ad, hs, SACH)
+    s0 = await _bo_in_ban_dau(client, ad, hs)
     pid = hs[SACH[1]][1]
     await _sql(
         "UPDATE admission_profile SET full_name = 'Họ Giả Sửa Tay', status = 'draft' WHERE id = :p", p=pid
@@ -801,7 +817,7 @@ async def test_tai_dung_dong_sua_tay_trang_thai_chan_f228_chi_liet_ke(client, hs
     assert r.status_code == 400 and "trang_thai_chan" in _ma_chan(r), r.text
     than = {
         "so_quyet_dinh": "901",
-        "ngay_ky": _ngay().isoformat(),
+        "ngay_ky": NGAY_BAN_KY.isoformat(),
         "dong_sua_tay": [2],
         "ly_do": "GIA",
         "xac_nhan_dong_khac": [{"stt": 2, "truong": ["ho", "ten"]}],

@@ -22,7 +22,6 @@ from app.repositories.admission_report_repository import (
     AdmissionReportRepository,
 )
 from app.services.admission_report_service import VN_TZ, AdmissionReportService
-from app.utils.datetime_helpers import today_vn
 from app.utils.exceptions import BusinessRuleViolation, ValidationError
 
 pytestmark = pytest.mark.asyncio
@@ -972,13 +971,29 @@ async def test_week_start_before_academic_year_rejected(
         )
 
 
-async def test_snapshot_as_of_now_flag(db: AsyncSession, seeded_dependencies: dict):
+@pytest.fixture
+def current_year(monkeypatch) -> int:
+    """Năm "hiện tại" riêng của ca: đồng hồ của dịch vụ dừng ở giữa năm ấy.
+
+    Không đọc ngày chạy thật: những tuần đầu năm, tuần hôm nay hoặc hai tuần liền trước thuộc năm ISO
+    trước, dịch vụ cố ý kẹp mốc / trả ``insufficient_data`` (có ca riêng) nên các ca dưới sẽ đỏ oan.
+    """
+    year = next(_year_seq)
+    monkeypatch.setattr(
+        "app.services.admission_report_service.today_vn", lambda: date(year, 6, 17)
+    )
+    return year
+
+
+async def test_snapshot_as_of_now_flag(
+    db: AsyncSession, seeded_dependencies: dict, current_year: int
+):
     """Cờ ``snapshot_as_of_now`` = True CHỈ khi lũy-kế đến HÔM NAY thật (anchor
     ngầm=today). FE gate cột snapshot (Nháp/HK1) theo cờ này thay vì tự suy
     week_start==null (proxy sai với năm quá-khứ/tương-lai, week_start tường minh,
     và placeholderData)."""
     svc = AdmissionReportService(db)
-    year = today_vn().year
+    year = current_year
     # năm hiện tại, KHÔNG week_start → anchor None → True
     cur = await svc.get_weekly_report(
         current_user=_admin(), academic_year=year, group_by="major"
@@ -1771,14 +1786,14 @@ async def test_funnel_leak_stage_null_status_and_zero_status_final(
 
 # ----------------------------------------------------------- week-over-week (WoW)
 # WoW so 2 tuần ISO ĐÃ HOÀN TẤT gần nhất, LOẠI tuần đang chạy. Chỉ có nghĩa khi có
-# "tuần đang chạy" thật = NĂM HIỆN TẠI → các test giá trị dùng ``today_vn().year``
-# (khác các test khác dùng năm tương lai 2050+). Cách ly bằng MAJOR riêng + reconcile
-# totals theo cấu trúc (bền với data năm-hiện-tại khác trong qlts_test).
+# "tuần đang chạy" thật = NĂM HIỆN TẠI → các test giá trị dùng fixture ``current_year``
+# (năm riêng của ca, đồng hồ dịch vụ dừng giữa năm ấy). Cách ly bằng năm + MAJOR riêng,
+# reconcile totals theo cấu trúc.
 
 
 def _wow_weeks():
-    """Tuần đang chạy (loại) + W-1/W-2 (2 tuần hoàn tất), anchored trên hôm nay (VN)."""
-    end_meta, run = AdmissionReportService._compute_week(today_vn())
+    """Tuần đang chạy (loại) + W-1/W-2 (2 tuần hoàn tất), theo "hôm nay" của dịch vụ."""
+    end_meta, run = AdmissionReportService._compute_week(None)
     _m1, w1 = AdmissionReportService._compute_week(
         end_meta.week_start - timedelta(weeks=1)
     )
@@ -1789,11 +1804,14 @@ def _wow_weeks():
 
 
 async def test_wow_buckets_two_complete_weeks_and_excludes_running_week(
-    db: AsyncSession, seeded_dependencies: dict, officer_user_in_db: dict
+    db: AsyncSession,
+    seeded_dependencies: dict,
+    officer_user_in_db: dict,
+    current_year: int,
 ):
     """W-1 → count_current, W-2 → count_previous, tuần đang chạy → LOẠI. current=1,
     previous=2 → delta=-1, delta_pct=-50%. Tổng dimension khớp tổng chung."""
-    year = today_vn().year
+    year = current_year
     unit_id = seeded_dependencies["unit_id"]
     officer_id = officer_user_in_db["id"]
     end_meta, run, w1, w2 = _wow_weeks()
@@ -1850,10 +1868,13 @@ async def test_wow_buckets_two_complete_weeks_and_excludes_running_week(
 
 
 async def test_wow_previous_zero_delta_pct_is_none(
-    db: AsyncSession, seeded_dependencies: dict, officer_user_in_db: dict
+    db: AsyncSession,
+    seeded_dependencies: dict,
+    officer_user_in_db: dict,
+    current_year: int,
 ):
     """Tuần trước = 0 (mẫu số 0) → delta_pct=None (ưu tiên số tuyệt đối)."""
-    year = today_vn().year
+    year = current_year
     unit_id = seeded_dependencies["unit_id"]
     officer_id = officer_user_in_db["id"]
     _end, _run, w1, _w2 = _wow_weeks()
@@ -1881,10 +1902,13 @@ async def test_wow_previous_zero_delta_pct_is_none(
 
 
 async def test_wow_group_by_officer_manager_scope(
-    db: AsyncSession, seeded_dependencies: dict, officer_user_in_db: dict
+    db: AsyncSession,
+    seeded_dependencies: dict,
+    officer_user_in_db: dict,
+    current_year: int,
 ):
     """group_by=officer + manager bị ép về đơn vị của mình (scope_unit_id)."""
-    year = today_vn().year
+    year = current_year
     unit_id = seeded_dependencies["unit_id"]
     officer_id = officer_user_in_db["id"]
     _end, _run, w1, _w2 = _wow_weeks()

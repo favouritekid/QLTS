@@ -148,6 +148,34 @@ it("trang chi tiết: tải lại dòng thời gian hỏng thì thẻ Lịch s�
   expect(screen.getAllByText(CAU)).toHaveLength(truoc + 1);
 });
 
+describe.each(MAN_LOI)("%s đã tải: nút gọi", (_ten, Man) => {
+  it.each([
+    ["máy chạm: là liên kết tel: thật", false],
+    ["máy chuột: không có, vì bấm vào số là chép", true],
+  ])("%s", async (_ca, laChuot) => {
+    const goc = window.matchMedia;
+    window.matchMedia = (query) => ({
+      ...goc(query),
+      matches: laChuot && query === "(hover: hover) and (pointer: fine)",
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    // Lead nóng thì bảng cạnh danh sách có thêm nút ở dòng nhắc.
+    client.setQueryData(leadsKeys.detail(1), { ...LEAD_DA_TAI, is_hot_lead: true });
+    const { container } = render(
+      <QueryClientProvider client={client}>
+        <Man />
+      </QueryClientProvider>
+    );
+    await act(async () => undefined);
+
+    // `PhoneLink` có nhãn riêng nên không tính ở đây.
+    const nutGoi = container.querySelectorAll('a[data-slot="button"][href="tel:0900000000"]:not([aria-label])');
+    expect([...nutGoi].map((nut) => nut.textContent)).toEqual(
+      laChuot ? [] : Man === MAN_LOI[0][1] ? ["Gọi", "Gọi ngay"] : ["GỌI NGAYGọi"]
+    );
+  });
+});
+
 describe.each(MAN_LOI)("%s báo lỗi", (_ten, Man, tieuDe) => {
   it("hiện ghi chú chưa lưu của lead ấy; sao chép được; bỏ thì khối và ô đều mất", async () => {
     const chep = vi.fn(async (_chu: string) => undefined);

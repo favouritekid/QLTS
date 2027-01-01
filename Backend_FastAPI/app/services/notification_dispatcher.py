@@ -51,13 +51,14 @@ from app import models
 from app.core.events import SystemEvents
 from app.core.event_groups import get_event_group, NotificationChannel
 from app.database import (
-    RedisUnavailableError, redis_fixed_window_incr_or_raise,
+    RedisUnavailableError, redis_fixed_window_incr_or_raise, redis_fixed_window_refund_or_raise,
     safe_redis_lpush, safe_redis_ltrim,
     safe_redis_exists, safe_redis_set,
 )
 from app.core.event_catalog import DeliveryLock, get_event, render_dedup_key, render_link
 from app.services import notification_preference_service
 from app.repositories import NotificationRepository, NotificationTemplateRepository
+from app.repositories.notification_delivery_repository import WITHDRAWN_DELIVERY_IDS
 # ✅ PR1: Single-path — catalog + DB rule only, no registry fallback
 from app.services.notification_rule_loader import get_rule_for_event
 
@@ -666,6 +667,7 @@ async def _apply_delivery_deduplication(
     user_ids: List[int],
     dedupe_key: str,
     channel: str,
+    ignore_undelivered: bool,
 ) -> List[int]:
     """Filter out users who already have a delivery row with same dedupe_key + channel."""
     if not user_ids or not dedupe_key:
@@ -673,7 +675,9 @@ async def _apply_delivery_deduplication(
     try:
         from app.repositories.notification_delivery_repository import NotificationDeliveryRepository
         repo = NotificationDeliveryRepository(db)
-        existing = await repo.find_existing_user_ids_by_dedupe(user_ids, dedupe_key, channel)
+        existing = await repo.find_existing_user_ids_by_dedupe(
+            user_ids, dedupe_key, channel, ignore_undelivered
+        )
         return [uid for uid in user_ids if uid not in existing]
     except Exception as e:
         log.warning("Delivery dedup failed, proceeding without dedup", error=str(e))
@@ -706,6 +710,16 @@ async def _notification_rate_limited(uid: int) -> bool:
     from app.config import settings as _settings
 
     return dem.count > _settings.NOTIFICATION_RATE_LIMIT_PER_HOUR
+
+
+async def _refund_notification_rate(uid: int) -> None:
+    """Trả lại suất ``_notification_rate_limited`` đã trừ của ``uid`` cho một tin rồi không gửi.
+
+    Lúc trừ mà Redis không đếm được thì lần trả này thừa một suất. Chấp nhận: những lúc ấy hạn mức vốn không chặn ai."""
+    try:
+        await redis_fixed_window_refund_or_raise(f"notif:rate:{uid}", _NOTIF_RATE_KEY_LABEL)
+    except RedisUnavailableError:
+        log.warning("Notification rate refund failed", user_id=uid)
 
 
 def _validate_only_channels(only_channels: Optional[List[str]]) -> None:
@@ -1121,9 +1135,14 @@ async def dispatch(
     # Cooldown key includes dedupe_key when available so that different
     # transitions of the same event (e.g., draft→submitted vs submitted→approved
     # both using APPLICATION_STATUS_CHANGED) don't block each other.
+    #
+    # Sự kiện cho gửi lại người chưa nhận thì bỏ qua cả bước này. Hạn nghỉ đặt lúc TẠO tin nên không biết tin ấy
+    # sau đó có hỏng hay không: để phép chống trùng ở CSDL quyết ai đã nhận, rồi mới trừ hạn mức.
+    # ``is True``: definition giả trong test cũ không được bật nhầm.
     from app.config import settings as _settings
 
-    for action in action_configs:
+    resend_undelivered = definition.resend_undelivered is True
+    for action in [] if resend_undelivered else action_configs:
         users = action_filtered_map.get(action.step, [])
         cooled = []
         _cd_suffix = f":{dedupe_key}:step{action.step}" if dedupe_key else f":{action.step}"
@@ -1142,19 +1161,36 @@ async def dispatch(
 
     # Step 4: Phase 3b — action-scoped dedup
     action_dedupe_keys: Dict[int, Optional[str]] = {}
+    already_in_inbox: set = set()
     if dedupe_key:
         for action in action_configs:
             users = action_filtered_map.get(action.step, [])
             action_dedupe_key = f"{dedupe_key}:step{action.step}"
             if action.channel == "browser":
                 deduped = await _apply_deduplication(db, users, action_dedupe_key)
+                already_in_inbox.update(set(users).difference(deduped))
             else:
-                deduped = await _apply_delivery_deduplication(db, users, action_dedupe_key, action.channel)
+                deduped = await _apply_delivery_deduplication(
+                    db, users, action_dedupe_key, action.channel, resend_undelivered
+                )
             action_filtered_map[action.step] = deduped
             action_dedupe_keys[action.step] = action_dedupe_key
     else:
         for action in action_configs:
             action_dedupe_keys[action.step] = None
+
+    async def _emit_domain_event_once() -> None:
+        # Màn hình hiện thông báo nổi kèm tiếng ngay khi nhận sự kiện nhắc, không qua chuông: cán bộ đã
+        # có chuông cho khoá này thì không báo lần hai.
+        if resend_undelivered and payload.get("officer_id") in already_in_inbox:
+            return
+        await _emit_domain_event(event, payload, rooms=rooms)
+
+    # Hạn mức đếm chung mọi sự kiện của một người: trừ suất của người đã có tin nhắc là có lúc làm mất tin khác của họ.
+    for action in action_configs if resend_undelivered else []:
+        action_filtered_map[action.step] = [
+            uid for uid in action_filtered_map.get(action.step, []) if not await _notification_rate_limited(uid)
+        ]
 
     # Re-union after cooldown/dedup
     channel_recipient_map = {}
@@ -1180,7 +1216,7 @@ async def dispatch(
                     event_type=event.value, group=group.value,
                 )
                 return
-            await _emit_domain_event(event, payload, rooms=rooms)
+            await _emit_domain_event_once()
         return [], _domain_only_callback
 
     log.info(
@@ -1250,7 +1286,7 @@ async def dispatch(
                 raise
 
             async def _abort_callback():
-                await _emit_domain_event(event, payload, rooms=rooms)
+                await _emit_domain_event_once()
 
             return [], _abort_callback
 
@@ -1289,6 +1325,8 @@ async def dispatch(
     # user_id -> delivery_id cho kênh browser. Dựng NGAY tại chỗ ghi, nơi
     # thứ tự người nhận và thứ tự delivery chắc chắn khớp nhau.
     _browser_uid_to_did: Dict[int, int] = {}
+    # delivery_id -> user_id của những tin đã trừ hạn mức mỗi giờ. Tin tạo ở vòng external phía dưới không trừ của ai.
+    _rate_charged_to: Dict[int, int] = {}
 
     for action in action_configs:
         action_users = action_filtered_map.get(action.step, [])
@@ -1312,6 +1350,7 @@ async def dispatch(
             )
             action_delivery_map[action.step] = delivery_ids
             channel_delivery_ids.setdefault(action.channel, []).extend(delivery_ids)
+            _rate_charged_to.update(zip(delivery_ids, action_users))
             # CHỈ kênh ``browser``. Hàng ``Notification`` LÀ hàng inbox —
             # nó chỉ được tạo khi có người nhận kênh browser
             # (``inbox_user_ids = channel_recipient_map["browser"]``). Một
@@ -1407,7 +1446,7 @@ async def dispatch(
                 # 2. Cooldown check — atomic SET NX (1.9c)
                 _fb_cd_suffix = f":{dedupe_key}:step{action.step}" if dedupe_key else f":{action.step}"
                 cooldown_key = f"notif:cooldown:{event.value}:{uid}:{ch}{_fb_cd_suffix}"
-                fb_acquired = await safe_redis_set(
+                fb_acquired = resend_undelivered or await safe_redis_set(
                     cooldown_key, "1", nx=True, ex=_settings.NOTIFICATION_COOLDOWN_SECONDS
                 )
                 if not fb_acquired:
@@ -1420,7 +1459,9 @@ async def dispatch(
                     if ch == "browser":
                         deduped = await _apply_deduplication(db, [uid], _action_dk)
                     else:
-                        deduped = await _apply_delivery_deduplication(db, [uid], _action_dk, ch)
+                        deduped = await _apply_delivery_deduplication(
+                            db, [uid], _action_dk, ch, resend_undelivered
+                        )
                     if not deduped:
                         log.debug("Internal fallback user deduped", user_id=uid)
                         continue
@@ -1479,7 +1520,7 @@ async def dispatch(
             # External cooldown — check-then-set (no race concern for external)
             _ext_cd_suffix = f":{dedupe_key}:step{action.step}" if dedupe_key else f":{action.step}"
             ext_cooldown_key = f"notif:cooldown:{event.value}:{destination}:{action.channel}{_ext_cd_suffix}"
-            if await safe_redis_exists(ext_cooldown_key):
+            if not resend_undelivered and await safe_redis_exists(ext_cooldown_key):
                 log.info(
                     "External delivery skipped (cooldown)",
                     event_type=event.value, channel=action.channel,
@@ -1492,7 +1533,9 @@ async def dispatch(
             if ext_dedupe_key:
                 from app.repositories.notification_delivery_repository import NotificationDeliveryRepository
                 _dedup_repo = NotificationDeliveryRepository(db)
-                if await _dedup_repo.exists_external_delivery(ext_dedupe_key, action.channel, destination):
+                if await _dedup_repo.exists_external_delivery(
+                    ext_dedupe_key, action.channel, destination, resend_undelivered
+                ):
                     log.info(
                         "External delivery skipped (dedup)",
                         event_type=event.value, channel=action.channel,
@@ -1523,10 +1566,11 @@ async def dispatch(
                 scheduled_for=ext_scheduled_for,
             )
             if ext_ids:
-                # Set cooldown only after successful delivery
-                await safe_redis_set(ext_cooldown_key, "1", ex=_settings.NOTIFICATION_COOLDOWN_SECONDS)
                 _external_delivery_ids.setdefault(action.channel, []).extend(ext_ids)
                 action_delivery_map.setdefault(action.step, []).extend(ext_ids)
+                # Đứng SAU hai dòng trên: Redis hỏng thì câu này ném lỗi, mà tin đã tạo vẫn phải vào hàng
+                # đợi. Lỡ hàng đợi là tin nằm tới lượt dọn sau 30 phút, lời nhắc tới khi đã qua giờ hẹn.
+                await safe_redis_set(ext_cooldown_key, "1", ex=_settings.NOTIFICATION_COOLDOWN_SECONDS)
                 log.info(
                     "External delivery rows created",
                     event_type=event.value,
@@ -1628,7 +1672,7 @@ async def dispatch(
             else:
                 await _emit_domain_event(event, payload, rooms=emit_rooms)
         else:
-            await _emit_domain_event(event, payload, rooms=rooms)
+            await _emit_domain_event_once()
 
         # Step 7.5: ✅ PHASE 1.2: Prepend new notifications to inbox cache
         # Chỉ nạp cache cho người nhận kênh browser (chuông / dropdown).
@@ -1725,38 +1769,23 @@ async def dispatch(
             )
 
         # Step 8b: Phase 3b — enqueue per action with action-specific delay
-        try:
-            from app.tasks.delivery_tasks import execute_notification_delivery
-
-            worker_enqueued = 0
-            for action in action_configs:
-                if action.channel == "browser":
-                    continue
-                del_ids = action_delivery_map.get(action.step, [])
-                if not del_ids:
-                    continue
-                delay = action.delay_minutes or 0
-                countdown = delay * 60
-                for did in del_ids:
-                    execute_notification_delivery.apply_async(
-                        args=[did],
-                        countdown=countdown,
-                    )
-                    worker_enqueued += 1
-
-            if worker_enqueued:
-                log.info(
-                    "Non-browser deliveries enqueued to worker",
-                    event_type=event.value,
-                    enqueued_count=worker_enqueued,
-                )
-
-        except Exception as e:
-            log.error(
-                "Failed to enqueue worker deliveries (non-critical)",
+        #
+        # Người vận hành cho gửi lại chính tin cũ trong lúc lượt này đang chạy thì tin thay bị rút ngay trước khi lưu:
+        # không còn gì để xếp, và suất nó đã trừ là của thông báo kế tiếp.
+        withdrawn_ids = db.info.get(WITHDRAWN_DELIVERY_IDS, set()) if resend_undelivered else set()
+        worker_enqueued = await notification_delivery_service.enqueue_deliveries([
+            (did, (action.delay_minutes or 0) * 60)
+            for action in action_configs if action.channel != "browser"
+            for did in action_delivery_map.get(action.step, []) if did not in withdrawn_ids
+        ])
+        if worker_enqueued:
+            log.info(
+                "Non-browser deliveries enqueued to worker",
                 event_type=event.value,
-                error=str(e),
+                enqueued_count=worker_enqueued,
             )
+        for did in withdrawn_ids.intersection(_rate_charged_to):
+            await _refund_notification_rate(_rate_charged_to[did])
 
     return notification_ids, _post_commit
 

@@ -12,6 +12,8 @@ import { memo } from "react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { PhoneCopyButton, PhoneLink } from "@/components/common/PhoneLink";
+import { useDialNumber } from "@/hooks/useDialNumber";
 import {
   Flame,
   AlertTriangle,
@@ -94,6 +96,7 @@ export const PriorityActionCard = memo(function PriorityActionCard({
 }: PriorityActionCardProps) {
   const config = typeConfig[action.type];
   const Icon = config.icon;
+  const dialNumber = useDialNumber(action.phone);
 
   // Format last contact time
   const lastContactDisplay = action.last_contact_at && !isNaN(new Date(action.last_contact_at).getTime())
@@ -158,15 +161,20 @@ export const PriorityActionCard = memo(function PriorityActionCard({
         {/* Số điện thoại + nút: ở màn hẹp xuống hàng riêng để không chèn tên */}
         <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:flex-nowrap sm:justify-end">
           {action.phone && (
-            <span className="font-mono text-xs text-muted-foreground whitespace-nowrap">
-              {action.phone}
-            </span>
+            <div className="flex items-center gap-1">
+              <PhoneLink
+                phone={action.phone}
+                contactName={action.lead_name}
+                className="font-mono text-xs tabular-nums text-muted-foreground"
+              />
+              <PhoneCopyButton phone={action.phone} contactName={action.lead_name} />
+            </div>
           )}
           {/* Chỉ ẩn chờ rê chuột trên thiết bị rê được; dùng bàn phím thì hiện theo tiêu điểm */}
           <div className="ml-auto flex items-center gap-1 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100">
-            {action.phone && (
+            {dialNumber && (
               <Button size="icon" variant="ghost" className="h-11 w-11 sm:h-7 sm:w-7" asChild>
-                <a href={`tel:${action.phone}`} aria-label={`Gọi ${action.lead_name}`}>
+                <a href={`tel:${dialNumber}`} aria-label={`Gọi ${action.lead_name}`}>
                   <Phone className="h-3.5 w-3.5" aria-hidden="true" />
                 </a>
               </Button>

@@ -7,7 +7,7 @@ on routing logic, while this service handles persistence + status transitions.
 """
 import structlog
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -272,6 +272,48 @@ async def mark_for_retry(
     return 1
 
 
+async def enqueue_deliveries(deliveries: Sequence[Tuple[int, int]]) -> int:
+    """Đưa các tin đang chờ gửi, ĐÃ LƯU, vào hàng đợi cho worker: ``[(mã tin, số giây chờ)]``. Trả số tin đã vào được.
+
+    Hàng đợi hỏng giữa chừng thì tin chưa vào được để cho lượt quét thử lại, hai phút một lần. Bỏ mặc thì chỉ
+    còn lượt dọn tin kẹt quá 30 phút nhặt lên: lời nhắc tới khi đã qua giờ hẹn. Không bao giờ ném lỗi, vì việc
+    lưu đã xong."""
+    enqueued = 0
+    try:
+        from app.tasks.delivery_tasks import FIRST_ATTEMPT, execute_notification_delivery
+
+        for delivery_id, countdown in deliveries:
+            execute_notification_delivery.apply_async(
+                args=[delivery_id], countdown=countdown, headers={FIRST_ATTEMPT: True}
+            )
+            enqueued += 1
+    except Exception as e:
+        left = [delivery_id for delivery_id, _ in deliveries[enqueued:]]
+        log.error("Failed to enqueue deliveries, leaving them to the retry sweep", delivery_ids=left, error=str(e))
+        await _leave_to_retry_sweep(left)
+    return enqueued
+
+
+async def _leave_to_retry_sweep(delivery_ids: List[int]) -> None:
+    from app.database import AsyncSessionLocal
+
+    try:
+        async with AsyncSessionLocal() as session:
+            await NotificationDeliveryRepository(session).schedule_unqueued(delivery_ids)
+            await session.commit()
+    except Exception as e:
+        log.error("Failed to schedule unqueued deliveries", delivery_ids=delivery_ids, error=str(e))
+
+
+_REPLAYABLE_STATUSES = ("failed", "dead_lettered", "skipped")
+
+# Lý do không được gửi nữa → câu cho người bấm "Gửi lại".
+_REPLAY_BLOCKED_REASONS = {
+    "consent_revoked": "Khách chưa đồng ý nhận tin qua kênh này.",
+    "preference_disabled": "Người nhận đang tắt loại thông báo này ở kênh này, hoặc đang trong giờ yên lặng.",
+}
+
+
 async def replay_delivery(
     db: AsyncSession,
     delivery_id: int,
@@ -279,28 +321,43 @@ async def replay_delivery(
     """
     Replay a failed/dead-lettered/skipped delivery.
 
-    Resets status to queued and clears retry/dead-letter state.
+    Resets status to queued, due right away, and clears dead-letter state.
     Caller is responsible for db.commit() then best-effort enqueue.
     Returns (success: bool, message: str).
+
+    Sự kiện cho gửi tin thay (``allows_replacement``) mà người nhận đã có tin thay thì bị từ chối: gửi lại nữa
+    là họ nhận hai tin cùng nội dung.
     """
+    from app.core.event_catalog import allows_replacement
     from app.models.notification_delivery import NotificationDelivery
 
     delivery = await db.get(NotificationDelivery, delivery_id)
+    if delivery and delivery.status in _REPLAYABLE_STATUSES:
+        # Re-check eligibility before replay (M10: use local function, no tasks import). Xét trước khi đợi khoá: người
+        # nhận không còn được nhận thì đợi xong cũng chỉ để nghe đúng câu này.
+        skip_reason = await check_delivery_eligibility(db, delivery)
+        if skip_reason:
+            return False, _REPLAY_BLOCKED_REASONS.get(skip_reason, skip_reason)
+        # Worker có thể đang gửi lại chính tin này: đợi xong rồi xét trạng thái mới, kẻo một tin vừa gửi xong bị xếp gửi
+        # lần nữa.
+        delivery = await db.get(NotificationDelivery, delivery_id, with_for_update=True, populate_existing=True)
     if not delivery:
-        return False, "Delivery not found"
+        return False, "Tin này không còn nữa. Tải lại danh sách để xem trạng thái mới."
 
-    if delivery.status not in ("failed", "dead_lettered", "skipped"):
-        return False, f"Cannot replay delivery with status '{delivery.status}'"
+    if delivery.status not in _REPLAYABLE_STATUSES:
+        return False, "Tin này đã được gửi hoặc đang chờ gửi. Tải lại danh sách để xem trạng thái mới."
 
-    # Re-check eligibility before replay (M10: use local function, no tasks import)
-    skip_reason = await check_delivery_eligibility(db, delivery)
-    if skip_reason:
-        return False, f"Replay blocked: {skip_reason}"
+    if allows_replacement(delivery.event):
+        if not await NotificationDeliveryRepository(db).revive_unless_replaced(delivery):
+            return False, "Người nhận đã có tin khác thay cho tin này. Gửi lại nữa thì họ nhận hai tin."
 
     # Reset delivery state
     delivery.status = "queued"
     delivery.attempt_count = 0
-    delivery.next_retry_at = None
+    # Lịch nằm ngay trong lần lưu này: máy chủ web tắt trước khi xếp hàng, hay hàng đợi hỏng đúng lúc dòng này đang bị
+    # người khác giữ (``schedule_unqueued`` bỏ qua), thì lượt quét vẫn gửi. Worker bắt đầu gửi thì xoá nó. Lượt quét
+    # chạy trước worker thì hàng đợi có thêm một bản của tin: bản nào tới sau thì worker bỏ qua (``FIRST_ATTEMPT``).
+    delivery.next_retry_at = datetime.now(timezone.utc)
     delivery.dead_lettered_at = None
     delivery.error_reason = None
     delivery.last_attempt_at = None

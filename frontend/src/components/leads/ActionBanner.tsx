@@ -15,13 +15,13 @@ import {
   AlertTriangle,
   Bell,
   Flame,
-  Phone,
   Clock,
   CheckCircle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
+import { PhoneLink } from "@/components/common/PhoneLink";
 import { isLeadOverdue } from "@/lib/leads/overdue";
 import { useClientNow } from "@/hooks/useClientNow";
 import type { Lead } from "@/types/lead.types";
@@ -37,7 +37,7 @@ type BannerConfig = {
   priority: "critical" | "high" | "medium";
   title: string;
   message: string;
-  actionPrimary: string | null;
+  canCall: boolean;
   actionSecondary: string | null;
   gradient: string;
   iconBg: string;
@@ -109,7 +109,7 @@ function getActionBannerConfig(lead: Lead, now: number | null): BannerConfig | n
       priority: "critical",
       title: "QUÁ HẠN LIÊN HỆ",
       message: `Hẹn gọi lại ${formatTimeAgo(overdueDate)} — Cần liên hệ ngay`,
-      actionPrimary: "Gọi ngay",
+      canCall: true,
       actionSecondary: "Đánh dấu hoàn thành",
       gradient: "from-error-50 to-rose-50",
       iconBg: "bg-error-100",
@@ -135,7 +135,7 @@ function getActionBannerConfig(lead: Lead, now: number | null): BannerConfig | n
         priority: isSoon ? "high" : "medium",
         title: "LỊCH HẸN SẮP TỚI",
         message: `Có lịch hẹn lúc ${formatScheduledTime(scheduledDate)}`,
-        actionPrimary: isSoon ? "Gọi ngay" : null,
+        canCall: isSoon,
         actionSecondary: "Đánh dấu hoàn thành",
         gradient: "from-warning-50 to-orange-50",
         iconBg: "bg-warning-100",
@@ -159,7 +159,7 @@ function getActionBannerConfig(lead: Lead, now: number | null): BannerConfig | n
       priority: "high",
       title: "LEAD TIỀM NĂNG CAO",
       message: `Điểm: ${lead.lead_score} — Cần liên hệ sớm để không bỏ lỡ cơ hội`,
-      actionPrimary: "Gọi ngay",
+      canCall: true,
       actionSecondary: null,
       gradient: "from-orange-50 to-amber-50 dark:from-orange-950/30 dark:to-amber-950/30",
       iconBg: "bg-orange-100 dark:bg-orange-900/50",
@@ -227,7 +227,7 @@ export function ActionBanner({ lead, onMarkComplete, className }: ActionBannerPr
             <span className="sm:hidden">Hoàn thành</span>
           </Button>
         )}
-        {config.actionPrimary && lead.phone && (
+        {config.canCall && lead.phone && (
           <Button
             size="sm"
             className={cn(
@@ -238,13 +238,7 @@ export function ActionBanner({ lead, onMarkComplete, className }: ActionBannerPr
             )}
             asChild
           >
-            <a
-              href={`tel:${lead.phone}`}
-              aria-label={`${config.actionPrimary} cho ${lead.full_name}`}
-            >
-              <Phone className="w-4 h-4 mr-1" aria-hidden="true" />
-              {config.actionPrimary}
-            </a>
+            <PhoneLink phone={lead.phone} contactName={lead.full_name} showAction />
           </Button>
         )}
       </div>

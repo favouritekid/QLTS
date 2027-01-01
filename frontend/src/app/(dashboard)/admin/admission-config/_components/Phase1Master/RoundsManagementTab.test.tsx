@@ -7,7 +7,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { fireEvent, render, screen } from "@testing-library/react"
 import type { ReactNode } from "react"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { RoundsManagementTab } from "./RoundsManagementTab"
 
@@ -85,6 +85,15 @@ function wrap(ui: ReactNode) {
 }
 
 describe("RoundsManagementTab year-level", () => {
+  // Tab mở sẵn NĂM HIỆN TẠI, còn dữ liệu giả ở trên chỉ có năm 2026 ⇒ đồng hồ dừng trong năm ấy.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    vi.setSystemTime(new Date("2026-06-15T03:00:00Z"))
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
   it("renders top-level tab với year selector + action buttons", () => {
     render(wrap(<RoundsManagementTab />))
     // Top-level heading
@@ -97,7 +106,7 @@ describe("RoundsManagementTab year-level", () => {
   })
 
   it("renders rounds list when data loaded", () => {
-    // Mock returns 2 rounds when year === 2026 (default current year).
+    // Mock returns 2 rounds when year === 2026 (default current year — đồng hồ giả ở trên).
     // Empty-state path requires year selector interaction (Vitest JSDOM
     // limitation với Radix Select portal — defer to Playwright e2e).
     render(wrap(<RoundsManagementTab />))

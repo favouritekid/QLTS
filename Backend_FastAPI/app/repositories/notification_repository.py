@@ -1,10 +1,12 @@
 # app/repositories/notification_repository.py
+from datetime import datetime
 from typing import List, Optional, Tuple
 from sqlalchemy import and_, cast, desc, func, insert, select, String, type_coerce
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
+from app.core.events import SystemEvents
 from .base import BaseRepository
 
 class NotificationRepository(BaseRepository[models.Notification]):
@@ -109,6 +111,28 @@ class NotificationRepository(BaseRepository[models.Notification]):
         )
         result = await self.db.execute(query)
         return [row[0] for row in result.fetchall()]
+
+    async def get_reminder_dedupe_key(
+        self, lead_id: int, scheduled_time_vn: str, since: datetime
+    ) -> Optional[str]:
+        """Khoá chống trùng (bỏ đuôi ``:step<n>``) của chuông nhắc gần nhất cho ĐÚNG giờ hẹn này của lead.
+
+        So với giờ ghi trong nội dung tin, không so với giờ hiện tại của lượt tư vấn: lượt đã được nhắc
+        có thể dời sang giờ khác sau đó.
+        """
+        data = type_coerce(self.model.data, JSONB)
+        key = await self.db.scalar(
+            select(data["dedupe_key"].astext)
+            .where(
+                self.model.created_at >= since,
+                data["event"].astext == SystemEvents.CONSULTATION_REMINDER.value,
+                data["lead_id"].astext == str(lead_id),
+                data["scheduled_time_vn"].astext == scheduled_time_vn,
+            )
+            .order_by(self.model.id.desc())
+            .limit(1)
+        )
+        return key.rsplit(":step", 1)[0] if key else None
 
     async def bulk_create(self, values: List[dict]) -> List[Tuple[int, int]]:
         """Chèn hàng loạt notification, trả về TỪNG CẶP ``(user_id, id)``.

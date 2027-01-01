@@ -27,7 +27,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { ColorDot } from "@/components/ui/dynamic-color-badge";
-import { CopyableCell } from "@/components/common/CopyableCell";
+import { PhoneCopyButton, PhoneLink } from "@/components/common/PhoneLink";
 import { AuditLogTimeline } from "@/components/audit/AuditLogTimeline";
 import { TimelineLoadNotice, type TimelineLoadState } from "@/components/leads/TimelineLoadNotice";
 import { LEAD_SOURCE_OPTIONS, getEducationLevelLabel } from "@/constants";
@@ -215,11 +215,12 @@ export function LeadInfoTabs({
                 <div className="flex items-center justify-between p-2.5 bg-muted rounded-xl">
                   <div className="flex items-center gap-3">
                     <Phone className="w-4 h-4 text-muted-foreground" />
-                    <CopyableCell
-                      value={lead.phone}
-                      label="số điện thoại"
-                      className="text-sm font-medium text-foreground"
+                    <PhoneLink
+                      phone={lead.phone}
+                      contactName={lead.full_name}
+                      className="text-sm font-medium tabular-nums text-foreground"
                     />
+                    <PhoneCopyButton phone={lead.phone} contactName={lead.full_name} />
                   </div>
                   <span className="text-xs text-success-600 font-medium">Chính</span>
                 </div>
@@ -228,11 +229,12 @@ export function LeadInfoTabs({
                   <div className="flex items-center justify-between p-2.5 hover:bg-muted rounded-xl transition-colors">
                     <div className="flex items-center gap-3">
                       <Phone className="w-4 h-4 text-muted-foreground" />
-                      <CopyableCell
-                        value={lead.phone2}
-                        label="số điện thoại phụ"
-                        className="text-sm text-muted-foreground"
+                      <PhoneLink
+                        phone={lead.phone2}
+                        contactName={lead.full_name}
+                        className="text-sm tabular-nums text-muted-foreground"
                       />
+                      <PhoneCopyButton phone={lead.phone2} contactName={lead.full_name} />
                     </div>
                     <span className="text-xs text-muted-foreground">Phụ</span>
                   </div>
@@ -372,6 +374,7 @@ export function LeadInfoTabs({
                   method?: string;
                   notes?: string;
                   scheduled_at?: string;
+                  is_active_appointment?: boolean;
                   consultation_status?: { name?: string; color_code?: string; outcome_type?: string };
                   officer?: { full_name?: string };
                 }) : null;
@@ -452,7 +455,12 @@ export function LeadInfoTabs({
 
                     {/* Row 3: Scheduled follow-up */}
                     {scheduledAt && (
-                      <div className="flex items-center gap-1 text-xs text-info-600 pl-9 mt-1">
+                      <div
+                        className={cn(
+                          "flex items-center gap-1 text-xs pl-9 mt-1",
+                          consultData?.is_active_appointment ? "text-info-600" : "text-muted-foreground"
+                        )}
+                      >
                         <Clock className="w-3 h-3" />
                         <span suppressHydrationWarning>Hẹn: {new Date(scheduledAt).toLocaleString("vi-VN", {
                           day: "2-digit",

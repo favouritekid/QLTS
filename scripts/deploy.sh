@@ -456,6 +456,13 @@ fi
 if [ ! -f nginx/templates/default.conf.template ]; then
     error "Thiếu nginx/templates/default.conf.template — entrypoint nginx sẽ không có gì để render"
 fi
+# Ảnh nginx dựng từ `nginx/` TRÊN ĐĨA, còn marker ghi commit. Có phần sửa tay ở đó thì ảnh mang nó dưới tên một commit không hề có nó, và
+# lượt lùi bản về sau không nhận ảnh ấy. Phải hỏi cả hai phép: `git diff` không thấy tệp nằm ngoài git, `git ls-files --others` không thấy
+# tệp bị sửa. Tệp `.gitignore` che cũng tính, vì COPY vẫn lấy.
+_NGINX_KHAC=$(git diff --name-only HEAD -- nginx/ && git ls-files --others -- nginx/) \
+    || error "không hỏi được git xem nginx/ có khớp commit sắp lên không (lỗi ở trên). DỪNG trước build, chưa chạm gì."
+[ -z "$_NGINX_KHAC" ] || error "nginx/ trên máy KHÁC commit sắp lên ở các tệp dưới đây. Cần giữ phần sửa thì commit nó rồi deploy commit ấy. DỪNG trước build, chưa chạm gì.
+$_NGINX_KHAC"
 log "Nginx template sẽ được render TRONG container (domain=$DOMAIN, admission_frozen=$NGINX_ADMISSION_FROZEN)"
 
 # =============================================================================
@@ -857,9 +864,12 @@ _dcg_cid_theo_ten() {
 #
 # Người vận hành gọi trên VPS (deploy.yml không forward hai biến này — cố ý):
 #   cd /opt/qlts && <đưa cây tới commit SỬA> && \
-#   SHA_MONG_DOI=<40 hex commit sửa> QLTS_DI_TIEP_SAU_MIGRATE_DO=1 \
-#   QLTS_DI_TIEP_TU=backups/deploy_<TS>.trang-thai bash scripts/deploy.sh
-# Trap của lượt đỏ in sẵn đúng lệnh này với đường dẫn thật.
+#   SHA_MONG_DOI=<40 hex commit sửa> QLTS_G2_TRIEN_KHAI_NGUOI_ENABLED=true \
+#   QLTS_DI_TIEP_SAU_MIGRATE_DO=1 QLTS_DI_TIEP_TU=backups/deploy_<TS>.trang-thai \
+#   bash scripts/deploy.sh
+# Trap của lượt đỏ in sẵn đúng lệnh này với đường dẫn thật. Cờ G2 là bắt buộc: backend đang dừng nên cổng G2 ở
+# Step 2b không có gì để hỏi, thiếu cờ thì nó từ chối. Backend đang chạy thì cờ không được đọc tới, và G3 vẫn kiểm
+# backend mới.
 _DI_TIEP=0
 _DT_COMPOSE="docker compose -f docker-compose.yml --profile production --env-file .env.production"
 _DT_TT_CU=""
@@ -2613,13 +2623,13 @@ _dcg_don_oneoff() {
 }
 
 _dcg_huong_dan() {
-    local s m ds cid tt_nguon oo kq
+    local s m ds cid tt_nguon oo kq backup
     if [ -n "${_DCG_TRAP_HET:-}" ] && [ "$(_dcg_con_lai)" -le 0 ]; then
         # Vòng 6b: HẾT ngân sách ⇒ in NGẮN, KHÔNG đọc Docker/CSDL.
         warn "[cửa ghi] $1"
         warn "  ⚠ HẾT NGÂN SÁCH trap — KHÔNG đo thêm Docker/CSDL: trạng thái container/one-off/lược đồ CHƯA XÁC ĐỊNH; daemon có thể VẪN đang làm lệnh cuối."
         warn "  pha=$_DCG_PHA · container ghi nhận: backend ${_DCG_CID[backend]:-?} · celery-worker ${_DCG_CID[celery-worker]:-?} · celery-beat ${_DCG_CID[celery-beat]:-?} · nginx ${_DCG_NGINX_CID:-?} · one-off: tên $_DCG_ONEOFF_TEN"
-        warn "  Đo TAY theo tệp trạng thái $_DCG_TT; bản sao Step 5: ${_BAN_SAO:-CHƯA tạo} (KHÔNG phát lại tự động); vân tay 4c: $_DCG_VT_4C · câu SQL: $_DCG_VT_SQL"
+        warn "  Lấy khoá deploy trước (dòng lệnh ở RUNBOOK §8.1 Step 0), rồi đo TAY trong chính cửa sổ ấy theo tệp trạng thái $_DCG_TT; bản sao Step 5: ${_BAN_SAO:-CHƯA tạo} (KHÔNG phát lại tự động); vân tay 4c: $_DCG_VT_4C · câu SQL: $_DCG_VT_SQL"
         _dcg_ghi "het_ngan_sach" "huong_dan_ngan" || true
         return 0
     fi
@@ -2677,15 +2687,19 @@ _dcg_huong_dan() {
         _dcg_so_van_tay >/dev/null 2>&1
         case $? in
             0) warn "  vân tay lược đồ BÂY GIỜ: KHỚP bản 4c" ;;
-            3) warn "  vân tay lược đồ BÂY GIỜ: LỆCH bản 4c — KHÔNG được bật mã cũ" ;;
+            3) warn "  vân tay lược đồ BÂY GIỜ: LỆCH bản 4c — KHÔNG được bật mã cũ bằng bước 4" ;;
             *) warn "  vân tay lược đồ BÂY GIỜ: KHÔNG đo được" ;;
         esac
     fi
     [ "$_DCG_TT_HONG" = "1" ] && warn "  ⚠ tệp trạng thái đã có lần KHÔNG ghi được — đọc pha ở log deploy này"
     warn "  bản sao Step 5 (chụp khi cửa ghi ĐÃ đóng, mốc T0 ${_DCG_GIO_T0:-?}): ${_BAN_SAO:-CHƯA tạo} · vân tay 4c: $_DCG_VT_4C · câu SQL vân tay: $_DCG_VT_SQL"
     warn "  bộ đếm T0/T1/T2: $_DCG_DEM_T0 · $_DCG_DEM_T1 · $_DCG_DEM_T2 · tệp trạng thái: $_DCG_TT"
+    [ "${_DCG_DI_TIEP:-0}" = "1" ] && warn "  ⚠ lượt này ĐI TIẾP từ ${_DT_TT_CU:-?}: vân tay 4c, T0, bộ đếm và bản sao ở trên chụp khi migration đỏ lần trước có thể đã đổi CSDL, nên KHỚP 4c KHÔNG có nghĩa là lược đồ của mã cũ. Ở các bước dưới, lấy tệp cùng tên của lượt đỏ ĐẦU TIÊN (deploy_<giờ lượt ấy>.*, pre_deploy_<giờ lượt ấy>.sql)."
     warn "  PHỤC HỒI CÓ ĐỐI SOÁT — theo thứ tự, KHÔNG bỏ bước. CSDL đang giữ MỌI ghi đã commit; đừng phá nó trước khi đối chiếu:"
-    warn "   1. Chắc chắn KHÔNG còn migration nào chạy. One-off của lượt này: docker inspect -f '{{.State.Status}}' <CID ghi nhận ở trên>; CHỈ khi 'exited' mới docker rm <CID ấy>. KHÔNG dọn one-off nào khác (lượt khác / đang chạy)."
+    warn "   0. Lấy khoá deploy TRƯỚC khi đo, rồi làm mọi bước trong chính cửa sổ lệnh ấy tới khi đo dịch vụ xong. Không giữ khoá thì một lượt deploy hay lùi bản khác chen vào giữa lúc đo và lúc làm:"
+    warn "      { [ /proc/self/fd/9 -ef $_KHOA_DEPLOY ] || exec 9>>$_KHOA_DEPLOY; } && flock -n 9 || { echo \"Khoá deploy đang bận: có lượt deploy hoặc đổi bản khác đang chạy. Chờ nó xong — DỪNG\"; exit 1; }"
+    warn "      Khoá bận thì chờ nó xong rồi làm lại từ bước 0. Cửa sổ ấy đóng là khoá nhả: cũng làm lại từ bước 0; đã chạy lệnh restore ở bước 5 rồi thì lấy khoá xong hỏi ngay: bash scripts/restore-db.sh status — trả lời xong thì làm bước 4, trả lời khác thì theo lời nó in. Số đo in ở TRÊN chỉ để tham khảo, lượt khác có thể đã đổi CSDL hay thay ba container ghi ở đó: quyết định theo số đo của chính các bước dưới. Bước 3 và RUNBOOK §8.5 tự lấy khoá: chạy exec 9>&- trước khi sang đó."
+    warn "   1. Chắc chắn KHÔNG còn migration nào chạy, kể cả của lượt khác (khoá rảnh chưa nói được điều ấy): docker ps --filter label=com.docker.compose.service=backend không được có dòng nào chạy alembic, có thì chờ nó xong. Nó ra một backend mà CID không phải CID ghi ở trên là lượt khác đã mở lại ứng dụng: DỪNG, hỏi người đã chạy lượt ấy. One-off của lượt này: docker inspect -f '{{.State.Status}}' <CID ghi nhận ở trên>; CHỈ khi 'exited' mới docker rm <CID ấy>. KHÔNG dọn one-off nào khác (lượt khác / đang chạy)."
     warn "   2. So vân tay lược đồ với bản 4c (rỗng = KHỚP): docker compose -f docker-compose.yml --profile production --env-file .env.production exec -T postgres psql -X -A -t -q -U ${POSTGRES_USER:-qlts} -d ${POSTGRES_DB:-qlts_production} < $_DCG_VT_SQL | diff $_DCG_VT_4C -"
     case "$_DCG_PHA" in
         dang_migrate|migrate_do|da_migrate) tt_nguon="$_DCG_TT" ;;
@@ -2693,14 +2707,18 @@ _dcg_huong_dan() {
     esac
     if [ -n "$tt_nguon" ]; then
         warn "   3. Ưu tiên ĐI TIẾP (KHÔNG bật mã cũ, CSDL giữ nguyên, KHÔNG mất ghi nào): sửa nguyên nhân, đưa cây tới commit SỬA, rồi TRÊN VPS chạy đúng lệnh:"
-        warn "      SHA_MONG_DOI=<40 hex commit sửa> QLTS_DI_TIEP_SAU_MIGRATE_DO=1 QLTS_DI_TIEP_TU=$tt_nguon bash scripts/deploy.sh"
+        warn "      SHA_MONG_DOI=<40 hex commit sửa> QLTS_G2_TRIEN_KHAI_NGUOI_ENABLED=true QLTS_DI_TIEP_SAU_MIGRATE_DO=1 QLTS_DI_TIEP_TU=$tt_nguon bash scripts/deploy.sh"
         warn "      Lệnh tự kiểm trước mọi thay đổi và TỪ CHỐI nếu: có container đang chạy, CID ghi nhận mất/không exited/đã chạy lại, one-off alembic còn chạy, pha không phải dừng-sau-migration, nginx khác CID ghi nhận."
     else
         warn "   3. Đường ĐI TIẾP KHÔNG áp dụng ở pha '$_DCG_PHA' (migration chưa chạy): điều tra theo trạng thái đo ở trên."
     fi
-    warn "   4. Vân tay KHỚP chỉ nói về LƯỢC ĐỒ: migration dữ liệu đã AUTOCOMMIT vẫn có thể đã sửa hàng — đọc migration hỏng trước. Chỉ khi chắc mã cũ chạy đúng trên dữ liệu hiện tại: docker start đủ ba CID ở trên (backend trước; KHÔNG up -d — nó dựng ảnh MỚI)."
-    warn "      Sau đó: IP backend đổi thì khởi động lại ĐÚNG CID nginx ở trên, rồi đo dịch vụ qua SNI thật (curl --resolve $DOMAIN:443:<IP nginx> https://$DOMAIN/health và /login)."
-    warn "   5. Vân tay LỆCH: KHÔNG mở mã cũ. Nếu buộc phải LÙI bằng bản sao, ĐỐI SOÁT TRƯỚC: (a) mọi ghi commit SAU mốc T0 sẽ MẤT — so bộ đếm T0/T1/T2, xem phiên đã/đang nối (pg_stat_activity), tra các bảng có cột thời gian (created_at/updated_at > T0) để liệt kê TỪNG khoá; (b) có ghi ⇒ trích chúng ra TRƯỚC để nhập lại; (c) phát lại: docker compose -f docker-compose.yml --env-file .env.production exec -T postgres psql -v ON_ERROR_STOP=1 -U ${POSTGRES_USER:-qlts} ${POSTGRES_DB:-qlts_production} < bản sao; (d) dump --clean --if-exists KHÔNG xoá object migration hỏng tạo thêm (dòng '+' ở bước 2) — dọn có chủ đích; (e) so lại vân tay, CHỈ KHI KHỚP mới làm bước 4."
+    warn "   4. Vân tay KHỚP chỉ nói về LƯỢC ĐỒ: migration dữ liệu đã AUTOCOMMIT vẫn có thể đã sửa hàng — đọc migration hỏng trước. Mốc trong bảng alembic_version phải có trong mã cũ (git grep -l '<mốc>' <SHA bản cũ> -- Backend_FastAPI/alembic/versions ra tệp); không có thì backend cũ chết lặp lúc khởi động, coi như LỆCH và làm bước 5. Chỉ khi chắc mã cũ chạy đúng trên dữ liệu hiện tại: docker start đủ ba CID ở trên (backend trước; KHÔNG up -d — nó dựng ảnh MỚI)."
+    warn "      Sau đó: khởi động lại ĐÚNG CID nginx ở trên (IP backend có thể đã đổi), rồi đo dịch vụ qua SNI thật (curl --resolve $DOMAIN:443:<IP nginx> https://$DOMAIN/health và /login)."
+    # Lượt đi tiếp thì bản sao của chính nó chụp khi migration đã chạy dở: không in tên tệp ấy vào lệnh khôi phục.
+    backup="${_BAN_SAO:-<bản sao>}"
+    [ "${_DCG_DI_TIEP:-0}" = "1" ] && backup="backups/pre_deploy_<giờ lượt đỏ ĐẦU TIÊN>.sql"
+    warn "   5. Vân tay LỆCH: KHÔNG mở mã cũ bằng bước 4. Đủ ba điều kiện của RUNBOOK §8.5 thì lùi theo mục ấy, CSDL giữ nguyên. Buộc phải LÙI bằng bản sao thì mọi ghi commit SAU mốc T0 sẽ MẤT, nên ĐỐI SOÁT TRƯỚC: (a) chạy: bash scripts/restore-db.sh check $backup"
+    warn "      Lệnh ấy không đổi gì trong CSDL: nó chụp CSDL đang có ra một tệp, kê từng bảng sẽ mất bao nhiêu dòng, và ghi chính các dòng ấy ra tệp .lost. Bảng migration có sửa và mốc lược đồ (alembic_version) thì lúc nào cũng có mặt; (b) còn lại là ghi của người dùng ⇒ trích TỪNG khoá ra TRƯỚC để nhập lại; (c) chạy đúng dòng restore mà nó in ở cuối: dòng ấy dọn cả lược đồ, kể cả object migration hỏng tạo thêm (dòng '>' ở bước 2), rồi khôi phục trong một giao dịch, và tự nói CSDL đã khôi phục xong hay còn nguyên. Có ghi mới sau lúc check thì nó từ chối khi chưa đổi gì: làm lại từ (a). ĐỪNG psql < bản sao: migration đã kịp thêm bảng trỏ vào bảng cũ thì lệnh ấy gỡ khoá ngoại và chỉ mục rồi dừng giữa chừng; (d) nó in KHÔI PHỤC XONG là CSDL đã đúng như bản sao: làm bước 4. ĐỪNG so lại vân tay: khôi phục xong PostgreSQL viết lại chữ của điều kiện IN, nên lược đồ đúng vẫn báo lệch."
 }
 
 
@@ -3196,7 +3214,7 @@ fi
 # =============================================================================
 # Step 8b+: G3 — hợp đồng menu trên backend MỚI (lượt L1b, kế hoạch bản 3 §2.4)
 # =============================================================================
-# Container đã đổi ⇒ đỏ ở đây không tự lùi: `error` + in đường lùi (RUNBOOK §8.1). Hai phép:
+# Container đã đổi ⇒ đỏ ở đây không tự lùi: `error` + in đường lùi (RUNBOOK §8.5, §8.1). Hai phép:
 #  (1) công cụ trong ẢNH MỚI, one-off `run --rm --no-deps --entrypoint python` (KHÔNG `exec`
 #      sau migration — luật R1 của bộ test deploy; không chạy entrypoint ⇒ không migrate lại),
 #      `--toi-thieu N` kể cả N = 0 (từ L1b backend luôn có công cụ): rc 0 VÀ dòng KET_QUA=DAT;
@@ -3208,8 +3226,8 @@ fi
 log "G3: kiểm hợp đồng menu trên backend MỚI (giao diện đòi $_G2_N)..."
 _g3_do() {
     warn "G3 ĐỎ — $1"
-    warn "   Container ĐÃ đổi sang mã mới. Lùi theo RUNBOOK §8.1 (QLTS_ROLLBACK_TAG=${_RA_TAG:-<tag Step 3b>}):"
-    warn "   Step 2 preflight → Step 2b 'bash scripts/rollback-up.sh plan' → Step 4 'bash scripts/rollback-up.sh apply'"
+    warn "   Container ĐÃ đổi sang mã mới. Lùi bằng QLTS_ROLLBACK_TAG=${_RA_TAG:-<tag Step 3b>}: đủ ba điều kiện của RUNBOOK §8.5 thì theo mục ấy, CSDL giữ nguyên."
+    warn "   Thiếu một điều thì theo RUNBOOK §8.1, làm đủ từ Step 0: bước ấy giữ khoá deploy, bỏ qua nó thì một lượt khác thay container giữa chừng được."
     error "G3 ĐỎ — hợp đồng menu trên backend mới KHÔNG đạt. DỪNG (marker Step 8c KHÔNG ghi)."
 }
 _G3_RA=$(timeout -k 5 "$_G3_HAN_CONG_CU" docker compose -f docker-compose.yml --profile production --env-file .env.production \
