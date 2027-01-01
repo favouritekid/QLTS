@@ -175,6 +175,11 @@ export function DrillDownPageShell({
               <Badge variant="outline">{metadata.total_count} bản ghi</Badge>
             )}
           </div>
+          {metadata?.visible_only && (
+            <p className="text-sm text-muted-foreground">
+              Chỉ gồm em bạn còn quyền xem, nên có thể ít hơn con số vừa bấm.
+            </p>
+          )}
         </div>
       </div>
 

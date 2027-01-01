@@ -7,6 +7,7 @@ from ..database import get_db
 from ..core.deps import (
     CasbinAuth,
     DashboardScopeContext,
+    LeadVisibility,
     get_officer_dashboard_scope,
     get_officer_distribution_scope,
     resolve_kpi_plan_officer_id,
@@ -84,6 +85,7 @@ async def get_enhanced_dashboard(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
     ctx: Annotated[DashboardScopeContext, Depends(get_officer_dashboard_scope)],
+    visible_to: LeadVisibility,
     start_date: str = None,
     end_date: str = None,
 ):
@@ -104,6 +106,7 @@ async def get_enhanced_dashboard(
             officer_id=ctx.effective_officer_ids[0],
             start_date=start_date,
             end_date=end_date,
+            visible_to=visible_to,
         )
     else:
         stats = await officer_service.get_aggregated_dashboard_stats(
@@ -277,6 +280,7 @@ async def get_upcoming_activities(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
     ctx: Annotated[DashboardScopeContext, Depends(get_officer_dashboard_scope)],
+    visible_to: LeadVisibility,
     month: int = None,
     year: int = None,
 ):
@@ -293,6 +297,7 @@ async def get_upcoming_activities(
         ctx=ctx,
         month=month,
         year=year,
+        visible_to=visible_to,
     )
     return result
 
@@ -368,6 +373,7 @@ async def drilldown_consultations(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
     ctx: Annotated[DashboardScopeContext, Depends(get_officer_dashboard_scope)],
+    visible_to: LeadVisibility,
     metric_key: str = Query(..., description="Metric being drilled into"),
     start_date: str = Query(None, alias="from"),
     end_date: str = Query(None, alias="to"),
@@ -388,6 +394,7 @@ async def drilldown_consultations(
         page=page, page_size=page_size, sort_by=sort_by, order=order,
         stage_id=stage_id, loss_reason_code=loss_reason_code,
         consultation_kind=consultation_kind, response_breach_only=response_breach_only,
+        visible_to=visible_to,
     )
 
 
@@ -400,6 +407,7 @@ async def drilldown_transitions(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
     ctx: Annotated[DashboardScopeContext, Depends(get_officer_dashboard_scope)],
+    visible_to: LeadVisibility,
     metric_key: str = Query(..., description="Metric being drilled into"),
     start_date: str = Query(None, alias="from"),
     end_date: str = Query(None, alias="to"),
@@ -420,6 +428,7 @@ async def drilldown_transitions(
         page=page, page_size=page_size, sort_by=sort_by, order=order,
         stage_id=stage_id, outcome=outcome,
         final_only=final_only, consulted_only=consulted_only,
+        visible_to=visible_to,
     )
 
 
@@ -432,6 +441,7 @@ async def drilldown_cohorts(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
     ctx: Annotated[DashboardScopeContext, Depends(get_officer_dashboard_scope)],
+    visible_to: LeadVisibility,
     metric_key: str = Query(..., description="Metric being drilled into"),
     start_date: str = Query(None, alias="from"),
     end_date: str = Query(None, alias="to"),
@@ -448,4 +458,5 @@ async def drilldown_cohorts(
         start_date=start_date, end_date=end_date,
         page=page, page_size=page_size, sort_by=sort_by, order=order,
         cohort_result=cohort_result,
+        visible_to=visible_to,
     )

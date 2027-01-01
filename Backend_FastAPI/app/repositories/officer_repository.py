@@ -15,7 +15,7 @@ from datetime import date, datetime, timedelta, timezone
 from enum import IntEnum
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import DateTime, select, func, or_, and_, case, extract, literal, literal_column, union_all
+from sqlalchemy import ColumnElement, DateTime, select, func, or_, and_, case, extract, literal, literal_column, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload, joinedload, load_only
 
@@ -1083,69 +1083,12 @@ class OfficerRepository(BaseRepository[models.User]):
     # Actionable Leads
     # =========================================================================
 
-    async def get_high_score_leads(
-        self,
-        officer_id: int,
-        limit: int = 5,
-    ) -> List[models.Lead]:
-        """Get top leads by score that are not in final status."""
-        query = (
-            select(models.Lead)
-            .options(selectinload(models.Lead.pipeline_stage))
-            .outerjoin(
-                models.ConsultationStatus,
-                models.Lead.consultation_status_id == models.ConsultationStatus.id
-            )
-            .where(
-                models.Lead.assigned_officer_id == officer_id,
-                models.Lead.deleted_at.is_(None),
-                or_(
-                    models.ConsultationStatus.is_final == False,
-                    models.ConsultationStatus.is_final.is_(None)
-                )
-            )
-            .order_by(models.Lead.lead_score.desc().nulls_last())
-            .limit(limit)
-        )
-        result = await self.db.execute(query)
-        return list(result.scalars().all())
-    
-    async def get_stale_leads(
-        self,
-        officer_id: int,
-        stale_days: int = 3,
-        limit: int = 5,
-    ) -> List[models.Lead]:
-        """Get leads not updated in N days (stale leads)."""
-        stale_threshold = datetime.now(timezone.utc) - timedelta(days=stale_days)
-        
-        query = (
-            select(models.Lead)
-            .options(selectinload(models.Lead.pipeline_stage))
-            .outerjoin(
-                models.ConsultationStatus,
-                models.Lead.consultation_status_id == models.ConsultationStatus.id
-            )
-            .where(
-                models.Lead.assigned_officer_id == officer_id,
-                models.Lead.deleted_at.is_(None),
-                models.Lead.updated_at < stale_threshold,
-                or_(
-                    models.ConsultationStatus.is_final == False,
-                    models.ConsultationStatus.is_final.is_(None)
-                )
-            )
-            .order_by(models.Lead.updated_at.asc())
-            .limit(limit)
-        )
-        result = await self.db.execute(query)
-        return list(result.scalars().all())
-    
     async def get_priority_leads_for_actions(
         self,
         officer_id: int,
         now: datetime,
         limit: int = 10,
+        visible_to: Optional[ColumnElement[bool]] = None,
     ) -> Dict[PriorityGroup, List[models.Lead]]:
         """
         Ứng viên cho danh sách việc ưu tiên, chia sẵn theo ``PriorityGroup``.
@@ -1162,6 +1105,7 @@ class OfficerRepository(BaseRepository[models.User]):
             officer_id: Cán bộ được giao lead
             now: "Bây giờ" của cả lượt tính, do nơi gọi truyền xuống
             limit: Số lead tối đa MỖI nhóm
+            visible_to: Điều kiện quyền của người xem (``deps.get_lead_visibility``)
 
         Returns:
             Lead theo từng nhóm, đã xếp đúng thứ tự trong nhóm; đủ khoá cho cả sáu
@@ -1230,6 +1174,14 @@ class OfficerRepository(BaseRepository[models.User]):
             PriorityGroup.LATER_PHASE: highest_score_then_longest_wait,
         }
 
+        candidates = [
+            lead.assigned_officer_id == officer_id,
+            lead.deleted_at.is_(None),
+            or_(status.is_final.is_(False), status.is_final.is_(None)),
+        ]
+        if visible_to is not None:
+            candidates.append(visible_to)
+
         picked = union_all(*[
             select(
                 lead.id.label("lead_id"),
@@ -1238,12 +1190,7 @@ class OfficerRepository(BaseRepository[models.User]):
             )
             .select_from(lead)
             .outerjoin(status, lead.consultation_status_id == status.id)
-            .where(
-                lead.assigned_officer_id == officer_id,
-                lead.deleted_at.is_(None),
-                or_(status.is_final.is_(False), status.is_final.is_(None)),
-                priority_group == int(group),
-            )
+            .where(*candidates, priority_group == int(group))
             .order_by(*order_in_group[group])
             .limit(limit)
             for group in PriorityGroup
@@ -1266,6 +1213,7 @@ class OfficerRepository(BaseRepository[models.User]):
         officer_id: int,
         start_of_month: datetime,
         end_of_month: datetime,
+        visible_to: Optional[ColumnElement[bool]] = None,
     ) -> List[models.Lead]:
         """
         Get leads with next_activity_at within the given date range.
@@ -1283,6 +1231,8 @@ class OfficerRepository(BaseRepository[models.User]):
             )
             .order_by(models.Lead.next_activity_at.asc())
         )
+        if visible_to is not None:
+            query = query.where(visible_to)
         result = await self.db.execute(query)
         return list(result.scalars().all())
 
@@ -1291,6 +1241,7 @@ class OfficerRepository(BaseRepository[models.User]):
         officer_ids: List[int],
         start_of_month: datetime,
         end_of_month: datetime,
+        visible_to: Optional[ColumnElement[bool]] = None,
     ) -> List[models.Lead]:
         """Get leads with next_activity_at for multiple officers (team/org scope)."""
         if not officer_ids:
@@ -1306,6 +1257,8 @@ class OfficerRepository(BaseRepository[models.User]):
             )
             .order_by(models.Lead.next_activity_at.asc())
         )
+        if visible_to is not None:
+            query = query.where(visible_to)
         result = await self.db.execute(query)
         return list(result.scalars().all())
 
