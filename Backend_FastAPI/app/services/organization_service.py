@@ -11,6 +11,7 @@ Handles:
 """
 # ✅ REMOVED (Priority 2): import asyncio (no longer needed - using redis_distributed_lock)
 import json
+import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Callable, Iterable, List, Optional, Tuple  # ✅ ADD Callable, Tuple for transaction pattern
@@ -95,7 +96,8 @@ class DecimalEncoder(json.JSONEncoder):
 
 # Cache configuration
 ORG_UNITS_CACHE_KEY = "org:all_units_tree"
-ORG_TREE_AGG_CACHE_KEY = "org:tree_with_aggregation"  # Cache key for aggregation tree
+ORG_TREE_AGG_CACHE_KEY = "org:tree_with_aggregation"  # Tiền tố khoá đệm của cây có thống kê
+ORG_TREE_AGG_GENERATION_KEY = "org:tree_aggregation_generation"  # Mã thế hệ nằm trong mọi khoá đệm của cây ấy
 CACHE_TTL = settings.CONFIG_CACHE_TTL_SECONDS
 # ✅ REMOVED (Priority 2 - Deep Dive Audit): asyncio.Lock() replaced with redis_distributed_lock
 # OLD: _org_cache_lock = asyncio.Lock()  # Only works within ONE process!
@@ -107,14 +109,30 @@ CACHE_TTL = settings.CONFIG_CACHE_TTL_SECONDS
 # =============================================================================
 
 async def invalidate_org_cache():
-    """Invalidate all organization tree caches."""
+    """
+    Bỏ mọi bản đệm của cây đơn vị.
+
+    Cây có thống kê được đệm riêng theo năm và theo cờ gồm đơn vị ngừng hoạt động, nên
+    không xoá theo tên khoá. Đổi mã thế hệ thì mọi bản cũ hết được đọc, kể cả bản mà một
+    lượt đọc bắt đầu trước lần đổi ghi vào muộn.
+    """
     try:
-        # Invalidate both basic tree and aggregation caches
         await safe_redis_delete(ORG_UNITS_CACHE_KEY)
-        await safe_redis_delete(ORG_TREE_AGG_CACHE_KEY)
-        log.info("Organization caches invalidated", keys=[ORG_UNITS_CACHE_KEY, ORG_TREE_AGG_CACHE_KEY])
+        await safe_redis_set(ORG_TREE_AGG_GENERATION_KEY, uuid.uuid4().hex)
+        log.info("Organization caches invalidated", keys=[ORG_UNITS_CACHE_KEY, ORG_TREE_AGG_GENERATION_KEY])
     except Exception as e:
         log.error("Failed to invalidate organization cache", error=str(e))
+
+
+async def _org_tree_agg_cache_key(academic_year: int, include_inactive: bool) -> Optional[str]:
+    """Khoá đệm của một biến thể cây ở thế hệ hiện tại; None khi không có mã thế hệ, khi ấy không dùng đệm."""
+    generation = await safe_redis_get(ORG_TREE_AGG_GENERATION_KEY)
+    if not generation:
+        await safe_redis_set(ORG_TREE_AGG_GENERATION_KEY, uuid.uuid4().hex, nx=True)
+        generation = await safe_redis_get(ORG_TREE_AGG_GENERATION_KEY)
+    if not generation:
+        return None
+    return f"{ORG_TREE_AGG_CACHE_KEY}:{generation}:{academic_year}:{include_inactive}"
 
 
 async def emit_organization_updated(
@@ -1894,12 +1912,12 @@ async def get_organization_tree_with_aggregation(
         academic_year = datetime.now(timezone.utc).year
 
     # ✅ PERFORMANCE FIX: Use Redis cache for aggregation results
-    cache_key = f"{ORG_TREE_AGG_CACHE_KEY}:{academic_year}:{include_inactive}"
-
-    # Try cache first
+    # Khoá lấy TRƯỚC khi đọc CSDL: cơ cấu đổi giữa chừng thì cây cũ nằm lại ở thế hệ cũ.
+    cache_key = None
     cached_nodes = None
     try:
-        cached_data = await safe_redis_get(cache_key)
+        cache_key = await _org_tree_agg_cache_key(academic_year, include_inactive)
+        cached_data = await safe_redis_get(cache_key) if cache_key else None
         if cached_data:
             log.debug("Cache hit for organization tree aggregation", cache_key=cache_key)
             cached_list = json.loads(cached_data)
@@ -2063,16 +2081,17 @@ async def get_organization_tree_with_aggregation(
     )
 
     # ✅ PERFORMANCE FIX: Cache the result
-    try:
-        cache_data = [node.model_dump() for node in root_nodes]
-        await safe_redis_set(
-            cache_key,
-            json.dumps(cache_data, cls=DecimalEncoder),
-            ex=CACHE_TTL
-        )
-        log.debug("Cached organization tree aggregation", cache_key=cache_key, ttl=CACHE_TTL)
-    except Exception as e:
-        log.error("Failed to cache organization tree aggregation", error=str(e))
+    if cache_key:
+        try:
+            cache_data = [node.model_dump() for node in root_nodes]
+            await safe_redis_set(
+                cache_key,
+                json.dumps(cache_data, cls=DecimalEncoder),
+                ex=CACHE_TTL
+            )
+            log.debug("Cached organization tree aggregation", cache_key=cache_key, ttl=CACHE_TTL)
+        except Exception as e:
+            log.error("Failed to cache organization tree aggregation", error=str(e))
 
     return await _scope_agg_tree_for_user(db, root_nodes, current_user)
 

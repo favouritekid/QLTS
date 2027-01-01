@@ -70,6 +70,9 @@ const statusOptions = () =>
     .map((option) => (option as HTMLOptionElement).value)
     .filter((value) => value.startsWith("sts_"));
 
+const statusSelect = () =>
+  document.querySelector('option[value^="sts_"]')?.closest("select") as HTMLSelectElement;
+
 describe("Hộp sửa lượt tư vấn — ô Trạng thái", () => {
   beforeEach(() => updateMutate.mockReset());
 
@@ -87,6 +90,24 @@ describe("Hộp sửa lượt tư vấn — ô Trạng thái", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cập Nhật" }));
     await waitFor(() => expect(updateMutate).toHaveBeenCalledTimes(1));
     expect(updateMutate.mock.calls[0][0].data).toEqual({ notes: "Đã gọi", method: "phone" });
+  });
+
+  it.each([
+    [
+      "đổi sang trạng thái khác thì kèm status_id mới và bỏ lý do cũ",
+      ["sts_ke_tiep"],
+      { status_id: "sts_ke_tiep", loss_reason_code: null, loss_reason_note: "" },
+    ],
+    ["đổi rồi chọn lại trạng thái đang có thì không kèm status_id", ["sts_ke_tiep", "sts_dang_co"], {}],
+  ])("%s", async (_case, picks, extra) => {
+    renderEdit("sts_dang_co");
+    for (const id of picks) {
+      fireEvent.change(statusSelect(), { target: { value: id } });
+      await waitFor(() => expect(statusSelect()).toHaveValue(id));
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Cập Nhật" }));
+    await waitFor(() => expect(updateMutate).toHaveBeenCalledTimes(1));
+    expect(updateMutate.mock.calls[0][0].data).toEqual({ notes: "Đã gọi", method: "phone", ...extra });
   });
 
   it("lúc tạo lượt mới, danh sách không thêm trạng thái đang có của khách", async () => {
