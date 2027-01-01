@@ -2077,9 +2077,10 @@ def test_b27_xv_up_ung_dung_go_tay_phai_no_build_va_so_tag():
         pham, gap, so_up, so_dat = pham + p, gap + g, so_up + u, so_dat + d
     # Thứ tự khẳng định: phạm TRƯỚC (đỏ đúng lý do), rồi neo, rồi ngoại lệ.
     assert not pham, "`up` gõ tay chạm dịch vụ ứng dụng không chứng minh được là CHỈ đổi env:\n  " + "\n  ".join(pham)
-    # neo — không xanh rỗng (đếm 07-12: 11 `up` chạm dịch vụ ứng dụng, 7 qua đủ hai vế: RUNBOOK 5, CLAUDE.md 1, GUIDE MFA 1)
+    # neo — không xanh rỗng (8 `up` chạm dịch vụ ứng dụng, 4 qua đủ hai vế: RUNBOOK 2, CLAUDE.md 1, GUIDE MFA 1). Cần gạt đóng băng không
+    # còn gõ tay: hai vế ấy của `scripts/admission-freeze.sh` do các ca `test_can_gat_…` ở test_nginx_template_packaging.py giữ.
     assert so_compose >= 20, "bộ đọc lệnh đã mù: %d lệnh compose" % so_compose
-    assert so_up >= 10 and so_dat >= 7, "bộ đọc `up` đã mù: %d `up` chạm dịch vụ ứng dụng, %d qua đủ hai vế" % (so_up, so_dat)
+    assert so_up >= 8 and so_dat >= 4, "bộ đọc `up` đã mù: %d `up` chạm dịch vụ ứng dụng, %d qua đủ hai vế" % (so_up, so_dat)
     assert sorted(gap) == sorted(_NGOAI_LE_UP_UNG_DUNG), (
         "ngoại lệ phải gặp ĐÚNG MỘT lần mỗi cặp (chết ⇒ dọn; chép lần hai ⇒ đỏ): %s" % gap
     )
@@ -2326,8 +2327,8 @@ def test_b27_xv_up_go_tay_cham_ung_dung_phai_no_deps():
         p, g, u, c = _up_thieu_no_deps(_doc(duong), duong.name)
         pham, gap, so_up, so_co = pham + p, gap + g, so_up + u, so_co + c
     assert not pham, "`up` gõ tay chạm dịch vụ ứng dụng thiếu `--no-deps`:\n  " + "\n  ".join(pham)
-    # neo (đếm 07-12: 11 `up` chạm dịch vụ ứng dụng — 8 có `--no-deps`: RUNBOOK 5, CLAUDE.md 1, GUIDE 2; 3 ngoại lệ)
-    assert so_up >= 10 and so_co >= 8, "bộ đọc đã mù: %d `up` chạm dịch vụ ứng dụng, %d có --no-deps" % (so_up, so_co)
+    # neo (8 `up` chạm dịch vụ ứng dụng — 5 có `--no-deps`: RUNBOOK 2, CLAUDE.md 1, GUIDE 2; 3 ngoại lệ)
+    assert so_up >= 8 and so_co >= 5, "bộ đọc đã mù: %d `up` chạm dịch vụ ứng dụng, %d có --no-deps" % (so_up, so_co)
     assert sorted(gap) == sorted(_MIEN_NO_DEPS), "ngoại lệ --no-deps phải gặp ĐÚNG MỘT lần mỗi cặp: %s" % gap
     hai_ve = {k: _NGOAI_LE_UP_UNG_DUNG.get(k) for k in _MIEN_NO_DEPS}
     assert all(v in ("ca-hai-ve-khi-chua-co-he", "ca-hai-ve") for v in hai_ve.values()), (

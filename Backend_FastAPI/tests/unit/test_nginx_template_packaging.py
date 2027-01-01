@@ -34,12 +34,14 @@ Chúng chạy không cần Docker nên nằm được trong lát unit của CI.
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import functools
 import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -1943,6 +1945,17 @@ def test_ca15_chua_chac_se_ap_dung_thu_da_chung_minh_thi_KHONG_dung_toi_nginx(tm
 
 
 @_bo_qua_neu_khong_chay_duoc_bash
+def test_ca15b_bien_anh_ghim_co_mat_ma_rong_thi_dung_truoc_khi_goi_docker(tmp_path):
+    """Nơi gọi đánh mất ảnh nó đã đọc (`unset`, gõ sai tên biến) thì tiền tố vẫn đúng cú pháp mà giá trị rỗng. Chạy tiếp như lượt không
+    ghim là áp `qlts-nginx:local`; ở đây mọi thứ khác đều ổn nên lượt ấy sẽ báo đạt."""
+    repo, anh = _san_khau_ngx(tmp_path)
+    kq = _chay_apply(repo, anh, STUB_ANH_CANDIDATE=_ANH_A, STUB_ANH_NGINX=_ANH_A, QLTS_NGINX_ANH_GHIM="")
+    ra = kq.stdout + kq.stderr
+    assert kq.returncode != 0 and "QLTS_NGINX_ANH_GHIM có mặt mà rỗng" in ra, f"ảnh ghim rỗng mà vẫn áp một ảnh nào đó:\n{ra}"
+    assert _nhat_ky_apply(repo) == "", f"phải dừng trước mọi lệnh Docker:\n{_nhat_ky_apply(repo)}"
+
+
+@_bo_qua_neu_khong_chay_duoc_bash
 @pytest.mark.parametrize("bien_candidate, bien_nginx, ten", [
     pytest.param({}, {"NGINX_ADMISSION_FROZEN": "true"}, "NGINX_ADMISSION_FROZEN", id="can-gat-dong-bang"),
     pytest.param({}, {"SOCKET_PROXY_KEY": "bi-mat-moi"}, "SOCKET_PROXY_KEY", id="khoa-bi-mat"),
@@ -2227,6 +2240,8 @@ def test_tai_lieu_van_hanh_khong_con_lenh_da_chet():
 # bằng ngoại lệ rải rác; danh sách tường minh thì đọc được và cãi được.
 _SCRIPT_PRODUCTION = [
     "deploy.sh",
+    # Cần gạt đóng băng (RUNBOOK §6.1b, §7.2): `up` thẳng backend và nginx đang phục vụ.
+    "admission-freeze.sh",
     "setup-ssl.sh",
     "nginx-apply.sh",
     "nginx-verify.sh",
@@ -5818,6 +5833,508 @@ def _la_build_nginx(dong: str) -> bool:
         return False
     sau = re.split(r"\s+", dong.split(" build ", 1)[1].strip())
     return "nginx" in sau
+
+
+# ---------------------------------------------------------------------------
+# scripts/admission-freeze.sh: chạy THẬT trên một máy giả
+# ---------------------------------------------------------------------------
+_GAT_CAN = _GOC / "scripts" / "admission-freeze.sh"
+
+# `docker`, `curl`, `git`, `flock`, `sync`, `nginx-apply.sh` và `nginx-anh-nen.sh` giả là cùng một tệp này. Script chạy trong môi trường trống, nên
+# mọi cài đặt của ca kiểm nằm ở tệp `bien`. Mỗi container là một tệp trong `ct/`: dịch vụ, ảnh, trạng thái, giá trị cần gạt nó đang mang. Lời gọi từ
+# ngoài tới lớp đứng giữa trước, rồi tới nginx, nginx không chặn mới tới backend, như trên máy chủ.
+_MAY_GIA_CAN_GAT = r"""#!/usr/bin/env bash
+. ./bien
+ten="${0##*/}"; [ "$ten" != nginx-apply.sh ] || ten="nginx-apply ghim=${QLTS_NGINX_ANH_GHIM-vang}"
+khoa=KHONG-GIU-KHOA; [ ! /proc/self/fd/9 -ef khoa ] || khoa=giu-khoa
+[ -z "$KHOA_THAT" ] || ! "$KHOA_THAT" -n khoa true || khoa=KHONG-GIU-KHOA
+co() { sed -n "s/^$1=//p" "${2:-.env.production}"; }
+loc() { awk -v dv="$1" -v tt="$2" '$1 == dv && (tt == "" || $3 == tt) { f = FILENAME; sub("ct/", "", f); print f }' ct/*; }
+dang() { awk -v dv="$1" '$1 == dv && $3 == "running" { print $4 }' ct/*; }
+thay() { local c; for c in $(loc "$1"); do rm "ct/$c"; done; echo "$*" > "ct/$1-moi"; }
+case "$ten" in docker | nginx-a*)
+    cat > /dev/null  # `docker compose exec -T` thật đọc hết bàn phím
+    IFS= read -rd '' cha < "/proc/$PPID/cmdline"; [[ "$cha" == *timeout* ]] || khoa=KHONG-CO-HAN ;;
+esac
+echo "$khoa $(co ADMISSION_FROZEN)/$(co NGINX_ADMISSION_FROZEN) $ten $*" >> goi
+if [ -n "$TREO" ] && [[ "$ten $* " == *"$TREO"* ]]; then
+    [[ "$ten $*" == *" up "* || "$ten" == nginx-a* ]] || { [ -z "$LI" ] || trap '' TERM; exec sleep 60; }
+    (trap '' TERM INT; : > chau-da-li; exec sleep 60) &
+    until [ -e chau-da-li ]; do sleep 0.1; done  # tín hiệu tới trước lúc ấy thì chưa có gì để dọn, ca kiểm đạt mà không thử gì
+    [ -z "$TIN_HIEU" ] || kill "-$TIN_HIEU" "$QLTS_FREEZE_RUN"
+    [ "$TIN_HIEU" = HUP ] && sleep 1 || { wait; exit 1; }  # HUP: không ai bảo bước này dừng, nó làm nốt việc của nó ở dưới
+fi
+
+backend() {
+    [ -n "$(dang backend)" ] || return 1
+    [ -z "$BACKEND_DAP" ] || { printf %s "$BACKEND_DAP"; [ "$BACKEND_DAP" != 000 ] || return 7; return 0; }
+    if [ "$(dang backend)" = true ] && [[ ($1 != GET || -n $CHAN_CA_DOC) && $2 =~ $MAU_backend ]]; then printf %s503 "$THAN_backend"
+    elif [[ $2 == */ ]]; then printf 307
+    elif [ "$1" = GET ]; then printf '{"detail":"Not authenticated"}401'
+    else printf '{"detail":"CSRF token missing"}403'
+    fi
+}
+tu_ngoai() {
+    local dap
+    [ -z "$LOP_GIUA" ] || { printf %s "$LOP_GIUA"; [ "$LOP_GIUA" != 000 ] || return 7; return 0; }
+    if [ "$(dang nginx)" = true ] && [[ ($1 != GET || -n $CHAN_CA_DOC) && $2 =~ $MAU_nginx ]]; then printf %s503 "$THAN_nginx"
+    elif dap=$(backend "$1" "$2"); then printf %s "$dap"
+    else printf '<h1>502 Bad Gateway</h1>502'
+    fi
+}
+C="compose -f docker-compose.yml --env-file .env.production --profile production" dich="${!#}"
+case "$ten $*" in
+    "flock -n 9")
+        [ -z "$LUOT_KHAC" ] || { QLTS_FREEZE_RUN="${QLTS_FREEZE_RUN}0" sleep 50 < /dev/null &> /dev/null 9>&- & echo $! > luot-khac; }
+        [ -z "$KHOA_THAT" ] || exec "$KHOA_THAT" -n 9; exit "$KHOA_BAN" ;;
+    "sync -- .env.production.part") case "$GHI" in do) exit 1 ;; giet) kill -9 "$QLTS_FREEZE_RUN" ;; esac ;;
+    "git diff --quiet HEAD -- nginx/ docker-compose.yml") [ -z "$BI_SUA" ] ;;
+    "git ls-files --others -- nginx/") printf %s "$NGOAI_GIT" ;;
+    "git status --porcelain -- nginx/ docker-compose.yml") ;;
+    "docker ps -aq --filter label=com.docker.compose.project=qlts --filter label=com.docker.compose.oneoff=False --filter label=com.docker.compose.service="*)
+        loc "${dich##*=}" ;;
+    "docker inspect -f {{.Image}} "*) shift 3; for c; do awk '{ print $2 }' "ct/$c" || exit 1; done ;;
+    "docker image inspect -f {{.Id}} qlts-backend:latest") [ -n "$TAG" ] && echo "$TAG" ;;
+    "docker $C ps -aq --status created backend nginx") loc backend created; loc nginx created ;;
+    "docker rm "*) shift; for c; do [[ $(< "ct/$c") != *" running "* ]] && rm "ct/$c" || { echo "không gỡ được container đang chạy" >&2; exit 1; }; done ;;
+    "docker $C up -d --no-deps --no-build --wait backend")
+        [ -z "$(loc backend created)" ] || { echo "container qlts-backend-1 is not running" >&2; exit 1; }
+        tep="${QLTS_ENV_FILE:-.env.production}"; [ -f "$tep" ] || { echo "env file $tep not found" >&2; exit 14; }
+        case "$UP" in
+            do-chua-thay) echo "lỗi dựng backend" >&2; exit 1 ;;
+            khong-doi) exit 0 ;;
+            doi-tag) TAG=sha256:nguoi-khac ;;
+            giet-*) echo "backend $TAG created $(co ADMISSION_FROZEN)" > ct/backend-nua
+                case "$UP" in *-da-dung) sed -i 's/ running / exited /' ct/backend-cu ;; *-da-go) rm ct/backend-cu ;; esac
+                kill -9 "$QLTS_FREEZE_RUN"; exit 137 ;;
+        esac
+        [ "$UP" = chet ] && song=exited || song=running
+        thay backend "$TAG" "$song" "$(co ADMISSION_FROZEN "$tep")"
+        [ "$UP" != do-da-thay ] ;;
+    "nginx-anh-nen.sh chuan-bi") [ -z "$MAT_MANG" ] && : > anh-nen ;;
+    "nginx-apply ghim=sha256:nginx truong.test")
+        [ -f anh-nen ] || { echo "không có ảnh nền để so" >&2; exit 1; }
+        case "$APPLY" in do-chua-thay) echo "candidate bị từ chối" >&2; exit 1 ;; khong-doi) exit 0 ;; esac
+        thay nginx sha256:nginx running "${NGINX_ADMISSION_FROZEN-$(co NGINX_ADMISSION_FROZEN)}"
+        [ "$APPLY" != do-da-thay ] ;;
+    "docker $C exec -T backend curl -s -m 20 -w %{http_code} -X "*" http://localhost:8000/"*)
+        backend "${@: -2:1}" "${dich#http://localhost:8000}" || { echo "backend không trả lời" >&2; exit 1; } ;;
+    "curl -s -m 20 -w %{http_code} -X "*" https://truong.test/"*) tu_ngoai "${@: -2:1}" "${dich#https://truong.test}" ;;
+    *) echo "máy giả không biết lệnh này: $ten $*" >&2; exit 64 ;;
+esac
+"""
+_ENV_CAN_GAT = """# ADMISSION_FROZEN=true là đóng
+DOMAIN=truong.test
+MAT_KHAU='bi-mat $(exit 1) `exit 1`'
+ADMISSION_FROZEN=%s
+QUEN_NHAY=hai bi-mat-hai
+NGINX_ADMISSION_FROZEN=%s
+CUOI=dong-cuoi-khong-xuong-dong"""
+_CHIEU = {"on": ("true", "đóng"), "off": ("false", "mở")}
+_PHA_NIEM = "QLTS_BUILD_NGINX_CAY_BAN=toi-chap-nhan-anh-khong-khop-commit"
+
+
+def _dong_bang_that() -> dict[str, str]:
+    """Mỗi tầng chặn đường nào và trả thân gì, đọc từ chính nguồn của tầng ấy: `MAU_…` là biểu thức đường dẫn, `THAN_…` là thân 503."""
+    nginx = re.search(r"\n    location ~ (\S+) \{\n(?:(?!\n    \}).)*?\n            return 503 '(\{.*\})';", _doc(_TEMPLATE), re.S)
+    ma = _doc(_GOC / "Backend_FastAPI" / "app" / "middleware" / "admission_freeze.py")
+    duong = re.findall(r'"(/api/[^"]+)"', ma.split("\nFROZEN_PREFIXES: ", 1)[1].split("\n)\n", 1)[0])
+    ma_loi = re.search(r'return JSONResponse\(.*?"code": "(\w+)"', ma, re.S)
+    # `JSONResponse` viết JSON gọn, không có dấu cách sau `:` và `,`.
+    than = json.dumps({"detail": "Admission intake is frozen", "code": ma_loi[1], "frozen_prefix": duong[0]}, separators=(",", ":"))
+    return {"MAU_backend": f"^({'|'.join(duong)})(/.*)?$", "THAN_backend": than, "MAU_nginx": nginx[1], "THAN_nginx": nginx[2]}
+
+
+class _MayCanGat:
+    """Kho giả mang bản chép của script với khoá deploy là tệp `khoa`, cùng một máy chủ giả giữ nguyên trạng thái giữa hai lượt chạy. `dang`: giá trị cả
+    hai container đang mang; `co`: hai cờ trong `.env.production`, backend trước; `env`: khuôn của tệp ấy."""
+
+    def __init__(self, goc: Path, dang: str, co: str = "", env: str = _ENV_CAN_GAT) -> None:
+        self.goc, self.env, self.goi = goc, goc / ".env.production", []
+        ma = _doc(_GAT_CAN)
+        assert ma.count("/run/lock/qlts-deploy.lock") == 2, "không thay hết được đường dẫn khoá deploy"
+        cu = tuple(co.split()) if co else (dang, dang)
+        tep = {"khoa": "", "docker-compose.yml": "", ".env.production": env % cu if "%s" in env else env,
+               "ct/backend-cu": f"backend sha256:backend running {dang}\n", "ct/nginx-cu": f"nginx sha256:nginx running {dang}\n",
+               "scripts/admission-freeze.sh": ma.replace("/run/lock/qlts-deploy.lock", "khoa")}
+        tep |= dict.fromkeys(("bin/docker", "bin/curl", "bin/git", "bin/flock", "bin/sync", "scripts/nginx-apply.sh", "scripts/nginx-anh-nen.sh"), _MAY_GIA_CAN_GAT)
+        for ten, chu in tep.items():
+            (goc / ten).parent.mkdir(exist_ok=True)
+            (goc / ten).write_text(chu, encoding="utf-8", newline="\n")
+            (goc / ten).chmod(0o640 if ten == ".env.production" else 0o755)
+        self.dong_khac = self._dong_khac()
+
+    def dat_han(self, **han: int) -> None:
+        """Rút hạn giờ của script, để ca kiểm khỏi phải đợi."""
+        tep = self.goc / "scripts" / "admission-freeze.sh"
+        ma = tep.read_text(encoding="utf-8")
+        for ten, giay in han.items():
+            ma, so = re.subn(rf"(?m)^{ten}=\d+", f"{ten}={giay}", ma)
+            assert so == 1, f"script có {so} dòng đặt {ten}"
+        tep.write_text(ma, encoding="utf-8", newline="\n")
+
+    def _dong_khac(self) -> bytes:
+        return re.sub(rb"(?m)^((?:NGINX_)?ADMISSION_FROZEN=).*$", rb"\1", self.env.read_bytes())
+
+    def trang_thai(self) -> dict[str, bytes]:
+        """Mọi thứ một lượt "CHƯA đổi gì" không được chạm tới."""
+        return {str(p.relative_to(self.goc)): p.read_bytes() for p in (self.env, *sorted((self.goc / "ct").iterdir()))}
+
+    def gat(self, *tham_so: str, cua_so: str = "", noi_in: str = "", **bien: str) -> subprocess.CompletedProcess:
+        """Một lượt chạy; `cua_so`: cửa sổ lệnh đã làm gì trước đó, `noi_in`: chuyển hướng gõ sau lệnh. `self.goi`: các lệnh đã chạy, mỗi dòng kèm có
+        giữ khoá không và hai cờ lúc ấy."""
+        dat = dict.fromkeys(("KHOA_THAT", "BI_SUA", "NGOAI_GIT", "GHI", "UP", "APPLY", "MAT_MANG", "CHAN_CA_DOC", "BACKEND_DAP", "LOP_GIUA",
+                             "TREO", "LI", "TIN_HIEU", "LUOT_KHAC"), "")
+        dat |= {"KHOA_BAN": "0", "TAG": "sha256:backend", **_dong_bang_that(), **bien}
+        (self.goc / "bien").write_text("".join(f"{k}={shlex.quote(v)}\n" for k, v in dat.items()), encoding="utf-8", newline="\n")
+        (self.goc / "goi").write_text("", encoding="utf-8")
+        # `umask 077`: `cp` không kèm `-p` lúc ấy ra một tệp có quyền khác tệp thật.
+        lenh = (f'PATH="$PWD/bin:$PATH"\numask 077\n{cua_so}\nbash scripts/admission-freeze.sh {" ".join(tham_so)} {noi_in}\nrc=$?\n'
+                'read -r dan_san; [[ "$dan_san" == lenh-dan-san* ]] || echo "đã nuốt lệnh dán sẵn sau nó" >&2\n'
+                '[ /proc/self/fd/9 -ef khoa ] && echo "cửa sổ còn giữ khoá" || echo "cửa sổ không giữ khoá"\nexit "$rc"\n')
+        kq = subprocess.run([_BASH, "-c", lenh], cwd=str(self.goc), input="lenh-dan-san\n", capture_output=True, text=True, encoding="utf-8",
+                            errors="replace", timeout=60)
+        self.goi = (self.goc / "goi").read_text(encoding="utf-8").splitlines()
+        assert "máy giả không biết" not in kq.stderr and "đã nuốt lệnh dán sẵn" not in kq.stderr, kq.stderr
+        assert "bi-mat" not in kq.stdout + kq.stderr, "đã in một dòng của .env.production ra màn hình"
+        assert self._dong_khac() == self.dong_khac, "đã làm đổi dòng khác của .env.production"
+        assert os.name != "posix" or self.env.stat().st_mode & 0o777 == 0o640, "đã đổi quyền của .env.production"
+        return kq
+
+    def dat(self, kq: subprocess.CompletedProcess, lenh: str) -> None:
+        gia_tri, chieu = _CHIEU[lenh]
+        ra = kq.stdout.splitlines()
+        assert kq.returncode == 0 and ra[-2] == f"ĐẠT: cả backend lẫn nginx đều đang {chieu}", kq.stdout + kq.stderr
+        assert len([d for d in ra if ", phải " in d]) == 12, kq.stdout
+        assert re.findall(rb"(?m)^(?:NGINX_)?ADMISSION_FROZEN=(.*)$", self.env.read_bytes()) == [gia_tri.encode()] * 2
+        assert not (self.goc / ".env.production.part").exists(), "còn để lại một bản sao của .env.production"
+        assert {_doc(p).split()[3] for p in (self.goc / "ct").iterdir()} == {gia_tri}, "còn container mang cờ cũ"
+
+
+@_bo_qua_neu_khong_chay_duoc_bash
+@pytest.mark.parametrize("cua_so", [
+    pytest.param("", id="cua-so-moi"),
+    pytest.param("exec 9>> khoa", id="cua-so-dang-giu-khoa"),
+    pytest.param("export ADMISSION_FROZEN=khac NGINX_ADMISSION_FROZEN=khac QLTS_ENV_FILE=khong-co", id="cua-so-con-bien-cu"),
+])
+@pytest.mark.parametrize("lenh, dang, co", [
+    pytest.param("on", "false", "false false", id="dong-bang"),
+    pytest.param("off", "true", "true true", id="mo-bang"),
+    pytest.param("on", "true", "true true", id="chay-lai-khi-da-dong"),
+    pytest.param("on", "false", "true false", id="hai-co-dang-lech"),
+])
+def test_can_gat_chi_doi_hai_co_khi_da_giu_khoa_roi_do_dat_ca_hai_tang(tmp_path, lenh, dang, co, cua_so):
+    """Đổi cờ ngoài khoá đúng lúc một lượt deploy đang chạy thì backend theo cờ mới, còn nginx theo cờ cũ mà lượt ấy đã nạp. Biến còn sót trong cửa sổ
+    lệnh cũng làm lệch y như thế, vì nó thắng cả `--env-file`."""
+    may = _MayCanGat(tmp_path, dang, co)
+    kq = may.gat(lenh, cua_so=cua_so)
+    may.dat(kq, lenh)
+    assert kq.stdout.splitlines()[-1] == ("cửa sổ còn giữ khoá" if "9>>" in cua_so else "cửa sổ không giữ khoá")
+    assert may.goi[0].endswith(" flock -n 9") and all(d.startswith("giu-khoa ") for d in may.goi), (
+        "có lệnh chạy ngoài khoá, hay lệnh Docker không có hạn:\n" + "\n".join(may.goi))
+    truoc, moi = co.replace(" ", "/"), "/".join([_CHIEU[lenh][0]] * 2)
+    doi = 1 + next(i for i, d in enumerate(may.goi) if " sync -- " in d)
+    assert [d.split()[1] for d in may.goi] == [truoc] * doi + [moi] * (len(may.goi) - doi), "cờ đổi sai lúc:\n" + "\n".join(may.goi)
+    assert not [d for d in may.goi[:doi] if " up " in d or " rm " in d or " nginx-a" in d], "đã đụng tới container trước khi đổi cờ:\n" + "\n".join(may.goi)
+
+
+@pytest.mark.skipif(shutil.which("flock") is None, reason="cần `flock` thật")
+@pytest.mark.parametrize("cua_so", ["", "exec 9>> khoa; flock -n 9"], ids=["cua-so-moi", "cua-so-dang-giu-khoa"])
+def test_can_gat_giu_khoa_that_suot_luot(tmp_path, cua_so):
+    may = _MayCanGat(tmp_path, "false")
+    may.dat(may.gat("on", cua_so=cua_so, KHOA_THAT=shutil.which("flock")), "on")
+    assert all(d.startswith("giu-khoa ") for d in may.goi if " flock " not in d), "lượt khác lấy được khoá giữa chừng:\n" + "\n".join(may.goi)
+
+
+_THIEU_CO_NGINX = _ENV_CAN_GAT.replace("\nNGINX_ADMISSION_FROZEN=%s", "").replace("%s", "false")
+_HAI_CO = "phải có đúng MỘT dòng ADMISSION_FROZEN="
+
+
+@_bo_qua_neu_khong_chay_duoc_bash
+@pytest.mark.parametrize("tham_so, bien, tep, loi", [
+    pytest.param(("on",), {"KHOA_BAN": "1"}, {}, "Khoá deploy đang bận", id="khoa-ban"),
+    pytest.param(("off",), {"BI_SUA": "1"}, {}, "cây bẩn ở nginx/ hoặc docker-compose.yml", id="nginx-bi-sua"),
+    pytest.param(("on",), {"NGOAI_GIT": "nginx/templates/la.template"}, {}, "nginx/ còn tệp ngoài git", id="nginx-co-tep-ngoai-git"),
+    pytest.param(("on",), {"TAG": "sha256:ung-vien"}, {}, "KHÔNG phải ảnh backend đang chạy", id="tag-la-anh-ung-vien"),
+    pytest.param(("on",), {"TAG": "sha256:ban-moi", "BI_SUA": "1"}, {}, 'theo mục "Đang ở bản cũ" của RUNBOOK §6.1b', id="vua-lui-theo-8-1"),
+    pytest.param(("on",), {"TAG": ""}, {}, "không đọc được tag qlts-backend:latest", id="mat-tag"),
+    pytest.param(("on",), {}, {"ct/nginx-cu": None}, "không đọc được ảnh của nginx", id="khong-co-container-nginx"),
+    pytest.param(("on",), {}, {"ct/nginx-nua": "nginx sha256:khac created false\n"}, "hai container nginx mang hai ảnh khác nhau", id="hai-anh-nginx"),
+    pytest.param(("on",), {}, {".env.production": _THIEU_CO_NGINX}, "đúng MỘT dòng NGINX_ADMISSION_FROZEN=", id="thieu-dong-co"),
+    pytest.param(("on",), {}, {".env.production": _ENV_CAN_GAT % ("false", "false") + "\nADMISSION_FROZEN=false"}, _HAI_CO, id="thua-dong-co"),
+    pytest.param(("on",), {}, {".env.production": _ENV_CAN_GAT % ("false", "false") + "\nexport ADMISSION_FROZEN=false"}, _HAI_CO, id="thua-dong-co-export"),
+    pytest.param(("on",), {}, {".env.production": _ENV_CAN_GAT.replace("\nADM", "\nexport ADM") % ("false", "false")}, _HAI_CO, id="chi-co-dong-export"),
+    pytest.param(("on",), {}, {".env.production": _ENV_CAN_GAT.replace("DOMAIN=", "TEN_KHAC=") % ("false", "false")}, "thiếu DOMAIN", id="thieu-domain"),
+    pytest.param(("on",), {"GHI": "do"}, {}, "không ghi được bản sửa của .env.production", id="het-dia"),
+    pytest.param((), {}, {}, "cách dùng:", id="quen-tham-so"),
+    pytest.param(("ON",), {}, {}, "cách dùng:", id="go-sai-tham-so"),
+    pytest.param(("on", "off"), {}, {}, "cách dùng:", id="thua-tham-so"),
+])
+def test_can_gat_dung_khi_chua_doi_gi(tmp_path, tham_so, bien, tep, loi):
+    may = _MayCanGat(tmp_path, "false")
+    for ten, chu in tep.items():
+        (tmp_path / ten).write_text(chu, encoding="utf-8", newline="\n") if chu else (tmp_path / ten).unlink()
+    may.dong_khac, truoc = may._dong_khac(), may.trang_thai()
+    if "KHOA_BAN" in bien:
+        (tmp_path / ".env.production.part").write_text("của lượt đang giữ khoá", encoding="utf-8")
+    kq = may.gat(*tham_so, **bien)
+    assert kq.returncode == 1 and loi in kq.stdout + kq.stderr and "ĐẠT" not in kq.stdout, kq.stdout + kq.stderr
+    assert may.trang_thai() == truoc and "CHƯA XONG" not in kq.stderr, "đã nói dừng mà vẫn đổi:\n" + "\n".join(may.goi)
+    assert (tmp_path / ".env.production.part").exists() == ("KHOA_BAN" in bien), "để lại bản sao của .env.production, hoặc xoá bản của lượt khác"
+    if "KHOA_BAN" in bien:
+        assert may.goi == ["giu-khoa false/false flock -n 9"], f"khoá bận mà vẫn làm tiếp: {may.goi}"
+    elif "cách dùng" not in loi:
+        assert kq.stderr.splitlines()[-1] == "Lượt này CHƯA đổi gì.", kq.stderr
+
+
+@_bo_qua_neu_khong_chay_duoc_bash
+@pytest.mark.parametrize("pha_niem, bien, qua", [
+    pytest.param(_PHA_NIEM, {}, True, id="cay-ban"),
+    pytest.param(_PHA_NIEM, {"KHOA_BAN": "1"}, False, id="khoa-ban"),
+    pytest.param(_PHA_NIEM, {"TAG": "sha256:ung-vien"}, False, id="tag-la-anh-ung-vien"),
+    pytest.param("QLTS_BUILD_NGINX_CAY_BAN=1", {}, False, id="gia-tri-khac"),
+])
+def test_can_gat_pha_niem_chi_bo_qua_cong_cay_sach(tmp_path, pha_niem, bien, qua):
+    may = _MayCanGat(tmp_path, "false")
+    truoc = may.trang_thai()
+    kq = may.gat("on", cua_so=f"export {pha_niem}", BI_SUA="1", NGOAI_GIT="nginx/la", **bien)
+    if qua:
+        may.dat(kq, "on")
+        assert "BREAK-GLASS" in kq.stdout, kq.stdout
+    else:
+        assert kq.returncode == 1 and may.trang_thai() == truoc, kq.stdout + kq.stderr
+
+
+@_bo_qua_neu_khong_chay_duoc_bash
+@pytest.mark.parametrize("lenh, bien, backend, nginx", [
+    pytest.param("on", {"UP": "do-chua-thay"}, "mở", "mở", id="backend-do-chua-thay"),
+    pytest.param("on", {"UP": "do-da-thay"}, "đóng", "mở", id="backend-do-da-thay"),
+    pytest.param("off", {"UP": "do-chua-thay"}, "đóng", "đóng", id="mo-bang-backend-do-chua-thay"),
+    pytest.param("off", {"UP": "do-da-thay"}, "mở", "đóng", id="mo-bang-backend-do-da-thay"),
+    pytest.param("on", {"MAT_MANG": "1"}, "đóng", "mở", id="khong-keo-duoc-anh-nen"),
+    pytest.param("on", {"APPLY": "do-chua-thay"}, "đóng", "mở", id="nginx-tu-choi"),
+    pytest.param("on", {"APPLY": "do-da-thay"}, "đóng", "đóng", id="nginx-do-da-thay"),
+    pytest.param("off", {"APPLY": "do-chua-thay"}, "mở", "đóng", id="mo-bang-nginx-tu-choi"),
+])
+def test_can_gat_dut_giua_chung_thi_noi_dang_o_dau_va_chay_lai_la_xong(tmp_path, lenh, bien, backend, nginx):
+    """Backend dựng lại hỏng mà vẫn áp nginx thì từ ngoài thấy 503, người trực tưởng cả hai tầng đã đóng."""
+    may = _MayCanGat(tmp_path, "true" if lenh == "off" else "false")
+    kq = may.gat(lenh, **bien)
+    assert kq.returncode == 1 and "ĐẠT" not in kq.stdout and ", phải " not in kq.stdout, kq.stdout + kq.stderr
+    assert bool([d for d in may.goi if " nginx-a" in d]) == ("UP" not in bien), may.goi
+    assert f"CHƯA XONG: hai cờ trong .env.production đang là {_CHIEU[lenh][0]}.\n" in kq.stderr, kq.stderr
+    cau = kq.stderr.splitlines()[-1]
+    assert f": backend {backend}, nginx {nginx}. " in cau and cau.endswith(f": bash scripts/admission-freeze.sh {lenh}"), kq.stderr
+    may.dat(may.gat(lenh), lenh)
+
+
+@_bo_qua_neu_khong_chay_duoc_bash
+@pytest.mark.parametrize("lenh", ["on", "off"])
+def test_can_gat_tag_anh_bi_doi_ngay_truoc_luc_dung_lai_thi_khong_bao_dat(tmp_path, lenh):
+    """Phép so tag đứng trước lệnh dựng. Ai đổi tag vào giữa hai lệnh ấy thì backend lên bằng ảnh chưa ai duyệt, mà cả sáu đầu dò vẫn đạt."""
+    may = _MayCanGat(tmp_path, "true" if lenh == "off" else "false")
+    kq = may.gat(lenh, UP="doi-tag")
+    assert kq.returncode == 1 and "ĐẠT" not in kq.stdout and "KHÔNG mang ảnh lúc đầu lượt" in kq.stderr, kq.stdout + kq.stderr
+    assert not [d for d in may.goi if " nginx-a" in d], may.goi
+    may.dat(may.gat(lenh, TAG="sha256:nguoi-khac"), lenh)
+
+
+@_bo_qua_neu_khong_chay_duoc_bash
+@pytest.mark.parametrize("bien", [{"GHI": "giet"}, {"UP": "giet-cu-con-chay"}, {"UP": "giet-cu-da-dung"}, {"UP": "giet-cu-da-go"}],
+                         ids=["dang-ghi-tep-env", "backend-cu-con-chay", "backend-cu-da-dung", "backend-cu-da-go"])
+@pytest.mark.parametrize("lenh", ["on", "off"])
+def test_can_gat_bi_giet_giua_chung_thi_chay_lai_van_xong(tmp_path, lenh, bien):
+    """Máy khởi động lại, hay cửa sổ bị đóng: không câu nào kịp in ra. `up` bị giết để lại một container tạo mà chưa chạy, Compose 5.8.1 giữ nó rồi báo đỏ
+    mãi."""
+    may = _MayCanGat(tmp_path, "true" if lenh == "off" else "false")
+    kq = may.gat(lenh, **bien)
+    assert kq.returncode not in (0, 1) and "ĐẠT" not in kq.stdout and not kq.stderr.count("CHƯA"), "tiền đề: lượt đầu bị giết\n" + kq.stdout + kq.stderr
+    may.dat(may.gat(lenh), lenh)
+
+
+@_bo_qua_neu_khong_chay_duoc_bash
+@pytest.mark.parametrize("bien, noi, cau_cuoi", [
+    pytest.param({"TREO": "docker ps -aq --filter"}, "không đọc được ảnh của nginx", "Lượt này CHƯA đổi gì.", id="hoi-container"),
+    pytest.param({"TREO": "docker image inspect"}, "không đọc được tag qlts-backend:latest", "Lượt này CHƯA đổi gì.", id="hoi-tag"),
+    pytest.param({"TREO": "docker image inspect", "LI": "1"}, "không đọc được tag qlts-backend:latest", "Lượt này CHƯA đổi gì.", id="li-voi-term"),
+    pytest.param({"TREO": " ps -aq --status created"}, "không hỏi được Docker có container nào tạo dở", ": backend mở, nginx mở. ",
+                 id="hoi-container-tao-do"),
+    pytest.param({"TREO": " exec -T backend", "APPLY": "do-chua-thay"}, "nginx không áp được cần gạt",
+                 ": backend không rõ (không trả lời), nginx không rõ (HTTP 503). ", id="hoi-backend"),
+])
+def test_can_gat_docker_khong_tra_loi_thi_tu_dung_va_noi_dang_o_dau(tmp_path, bien, noi, cau_cuoi):
+    """Docker treo mà script đứng im theo nó thì khoá không nhả, chạy lại cũng đứng im, đúng lúc cần đóng gấp."""
+    may = _MayCanGat(tmp_path, "false")
+    may.dat_han(DOCKER_LIMIT=2)
+    truoc = may.trang_thai()
+    kq = may.gat("on", **bien)
+    cuoi = kq.stderr.splitlines()[-1]
+    assert kq.returncode == 1 and noi in kq.stderr and cau_cuoi in cuoi, kq.stdout + kq.stderr
+    if "CHƯA đổi gì" in cau_cuoi:
+        assert may.trang_thai() == truoc and "systemctl status docker" in kq.stderr, kq.stderr
+    may.dat(may.gat("on"), "on")
+
+
+@pytest.mark.skipif(shutil.which("flock") is None, reason="cần `flock` thật")
+@pytest.mark.parametrize("treo, backend", [(" up -d ", "mở"), ("nginx-apply ", "đóng")], ids=["dung-lai-backend", "ap-nginx"])
+@pytest.mark.parametrize("tin_hieu, ma, cau", [
+    pytest.param("", 1, "Quá 3 giây mà chưa xong, đã dừng: ", id="het-han"),
+    pytest.param("INT", 130, "Đang dừng bước đang chạy", id="ctrl-c"),
+    pytest.param("TERM", 130, "Đang dừng bước đang chạy", id="lenh-kill"),
+])
+def test_can_gat_buoc_bi_treo_thi_dung_han_no_nha_khoa_roi_chay_lai_la_xong(tmp_path, tin_hieu, ma, cau, treo, backend):
+    """Bước treo ở đây có một tiến trình cháu lì với TERM và còn giữ khoá, như Compose 5.3.1 bị ngắt lúc đang vẽ tiến độ."""
+    may, flock = _MayCanGat(tmp_path, "false"), shutil.which("flock")
+    may.dat_han(STEP_LIMIT=500 if tin_hieu else 3, STEP_GRACE=3)
+    kq = may.gat("on", TREO=treo, KHOA_THAT=flock, TIN_HIEU=tin_hieu)
+    assert subprocess.run([flock, "-n", str(tmp_path / "khoa"), "true"]).returncode == 0, "script đã thoát mà bước của nó còn giữ khoá"
+    assert kq.returncode == ma and "ĐẠT" not in kq.stdout and cau in kq.stderr, kq.stdout + kq.stderr
+    assert f": backend {backend}, nginx mở. " in kq.stderr.splitlines()[-1], kq.stderr
+    may.dat(may.gat("on", KHOA_THAT=flock), "on")
+
+
+@pytest.mark.skipif(shutil.which("flock") is None, reason="cần `flock` thật")
+def test_can_gat_ctrl_c_giet_ca_tee_thi_van_dung_han_buoc_dang_chay(tmp_path):
+    """Gạt cần có `| tee` ở sau: Ctrl-C giết cả `tee`, nên câu báo đầu tiên của script không còn ai đọc. Chết ở đúng câu ấy là bỏ lại bước đang chạy."""
+    may, flock = _MayCanGat(tmp_path, "false"), shutil.which("flock")
+    may.dat_han(STEP_LIMIT=500, STEP_GRACE=3)
+    kq = may.gat("on", noi_in="> >(true) 2>&1", TREO=" up -d ", KHOA_THAT=flock, TIN_HIEU="INT")
+    assert subprocess.run([flock, "-n", str(tmp_path / "khoa"), "true"]).returncode == 0, "script đã thoát mà bước của nó còn giữ khoá"
+    assert kq.returncode == 130, kq.returncode
+    may.dat(may.gat("on", KHOA_THAT=flock), "on")
+
+
+@pytest.mark.skipif(shutil.which("flock") is None, reason="cần `flock` thật")
+@pytest.mark.parametrize("treo, nginx", [(" up -d ", "mở"), ("nginx-apply ", "đóng")], ids=["dung-lai-backend", "ap-nginx"])
+def test_can_gat_rot_mang_thi_lam_not_buoc_dang_chay_roi_nha_khoa(tmp_path, treo, nginx):
+    """Rớt mạng thì không còn ai ngồi đó để chạy lại ngay: ngắt giữa lúc thay container là backend nằm im tới lúc có người vào. Bước ấy phải chạy xong,
+    còn tiến trình cháu lì với TERM mà nó bỏ sót thì không được ở lại giữ khoá."""
+    may, flock = _MayCanGat(tmp_path, "false"), shutil.which("flock")
+    kq = may.gat("on", TREO=treo, KHOA_THAT=flock, TIN_HIEU="HUP")
+    assert subprocess.run([flock, "-n", str(tmp_path / "khoa"), "true"]).returncode == 0, "script đã thoát mà bước của nó còn giữ khoá"
+    assert kq.returncode == 129 and f": backend đóng, nginx {nginx}. " in kq.stderr.splitlines()[-1], f"bước đang chạy bị ngắt ngang:\n{kq.stdout}{kq.stderr}"
+    may.dat(may.gat("on", KHOA_THAT=flock), "on")
+
+
+@_bo_qua_neu_khong_chay_duoc_bash
+def test_can_gat_khong_giet_tien_trinh_cua_luot_khac(tmp_path):
+    """Mỗi bước xong là dọn mọi tiến trình mang số của lượt này. Số ấy nằm gọn trong số của một lượt khác (123 và 1230) thì cũng không được khớp."""
+    may = _MayCanGat(tmp_path, "false")
+    may.dat(may.gat("on", LUOT_KHAC="1"), "on")
+    assert subprocess.run([_BASH, "-c", 'kill "$(< luot-khac)"'], cwd=str(tmp_path)).returncode == 0, "đã giết tiến trình của một lượt khác"
+
+
+_HTTP_KHONG_RO = "nginx: POST /api/admissions -> không rõ (HTTP %s), phải mở"
+
+
+@_bo_qua_neu_khong_chay_duoc_bash
+@pytest.mark.parametrize("lenh, bien, dong_sai", [
+    pytest.param("on", {"UP": "khong-doi"}, {"backend: POST /api/admissions -> mở, phải đóng"}, id="chi-nginx-dong"),
+    pytest.param("on", {"APPLY": "khong-doi"}, {"nginx: POST /api/admissions -> mở, phải đóng"}, id="chi-backend-dong"),
+    pytest.param("off", {"UP": "khong-doi"}, {"backend: POST /api/admissions -> đóng, phải mở"}, id="mo-bang-backend-con-dong"),
+    pytest.param("off", {"APPLY": "khong-doi"}, {"nginx: POST /api/admissions -> đóng, phải mở"}, id="mo-bang-nginx-con-dong"),
+    pytest.param("on", {"MAU_backend": "^/api/admissions"},
+                 {"backend: POST /api/v2/admissions/1/choices -> mở, phải đóng", "backend: POST /api/v2/admin/rounds/1/extend -> mở, phải đóng"},
+                 id="backend-chi-dong-v1"),
+    pytest.param("on", {"MAU_nginx": "^/api/(v2/)?admissions"}, {"nginx: POST /api/v2/admin/rounds/1/extend -> mở, phải đóng"},
+                 id="nginx-sot-mot-tien-to"),
+    pytest.param("on", {"MAU_nginx": "^/api/"},
+                 {"nginx: POST /api/v2/admin/casbin/reload -> đóng, phải mở", "nginx: POST /api/payments -> đóng, phải mở"}, id="nginx-dong-qua-tay"),
+    pytest.param("on", {"CHAN_CA_DOC": "1"},
+                 {"backend: GET /api/admissions -> đóng, phải mở", "nginx: GET /api/admissions -> đóng, phải mở"}, id="chan-ca-doc"),
+    pytest.param("on", {"UP": "chet"}, {"backend: POST /api/admissions -> không rõ (không trả lời), phải đóng",
+                                        "nginx: GET /api/admissions -> không rõ (HTTP 502), phải mở"}, id="backend-chet"),
+    pytest.param("off", {"UP": "chet"}, {"backend: POST /api/admissions -> không rõ (không trả lời), phải mở", _HTTP_KHONG_RO % 502},
+                 id="mo-bang-backend-chet"),
+    pytest.param("off", {"LOP_GIUA": "<h1>503 Service Temporarily Unavailable</h1>503"}, {_HTTP_KHONG_RO % 503}, id="503-khong-phai-cua-can-gat"),
+    pytest.param("off", {"LOP_GIUA": "<h1>301 Moved Permanently</h1>301"}, {_HTTP_KHONG_RO % 301}, id="lop-giua-chuyen-huong"),
+    pytest.param("off", {"LOP_GIUA": "<h1>403 Forbidden</h1>403"}, {_HTTP_KHONG_RO % 403}, id="lop-giua-chan"),
+    pytest.param("off", {"LOP_GIUA": '{"detail":"Blocked"}403'}, {_HTTP_KHONG_RO % 403}, id="lop-giua-tra-cung-ma-voi-backend"),
+    pytest.param("on", {"BACKEND_DAP": '{"detail":"Redis is unavailable"}503'},
+                 {"backend: POST /api/admissions -> không rõ (HTTP 503), phải đóng", "nginx: GET /api/admissions -> không rõ (HTTP 503), phải mở"},
+                 id="backend-503-vi-ly-do-khac"),
+    pytest.param("off", {"LOP_GIUA": "000", "BACKEND_DAP": "000"},
+                 {"backend: POST /api/admissions -> không rõ (HTTP 000), phải mở", _HTTP_KHONG_RO % "000"}, id="ca-hai-khong-noi-duoc"),
+])
+def test_can_gat_mot_tang_khong_dung_thi_khong_bao_dat(tmp_path, lenh, bien, dong_sai):
+    """Hai tầng cùng trả 503 nên một tầng đóng che được tầng kia, còn mã 3xx, 4xx thì một lớp đứng giữa cũng trả được. Mọi lệnh áp ở đây đều trả 0: chỉ
+    phép đo mới thấy tầng nào sai."""
+    kq = _MayCanGat(tmp_path, "true" if lenh == "off" else "false").gat(lenh, **bien)
+    ra = kq.stdout.splitlines()
+    assert kq.returncode == 1 and "ĐẠT" not in kq.stdout and "DỪNG: có dòng khác với điều phải có" in kq.stderr, kq.stdout + kq.stderr
+    assert dong_sai <= set(ra), f"không chỉ ra đúng tầng sai: {dong_sai - set(ra)}\n{kq.stdout}"
+    sai = {d for d in ra if (m := re.fullmatch(r"(?:backend|nginx): .* -> (.*), phải (.*)", d)) and m[1] != m[2]}
+    assert {d.split(":")[0] for d in sai} == {d.split(":")[0] for d in dong_sai}, f"báo sai cả tầng đang đúng:\n{kq.stdout}"
+
+
+def test_than_loi_cua_backend_khong_doi_theo_lan_goi():
+    """Cần gạt chỉ nói nginx `mở` khi từ ngoài nhận về đúng từng byte lời đáp của backend. Thêm mã lượt gọi hay giờ vào thân lỗi thì hai lần gọi không bao giờ
+    trùng nhau, và cần gạt không bao giờ báo xong."""
+    def cac_than(nut: ast.AST) -> list[ast.Dict]:
+        return [k.value for n in ast.walk(nut) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "JSONResponse"
+                for k in n.keywords if k.arg == "content"]
+
+    csrf, xu_ly = (ast.parse(_doc(_GOC / "Backend_FastAPI" / "app" / "middleware" / ten)) for ten in ("csrf.py", "exception_handlers.py"))
+    # Chưa đăng nhập thì mọi POST của script dừng ở lớp chống giả mạo yêu cầu, còn GET thì nhận 401 dựng từ HTTPException.
+    assert len(cac_than(csrf)) == 5 and all(isinstance(v, ast.Constant) for c in cac_than(csrf) for v in c.values), "thân lỗi của csrf.py phải là hằng"
+    ham = next(n for n in ast.walk(xu_ly) if isinstance(n, ast.AsyncFunctionDef) and n.name == "http_exception_handler")
+    assert [[k.value for k in c.keys] for c in cac_than(ham)] == [["detail", "error_code"]], "thân của HTTPException có thêm trường"
+
+
+def _dong_lay_khoa(van_ban: str) -> list[str]:
+    return [d.strip() for d in van_ban.splitlines() if "exec 9>>/run/lock/qlts-deploy.lock" in d]
+
+
+def test_so_van_hanh_gat_can_bang_dung_mot_lenh():
+    """Khối lệnh dài chép vào cửa sổ là chỗ lỗi cứ mọc lại: biến chỉ sống trong cửa sổ ấy, và tệp cờ bị sửa tay ngoài khoá."""
+    so = _doc(_RUNBOOK)
+    muc = {ten: so.split(f"\n### {ten}. ", 1)[1].split("\n### ", 1)[0] for ten in ("6.1", "6.1b", "7.2")}
+    lenh = {ten: [d for _, _, d in _lenh_trong_khoi(chu) if "admission-freeze.sh" in d] for ten, chu in muc.items()}
+    ghi_chu = {d.split(" #")[0].strip() for d in lenh["6.1b"]}
+    assert ghi_chu == {"bash scripts/admission-freeze.sh on", "bash scripts/admission-freeze.sh off"}, lenh["6.1b"]
+    for gio, chieu, ket in (("T+0:15", "on", "đóng"), ("T+4:45", "off", "mở")):
+        buoc = muc["7.2"].split(f"\n{gio} ", 1)[1].split("\nT+", 1)[0]
+        assert f"\n           bash scripts/admission-freeze.sh {chieu}\n" in buoc and f'"ĐẠT: cả backend lẫn nginx đều đang {ket}"' in buoc, buoc
+        assert "docker" not in buoc and "nginx-apply" not in buoc, f"{gio}: còn chép khối lệnh cũ\n{buoc}"
+    for ten, chu in muc.items():
+        assert not re.search(r"ADMISSION_FROZEN=(true|false)", chu), f"§{ten} còn bảo sửa tay cờ đóng băng"
+    o_7_2, cua_script = _dong_lay_khoa(muc["7.2"]), _dong_lay_khoa(_doc(_GAT_CAN))
+    assert len(o_7_2) == len(cua_script) == 1, f"T+3:15 và script, mỗi nơi lấy khoá đúng một lần: {o_7_2} {cua_script}"
+    khac = set(_dong_lay_khoa(so)) - set(cua_script)
+    assert not khac, f"mọi nơi trong sổ phải lấy khoá bằng đúng dòng của script: {khac}"
+
+
+def test_so_van_hanh_chi_sua_tep_env_sau_khi_da_giu_khoa():
+    """Một lượt deploy đang chạy đã nạp tệp ấy cho nginx từ trước, còn backend nó dựng thì đọc tệp vừa sửa: hai tầng lên với hai giá
+    trị khác nhau."""
+    so = _doc(_RUNBOOK)
+    xoay_khoa = so.split("\n**Xoay khoá**", 1)[1].split("\n**Hậu kiểm**", 1)[0]
+    dung_lai = so.split("\nT+3:15 ", 1)[1].split("\nT+", 1)[0]
+    for muc, sua in ((xoay_khoa, "mv .env.production.tmp .env.production"), (dung_lai, "RUN_CASBIN_LOAD_ON_STARTUP=true")):
+        assert len(_dong_lay_khoa(muc)) == 1 and muc.index("exec 9>>") < muc.index(sua), muc
+
+
+def test_muc_6_1b_nhac_dung_loi_script_in_ra():
+    """Câu trong sổ khác câu script in ra thì người trực dò không thấy, đúng lúc cần nhất."""
+    muc = _doc(_RUNBOOK).split("\n### 6.1b. ", 1)[1].split("\n**Vì sao các lệnh quen thuộc", 1)[0]
+    cau = re.findall(r"`([^`]+)`", muc.split("**Đọc kết quả:**", 1)[1])
+    may = _doc(_GAT_CAN).replace("$WANT", "đóng") + _doc(_GOC / "scripts" / "nginx-apply.sh")
+    ngoai = {"build nginx", "deploy.sh", "nginx/", "export", "docker image rm <tag>", "qlts-nginx:truoc-ghim-<giờ>", "to-new", "to-old", _PHA_NIEM,
+             "fuser -v /run/lock/qlts-deploy.lock"}
+    assert ngoai <= set(cau) and "qlts-nginx:truoc-ghim-" in may, cau
+    la = {c for c in set(cau) - ngoai if c not in may}
+    assert not la, f"sổ nhắc những câu không script nào in ra: {la}"
+    chi_sang = re.search(r'theo mục \\"(.+?)\\" của RUNBOOK §6.1b', may)
+    assert chi_sang and f"\n**{chi_sang[1]}** " in muc, "script chỉ sang một mục không có trong sổ"
+    han = {ten: int(giay) for ten, giay in re.findall(r"(?m)^(\w+_(?:LIMIT|GRACE))=(\d+)", _doc(_GAT_CAN))}
+    # Một lượt đo hỏi Docker một câu (thêm 5 giây từ TERM tới KILL), rồi hỏi từ ngoài một câu tối đa 20 giây.
+    do = int(re.search(r"Đang đo từng tầng, tối đa (\d+) giây", may)[1])
+    assert do >= han["DOCKER_LIMIT"] + 5 + 20
+    # Rớt mạng thì khoá chỉ nhả sau khi bước đang chạy tới hạn của nó, bị giết hẳn, rồi đo thêm một lượt: sổ làm tròn lên.
+    rot_mang = -(-(han["STEP_LIMIT"] + han["STEP_GRACE"] + do) // 60)
+    phut = [han["DOCKER_LIMIT"] // 60, han["STEP_LIMIT"] // 60, rot_mang, rot_mang]
+    assert [int(so) for so in re.findall(r"(\d+) phút", muc)] == phut, "số phút trong sổ khác hạn của script"
+    assert len(set(cau) - ngoai) >= 6, cau
 
 
 def test_moi_loi_goi_nginx_apply_deu_co_build_nginx_dung_truoc():
