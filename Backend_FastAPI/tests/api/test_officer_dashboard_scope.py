@@ -20,7 +20,7 @@ from types import SimpleNamespace
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.core.deps import get_lead_visibility
 from app.database import AsyncSessionLocal
@@ -1443,6 +1443,15 @@ DANH_SACH = [
     ("transitions", "enrollments_monthly"),
     ("cohorts", "new_lead_conversion"),
 ]
+# Sáu nhóm của Việc ưu tiên: khâu của trạng thái, giờ hẹn tính từ lúc xem, đã ai liên hệ chưa.
+NHOM_VIEC = [
+    pytest.param("consultation", timedelta(hours=-1), True, id="hen_da_toi_gio"),
+    pytest.param("consultation", None, False, id="chua_ai_lien_he"),
+    pytest.param("consultation", timedelta(minutes=1), True, id="hen_con_hom_nay"),
+    pytest.param("consultation", None, True, id="dang_tu_van"),
+    pytest.param("admission", None, True, id="khau_ho_so"),
+    pytest.param("fee", None, True, id="khau_hoc_phi"),
+]
 
 
 @pytest_asyncio.fixture
@@ -1538,7 +1547,30 @@ def _ids(rows) -> list[int]:
 
 class TestLeadLeftInFormerUnit:
 
-    async def test_viec_uu_tien_chi_co_lead_mo_duoc(self, client, moved_officer):
+    @pytest.mark.parametrize("khau, hen, da_lien_he", NHOM_VIEC)
+    async def test_viec_uu_tien_chi_co_lead_mo_duoc(
+        self, client, moved_officer, khau, hen, da_lien_he
+    ):
+        """Mỗi ca đưa mọi lead đang mở vào một nhóm. Trong nhóm, 12 lead đơn vị cũ xếp trước
+        và nhiều hơn 10 chỗ, nên nhóm ấy thôi lọc hay lọc sau khi cắt thì đều đỏ."""
+        luc = datetime.now(timezone.utc)
+        async with AsyncSessionLocal() as session:
+            async with session.begin():
+                await session.execute(
+                    update(models.ConsultationStatus)
+                    .where(models.ConsultationStatus.id == "status_a1")
+                    .values(phase=khau)
+                )
+                await session.execute(
+                    update(models.Lead)
+                    .where(models.Lead.consultation_status_id == "status_a1")
+                    .values(
+                        next_activity_at=luc + hen if hen else None,
+                        last_consultation_at=GIO_HEN if da_lien_he else None,
+                        assigned_at=GIO_HEN,
+                    )
+                )
+
         trang = await _get_ok(client, moved_officer.quan_ly, "dashboard")
         assert sorted(_ids(trang["priority_actions"])) == sorted(
             moved_officer.chon("thay", con_mo=True)
