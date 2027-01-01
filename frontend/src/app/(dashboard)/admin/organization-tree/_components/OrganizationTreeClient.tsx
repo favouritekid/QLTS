@@ -118,10 +118,10 @@ export function OrganizationTreeClient({ initialData }: OrganizationTreeClientPr
                 )}
 
                 <div className="font-medium">Số chương trình trực thuộc:</div>
-                <div>{selectedNode.stats.direct_programs}</div>
+                <div>{selectedNode.stats.direct_majors}</div>
 
                 <div className="font-medium">Tổng số chương trình (bao gồm con):</div>
-                <div>{selectedNode.stats.total_programs}</div>
+                <div>{selectedNode.stats.total_majors}</div>
 
                 {selectedNode.stats.total_admission_quota && (
                   <>
