@@ -11,7 +11,7 @@ import structlog
 from sqlalchemy import case, func, or_, select  # ✅ SỬA LỖI: Thêm 'desc' vào import và xóa comment
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm.attributes import set_committed_value
 
 from .. import models, schemas
 from ..config import settings
@@ -81,35 +81,100 @@ def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
     return None if dt is None else ensure_aware(dt)
 
 
-def _pick_active_appointment_id(
-    consultations: List[models.Consultation],
-) -> Optional[int]:
-    """ID hẹn PENDING SỚM NHẤT (MIN scheduled_at) — cuộc DUY NHẤT được Dời/Hủy.
-    Pending = còn sống (deleted_at None) + có ``scheduled_at`` + status non-final +
-    KHÔNG phải cancel (sts19). Tie-break ``(consultation_date, id)`` khớp
-    ``next_activity_at`` / ``_earliest_pending_scheduled`` (đều MIN).
+def _is_same_appointment_time(
+    old: Optional[datetime], new: Optional[datetime]
+) -> bool:
+    """Hai giờ hẹn là MỘT: cùng trống, hoặc cùng phút.
 
-    NGUỒN DUY NHẤT của 'active appointment' — dùng chung bởi ``get_lead_timeline``
-    (cờ ``can_reschedule``) VÀ ``update_consultation`` (gate miễn cửa sổ 24h #6) →
-    cờ FE và guard KHÔNG drift. YÊU CẦU ``consultation_status`` đã eager-load."""
+    Người dùng chỉ thấy và chỉ chọn được tới phút, còn "30 phút nữa" lưu giờ lẻ giây. So kỹ hơn thì chọn
+    lại đúng 11:37 đang hiện cũng thành dời hẹn 11:37:42, và khách bị nhắc lần hai. Đừng đo khoảng cách:
+    11:37:59 và 11:38 cách một giây mà là hai giờ khác nhau trên màn hình."""
+    old, new = (dt and _as_utc(dt).replace(second=0, microsecond=0) for dt in (old, new))
+    return old == new
+
+
+async def _log_appointment_change(
+    db: AsyncSession,
+    lead: models.Lead,
+    consultation_id: int,
+    old: Optional[datetime],
+    new: Optional[datetime],
+    actor: models.User,
+    reason: str,
+) -> None:
+    """Ghi lần đổi giờ hẹn vào lịch sử của LEAD: tab lịch sử chỉ đọc nhật ký mang tên Lead."""
+    await audit_service.log_changes(
+        db,
+        entity_type="Lead",
+        entity_id=lead.id,
+        action="updated",
+        changes={"scheduled_at": {"old": old, "new": new}},
+        actor_user_id=actor.id,
+        reason=f"{reason} (lượt tư vấn #{consultation_id})",
+    )
+
+
+async def _drop_revived_appointments(
+    db: AsyncSession,
+    repo: LeadRepository,
+    lead: models.Lead,
+    cancelled: models.Consultation,
+    now: datetime,
+    actor: models.User,
+) -> None:
+    """Bỏ luôn các hẹn cũ hơn vừa sống lại vì hẹn ``cancelled`` bị huỷ.
+
+    Đặt hẹn A, gọi sớm không gặp rồi đặt hẹn B: A hết hiệu lực CHỈ vì B có giờ. Huỷ B mà để yên thì
+    A sống lại, khách bị nhắc đúng cái hẹn cán bộ tưởng đã huỷ.
+
+    Chỉ gọi khi bấm Huỷ. Bỏ giờ trong hộp thoại Sửa (đặt nhầm) hay xoá hẳn lượt B thì A sống lại là
+    đúng. Mỗi vòng bỏ giờ của một lượt nên vòng lặp chắc chắn dừng."""
+    cancelled_order = (cancelled.consultation_date, cancelled.id)
+    while True:
+        revived = next(
+            (
+                appointment
+                for appointment in await repo.get_open_appointments(lead.id, now)
+                if (appointment.consultation_date, appointment.id) < cancelled_order
+            ),
+            None,
+        )
+        if revived is None:
+            return
+        earlier = await db.get(
+            models.Consultation, revived.id, populate_existing=True
+        )
+        earlier.scheduled_at = None
+        await _log_appointment_change(
+            db, lead, revived.id, revived.scheduled_at, None, actor,
+            reason="Bỏ lịch hẹn cũ khi huỷ lịch hẹn mới hơn",
+        )
+        await db.flush()
+
+
+_APPOINTMENT_NOT_REMINDED_MESSAGE = (
+    "Sau lượt này đã có lượt ghi mới hơn nên giờ hẹn đặt ở đây sẽ không được nhắc. "
+    "Vui lòng ghi một lượt tư vấn mới rồi đặt giờ hẹn ở lượt đó."
+)
+
+
+async def _ensure_appointment_is_open(
+    repo: LeadRepository,
+    consultation: models.Consultation,
+    status: Optional[models.ConsultationStatus],
+    now: datetime,
+) -> None:
+    """Đặt giờ ở lượt mà sau nó đã nói chuyện được hoặc đã có hẹn khác: giờ ấy không bao giờ được nhắc,
+    lưu im lặng là người đặt tưởng đã có hẹn. Gọi sau khi đã ghi lượt ấy xuống CSDL.
+
+    Kết quả kết thúc hoặc "đã huỷ hẹn" thì vốn không ai chờ nhắc, không báo."""
     from app.services.phase_manager import CANCELLED_FOLLOWUP_STATUS_IDS
 
-    pending = [
-        c
-        for c in consultations
-        if c.deleted_at is None
-        and c.scheduled_at is not None
-        and not (
-            c.consultation_status is not None and c.consultation_status.is_final
-        )
-        and c.consultation_status_id not in CANCELLED_FOLLOWUP_STATUS_IDS
-    ]
-    if not pending:
-        return None
-    return min(
-        pending,
-        key=lambda c: (_as_utc(c.scheduled_at), _as_utc(c.consultation_date), c.id),
-    ).id
+    if status is None or status.is_final or status.id in CANCELLED_FOLLOWUP_STATUS_IDS:
+        return
+    open_appointments = await repo.get_open_appointments(consultation.lead_id, now)
+    if consultation.id not in {appointment.id for appointment in open_appointments}:
+        raise BadRequest(detail=_APPOINTMENT_NOT_REMINDED_MESSAGE)
 
 
 def _handle_lead_integrity_error(exc: IntegrityError) -> None:
@@ -259,19 +324,11 @@ async def update_lead_next_activity(
     lead_id: int
 ) -> None:
     """
-    Cập nhật lead.next_activity_at = MIN(scheduled_at) của hẹn còn pending.
+    Cập nhật lead.next_activity_at = giờ của hẹn còn hiệu lực, NULL nếu không có.
 
     Delegate sang LeadRepository.update_next_activity (dùng chung helper
-    _earliest_pending_scheduled với cache service → một nguồn sự thật).
-
-    Logic thực tế:
-    - MIN(scheduled_at) trong consultations WHERE:
-      - lead_id = lead_id
-      - consultation pending: ConsultationStatus non-final AND non-universal
-      - scheduled_at IS NOT NULL, chưa soft-delete
-    - KHÔNG filter theo thời gian (mốc quá khứ vẫn tính — chỉ là quá hạn)
-    - KHÔNG dùng reminder_sent
-    - Set lead.next_activity_at = giá trị tìm được (hoặc NULL nếu không có)
+    _earliest_pending_scheduled với cache service → một nguồn sự thật). Hẹn nào còn
+    hiệu lực: ``open_appointment_condition``. KHÔNG dùng reminder_sent.
 
     Args:
         db: Database session
@@ -2282,13 +2339,19 @@ async def add_consultation(
             # Lưu trạng thái Lead cũ
             old_state = _get_current_lead_state(lead)
 
-            # ✅ LOSS REASON VALIDATION: Require loss_reason_code for final negative status
             # Validate BEFORE mutating lead/consultation state
-            if new_status.is_final and new_status.outcome_type == "negative":
-                if not data.loss_reason_code:
-                    raise BadRequest(
-                        detail="Vui lòng chọn lý do không tiếp tục (loss_reason_code) khi chuyển sang trạng thái cuối cùng."
-                    )
+            pipeline_service.ensure_loss_reason(new_status, data.loss_reason_code)
+            if data.keep_appointment:
+                # Hỏi luật hẹn ngay dưới khoá, không tin giờ lưu sẵn trên lead: giờ ấy chỉ tính lại khi
+                # lead được ghi hoặc lúc sang ngày, nên có thể là của một hẹn đã hết.
+                open_appointments = await repo.get_open_appointments(
+                    lead_id, await repo.get_db_clock()
+                )
+                kept_at = open_appointments[0].scheduled_at if open_appointments else None
+                if not _is_same_appointment_time(kept_at, data.scheduled_at):
+                    raise ConflictError(detail=_KEPT_APPOINTMENT_CHANGED_MESSAGE)
+                # Chép giờ ĐANG LƯU, không ghi giờ màn hình gửi lên: giữ hẹn thì hẹn không xê dịch chút nào.
+                data = data.model_copy(update={"scheduled_at": kept_at})
 
             # ✅ TERMINAL STATUS GUARD (Issue #3) - Using check result from earlier
             # skip_status_update flag was set by check_terminal_status_guard() above
@@ -2348,8 +2411,11 @@ async def add_consultation(
 
             # Chuẩn bị dữ liệu để tạo Consultation
             # Exclude: status_id (mapped), consultation_date (handled separately)
+            #          keep_appointment (chỉ là điều kiện ghi)
             # Include: loss_reason_code/loss_reason_note (now stored on Consultation)
-            create_consult_data = data.model_dump(exclude={"status_id", "consultation_date"})
+            create_consult_data = data.model_dump(
+                exclude={"status_id", "consultation_date", "keep_appointment"}
+            )
 
             # consultation_date đã tính + chuẩn hoá tz ở trên (B4 will_be_latest).
 
@@ -2393,6 +2459,13 @@ async def add_consultation(
 
             # Flush để lấy ID cho consultation mới (cần cho refresh)
             await db.flush([new_consultation])
+
+            # Ghi bù một lượt cũ kèm giờ hẹn. Giữ hẹn thì khỏi hỏi: hẹn vừa được xét là đang còn, và nó còn
+            # tiếp ở lượt này hoặc ở chính lượt đang giữ nó.
+            if data.scheduled_at is not None and not data.keep_appointment:
+                await _ensure_appointment_is_open(
+                    repo, new_consultation, new_status, await repo.get_db_clock()
+                )
 
             # ✅ LEAD INSIGHTS UPGRADE: Update cached metrics
             # Runs sync within transaction for consistency
@@ -2665,7 +2738,8 @@ async def get_lead_timeline(
 
     Nhóm 4: khi có ``current_user``, mỗi consultation được gắn cờ quyền
     (can_edit / can_delete / can_reschedule + blocker) qua
-    ``compute_consultation_action_permissions`` để FE gate nút THUẦN theo cờ.
+    ``compute_consultation_action_permissions`` để FE gate nút THUẦN theo cờ, và
+    ``is_active_appointment`` để FE tô nổi đúng hẹn còn hiệu lực.
     ``current_user=None`` (vd callsite /insights) → cờ giữ mặc định False."""
 
     # 1. ✅ GỌI HÀM ĐÃ TỐI ƯU HÓA EAGER LOADING (từ dòng 104)
@@ -2693,7 +2767,6 @@ async def get_lead_timeline(
     live_consults = [
         c for c in (lead.consultations or []) if c.deleted_at is None
     ]
-    now = datetime.now(timezone.utc)
     # #2: "latest" để gắn cờ Sửa/Xóa PHẢI loại cuộc system (auto-close/reopen) —
     # khớp get_latest_consultation (đã loại) → officer KHÔNG mất quyền sửa cuộc
     # THẬT của mình sau reopen (cuộc system sts04 không được coi là latest).
@@ -2707,32 +2780,33 @@ async def get_lead_timeline(
         if real_consults
         else None
     )
-    # #5 + review#2 fix#3 + P2: "active appointment" (cuộc được Dời/Hủy) = hẹn
-    # PENDING SỚM NHẤT (MIN scheduled_at), khớp next_activity_at / widget "Nhịp
-    # hẹn". Định nghĩa DÙNG CHUNG với update_consultation (gate miễn 24h) qua
-    # _pick_active_appointment_id → cờ can_reschedule và guard KHÔNG drift.
-    active_appointment_id = _pick_active_appointment_id(live_consults)
-    # #1: hard-terminal (enrolled) 1 query → cờ can_edit/delete/reschedule=False
-    # (khớp hard-block trong update/delete_consultation → hết hiện nút rồi ăn 400).
-    # review#2 cleanup: cờ chỉ được đọc trong compute_consultation_action_permissions,
-    # mà hàm đó no-op (trả {}) khi current_user=None → BỎ query lãng phí ở callsite
-    # /insights (current_user=None).
+    # Chỉ hỏi CSDL khi có người xem: callsite /insights không đọc các cờ này.
+    # - active_appointment_id: CÙNG danh sách với cổng của update_consultation → nút
+    #   Dời / Huỷ và cổng KHÔNG lệch nhau.
+    # - is_hard_terminal (#1, enrolled): khớp hard-block trong update/delete_consultation
+    #   → hết hiện nút rồi ăn 400.
+    now = None
+    active_appointment_id = None
     is_hard_terminal = False
     if current_user is not None:
+        repo = LeadRepository(db)
+        now = await repo.get_db_clock()
+        open_appointments = await repo.get_open_appointments(lead_id, now)
+        if open_appointments:
+            active_appointment_id = open_appointments[0].id
         terminal_guard = await check_terminal_status_guard(db, lead)
         is_hard_terminal = terminal_guard.hard_block
 
     # 3. Xử lý consultations — loss_reason now stored directly on Consultation
     for c in live_consults:
         consult_schema = schemas.Consultation.model_validate(c)
+        consult_schema.is_active_appointment = c.id == active_appointment_id
         flags = compute_consultation_action_permissions(
             c,
             lead,
             current_user,
             is_latest=(c.id == latest_id),
-            is_active_appointment=(
-                c.scheduled_at is not None and c.id == active_appointment_id
-            ),
+            is_active_appointment=consult_schema.is_active_appointment,
             now=now,
             is_hard_terminal=is_hard_terminal,
         )
@@ -2933,6 +3007,17 @@ _UPDATE_BLOCKER_MESSAGES = {
     "expired_24h": "Ngoài giờ không được chỉnh sửa, hãy liên hệ admin hoặc manager để nhờ hỗ trợ.",
     "no_role": "You don't have permission to update consultations.",
 }
+# Người bấm đang nhìn lịch hẹn cũ. Câu chung nói về quyền sửa nội dung nên họ không biết phải làm gì
+# tiếp.
+_STALE_APPOINTMENT_MESSAGE = (
+    "Chưa lưu vì lịch hẹn trên màn hình đã cũ: hẹn vừa được dời, đã bị huỷ hoặc đã có lượt liên hệ "
+    "mới hơn. Vui lòng xem lại lịch hẹn hiện tại rồi thao tác lại. Nếu vẫn thấy giờ cũ, hãy chép phần "
+    "vừa gõ rồi tải lại trang."
+)
+_KEPT_APPOINTMENT_CHANGED_MESSAGE = (
+    "Giờ hẹn bạn chọn giữ không còn nữa: hẹn vừa được dời, bị huỷ hoặc đã có lượt tư vấn mới. "
+    "Vui lòng xem lại lịch hẹn hiện tại của lead rồi lưu lại."
+)
 
 
 async def delete_consultation(
@@ -3336,6 +3421,8 @@ async def update_consultation(
     Permission Rules:
     - Admin: Can update any consultation
     - Officer: Can only update the most recent consultation (prevents breaking consultation chain)
+    - Officer dời / huỷ hẹn CÒN HIỆU LỰC của mình được bất kể 24 giờ và kể cả khi sau nó có lượt
+      gọi hụt (payload chỉ có scheduled_at)
 
     Business Logic:
     - If status_id is changed, update lead's consultation_status_id and pipeline_stage_id
@@ -3364,11 +3451,17 @@ async def update_consultation(
             # trả 404. Tách 2 nhánh (404 vs 400) biến endpoint thành oracle:
             # caller chỉ cần 1 lead hợp lệ của mình rồi dò consultation_id toàn
             # hệ thống (400 = tồn tại, 404 = không).
+            # populate_existing: route đã nạp lượt này TRƯỚC khi ta giữ khoá lead.
+            # Tác vụ nhắc vừa bật reminder_sent trong lúc ta chờ khoá mà bản trong
+            # phiên vẫn là False thì gán False ở dưới bị coi là "không đổi", không
+            # xuống CSDL, và hẹn đã dời không bao giờ được nhắc lại.
             consultation_result = await db.execute(
-                select(models.Consultation).where(
+                select(models.Consultation)
+                .where(
                     models.Consultation.id == consultation_id,
                     models.Consultation.lead_id == lead_id,
                 )
+                .execution_options(populate_existing=True)
             )
             consultation = consultation_result.scalar_one_or_none()
             if not consultation:
@@ -3384,43 +3477,53 @@ async def update_consultation(
             # F1 (#14 helper): cuộc system BẤT BIẾN — chặn trước nhánh role.
             _assert_consultation_mutable(consultation)
 
-            # update_data tính SỚM (trước guard role) để #6 nhận diện "quản lý
-            # lịch hẹn": update CHỈ đụng scheduled_at (dời) và/hoặc status→sts19
-            # (hủy lịch), KHÔNG sửa nội dung (notes/method/loss_reason/duration)
-            # → officer được làm BẤT KỂ 24h. Cửa sổ 24h chỉ chặn sửa NỘI DUNG cuộc
-            # cũ, không chặn quản lý lịch hẹn tương lai.
+            # Một mốc giờ CSDL lấy SAU khi giữ khoá, dùng cho cả luật hẹn lẫn cửa sổ
+            # 24 giờ — cùng nguồn giờ với cờ trong get_lead_timeline.
+            now = await repo.get_db_clock()
             update_data = consultation_in.model_dump(exclude_unset=True)
+            # Giờ hẹn màn hình đang thấy chỉ để so: lấy ra TRƯỚC mọi phép xét "gửi những gì".
+            declares_seen_schedule = "expected_scheduled_at" in update_data
+            seen_scheduled_at = update_data.pop("expected_scheduled_at", None)
             from app.services.phase_manager import CANCELLED_FOLLOWUP_STATUS_IDS
 
-            # review#2 P2: miễn cửa sổ 24h CHỈ khi đây ĐÚNG là hẹn ACTIVE (PENDING
-            # sớm nhất) — dùng CHUNG định nghĩa với cờ can_reschedule qua
-            # _pick_active_appointment_id → guard và cờ FE KHÔNG drift. Nếu không có
-            # check này, một PATCH chỉ {scheduled_at} / {status_id: sts19} qua API
-            # TRỰC TIẾP có thể gắn-lịch/hủy cuộc mới-nhất >24h dù cuộc đó KHÔNG phải
-            # active appt (cờ FE đã ẩn nút) → né cửa sổ 24h. (Chỉ officer bị 24h;
-            # admin/manager within_24h=True nên check này vô hại với họ.)
-            live_consultations = (
-                await db.execute(
-                    select(models.Consultation)
-                    .options(
-                        selectinload(models.Consultation.consultation_status)
-                    )
-                    .where(
-                        models.Consultation.lead_id == lead_id,
-                        models.Consultation.deleted_at.is_(None),
-                    )
-                )
-            ).scalars().all()
-            is_active_appointment = (
-                consultation.id
-                == _pick_active_appointment_id(live_consultations)
-            )
+            # Tab chưa tải lại còn huỷ kiểu cũ: vừa ghi đè kết quả thành "Đã hủy lịch
+            # hẹn" vừa bỏ giờ. Hiểu là chỉ bỏ giờ, LUÔN như vậy kể cả khi lượt đã trống
+            # giờ: người khác vừa huỷ mà tab cũ bấm Huỷ lần nữa thì không được ghi đè
+            # kết quả rồi xoá luôn lý do từ chối. Gửi MỘT MÌNH status_id vẫn là đổi
+            # kết quả thật.
+            if (
+                set(update_data) == {"status_id", "scheduled_at"}
+                and update_data["status_id"] in CANCELLED_FOLLOWUP_STATUS_IDS
+                and update_data["scheduled_at"] is None
+            ):
+                update_data = {"scheduled_at": None}
+
+            # Nút Dời / Huỷ chỉ gửi giờ hẹn; hộp thoại Sửa luôn gửi kèm ghi chú. Tính
+            # TRƯỚC khi bỏ giờ không đổi ở dưới: mở Dời rồi bấm Lưu mà không đổi giờ
+            # vẫn là quản lý lịch hẹn, không phải sửa nội dung.
+            is_appointment_only = set(update_data) == {"scheduled_at"}
+            is_cancel = is_appointment_only and update_data["scheduled_at"] is None
+
+            old_scheduled_at = consultation.scheduled_at
+            if "scheduled_at" in update_data:
+                if _is_same_appointment_time(
+                    old_scheduled_at, update_data["scheduled_at"]
+                ):
+                    del update_data["scheduled_at"]
+                else:
+                    update_data["scheduled_at"] = _as_utc(update_data["scheduled_at"])
+            is_schedule_changed = "scheduled_at" in update_data
+
+            # Officer dời / huỷ được hẹn CÒN HIỆU LỰC của mình bất kể 24 giờ (cửa sổ ấy
+            # chỉ chặn sửa NỘI DUNG cũ) và kể cả khi nó không nằm ở lượt mới nhất (đặt
+            # hẹn, gọi sớm, không gặp). Phải ĐÚNG là hẹn đứng đầu danh sách dùng chung
+            # với cờ can_reschedule → nút và cổng KHÔNG lệch; nếu không, gửi thẳng
+            # {scheduled_at} qua API là né được cửa sổ 24 giờ ở lượt không phải hẹn.
+            open_appointments = await repo.get_open_appointments(lead_id, now)
             is_appointment_mgmt = (
-                bool(update_data)
-                and set(update_data.keys()) <= {"scheduled_at", "status_id"}
-                and update_data.get("status_id")
-                in (None, *CANCELLED_FOLLOWUP_STATUS_IDS)
-                and is_active_appointment
+                is_appointment_only
+                and bool(open_appointments)
+                and open_appointments[0].id == consultation_id
             )
 
             # ✅ Single check for latest consultation (anti-TOCTOU).
@@ -3444,28 +3547,45 @@ async def update_consultation(
             )
 
             # Kiểm tra quyền qua predicate CHUNG (#11) — cờ FE (compute_...) &
-            # guard KHÔNG drift. #6: is_appointment_mgmt → officer bỏ cửa sổ 24h.
+            # guard KHÔNG drift. is_appointment_mgmt → officer bỏ cả cửa sổ 24h lẫn
+            # điều kiện "lượt mới nhất".
             # hard-terminal (enrolled) xử lý riêng ở nhánh status_id bên dưới (khớp:
             # note-only edit KHÔNG bị terminal chặn) → truyền False ở đây.
             if current_user.role == UserRole.OFFICER:
-                within_24h = _consultation_within_24h(
-                    consultation, datetime.now(timezone.utc)
-                )
+                within_24h = _consultation_within_24h(consultation, now)
             else:
                 within_24h = True  # bỏ qua cho admin/manager
             allowed, blocker = _consultation_mutation_verdict(
                 consultation, lead, current_user,
                 is_latest=bool(is_latest_consultation),
                 within_24h=within_24h,
+                check_latest=not is_appointment_mgmt,
                 check_24h=not is_appointment_mgmt,
                 is_hard_terminal=False,
             )
             if not allowed:
+                if is_appointment_only and blocker in ("not_latest", "expired_24h"):
+                    raise PermissionDeniedError(detail=_STALE_APPOINTMENT_MESSAGE)
                 raise PermissionDeniedError(
                     detail=_UPDATE_BLOCKER_MESSAGES.get(
                         blocker, "You don't have permission to update consultations."
                     )
                 )
+
+            # Quản lý không bị xét "lượt mới nhất" nên tới được đây với một hẹn vừa bị hẹn khác
+            # thay (hộp xác nhận mở từ trước). Báo đã huỷ thì sai: khách vẫn được nhắc theo hẹn kia.
+            if is_cancel and open_appointments and not is_appointment_mgmt:
+                raise PermissionDeniedError(detail=_STALE_APPOINTMENT_MESSAGE)
+
+            # Người khác đã đổi giờ hẹn từ lúc màn hình được tải: ghi đè là đặt lại cái hẹn vừa bị huỷ,
+            # hoặc kéo lùi / huỷ nhầm cái hẹn vừa dời. Tab chưa tải lại không gửi giờ nó đang thấy nên chỉ
+            # chặn được ca nặng nhất: đặt giờ vào lượt đang không có hẹn (khách sẽ được nhắc theo hẹn đã huỷ).
+            if is_schedule_changed and (
+                not _is_same_appointment_time(old_scheduled_at, seen_scheduled_at)
+                if declares_seen_schedule
+                else old_scheduled_at is None
+            ):
+                raise ConflictError(detail=_STALE_APPOINTMENT_MESSAGE)
 
             # review#2 fix#5: hard-terminal (enrolled) chặn MỌI sửa đổi cuộc (đối
             # xứng delete_consultation + khớp cờ compute_...(is_hard_terminal) chặn
@@ -3654,11 +3774,33 @@ async def update_consultation(
                     else:
                         consultation.loss_reason_note = None
 
-                if effective_status and effective_status.is_final and effective_status.outcome_type == "negative":
-                    if not consultation.loss_reason_code:
-                        raise BadRequest(
-                            detail="Vui lòng chọn lý do không tiếp tục (loss_reason_code) khi chuyển sang trạng thái cuối cùng."
-                        )
+                # So giá trị trước / sau, KHÔNG xét "có gửi hay không": màn sửa gửi kèm lý do đang có.
+                # Lượt từ chối cũ thiếu lý do (hoặc mang mã lạ) vẫn sửa được ghi chú, dời được hẹn.
+                if effective_status and (
+                    consultation.consultation_status_id != old_consultation_status_id
+                    or consultation.loss_reason_code != current_loss_reason_code
+                ):
+                    pipeline_service.ensure_loss_reason(
+                        effective_status, consultation.loss_reason_code
+                    )
+
+            if is_schedule_changed:
+                new_scheduled_at = update_data["scheduled_at"]
+                if new_scheduled_at is not None:
+                    # Giờ mới phải được nhắc, kể cả khi giờ cũ đã nhắc rồi.
+                    consultation.reminder_sent = False
+                if new_scheduled_at is None:
+                    appointment_reason = (
+                        "Huỷ lịch hẹn" if is_cancel else "Bỏ giờ hẹn khi sửa lượt tư vấn"
+                    )
+                elif old_scheduled_at is None:
+                    appointment_reason = "Đặt lịch hẹn"
+                else:
+                    appointment_reason = "Dời lịch hẹn"
+                await _log_appointment_change(
+                    db, lead, consultation_id, old_scheduled_at, new_scheduled_at,
+                    current_user, reason=appointment_reason,
+                )
 
             db.add(consultation)
 
@@ -3681,7 +3823,14 @@ async def update_consultation(
 
             # Flush to get changes ready (commit handled by begin_nested context)
             await db.flush()
-            
+
+            if is_schedule_changed and is_cancel:
+                await _drop_revived_appointments(
+                    db, repo, lead, consultation, now, current_user
+                )
+            elif is_schedule_changed and update_data["scheduled_at"] is not None:
+                await _ensure_appointment_is_open(repo, consultation, effective_status, now)
+
             # ✅ FIX MissingGreenlet: Re-query with eager loading for nested relationships
             # db.refresh() cannot load nested relationships like consultation_status.stage
             # ✅ ARCHITECTURE FIX: Use Repository instead of direct query
@@ -5750,6 +5899,7 @@ def _consultation_mutation_verdict(
     within_24h: bool,
     check_24h: bool,
     is_hard_terminal: bool,
+    check_latest: bool = True,
 ) -> Tuple[bool, Optional[str]]:
     """#11: MỘT predicate 'ai được sửa/xóa 1 consultation' — nguồn sự thật DUY
     NHẤT dùng chung cho cờ FE (``compute_consultation_action_permissions``) VÀ
@@ -5762,6 +5912,8 @@ def _consultation_mutation_verdict(
 
     - ``check_24h``: áp cửa sổ 24h cho officer (sửa NỘI DUNG). False = bỏ (xóa;
       hoặc dời/hủy lịch hẹn — #6, officer quản lý lịch hẹn tương lai bất kể 24h).
+    - ``check_latest``: officer chỉ được đụng lượt mới nhất. False = bỏ, CHỈ cho
+      dời/hủy hẹn còn hiệu lực: hẹn ấy có thể đứng trước một lượt gọi hụt.
     - ``is_hard_terminal``: lead ở terminal CỨNG (enrolled) → chặn MỌI vai trò
       (#1 — khớp hard-block trong 2 guard; trước đây cờ bỏ sót → hiện nút rồi
       ăn 400). Soft-terminal (sts20) KHÔNG chặn ở đây (guard chỉ soft-block).
@@ -5774,7 +5926,7 @@ def _consultation_mutation_verdict(
     if current_user.role in (UserRole.MANAGER, UserRole.ADMIN):
         return True, None
     if current_user.role == UserRole.OFFICER:
-        if not is_latest:
+        if check_latest and not is_latest:
             return False, "not_latest"
         if lead.assigned_officer_id != current_user.id:
             return False, "not_assigned"
@@ -5819,11 +5971,9 @@ def compute_consultation_action_permissions(
 
     - can_edit: predicate check_24h=True (sửa nội dung).
     - can_delete: predicate check_24h=False (khớp delete + F3 author-check).
-    - can_reschedule: is_active_appointment AND predicate-no-24h (= can_delete).
-      #6: dời/hủy lịch hẹn KHÔNG áp 24h → officer quản lý lịch hẹn tương lai của
-      chính mình bất kể cuộc tạo bao lâu (khớp guard update relaxed). CHỈ cuộc có
-      scheduled_at mới nhất (is_active_appointment) mới Dời/Hủy → vá bug nút hiện
-      trên cuộc CŨ (17-07); hẹn quá hạn (chưa bị cuộc mới thay) vẫn dời được.
+    - can_reschedule: is_active_appointment AND predicate bỏ cả 24h lẫn "lượt mới nhất"
+      (khớp guard update). Hẹn còn hiệu lực có thể KHÔNG nằm ở lượt mới nhất (đặt hẹn, gọi
+      sớm, không gặp), nên cờ này không suy từ can_delete.
     - #1: is_hard_terminal (enrolled) → cả 3 cờ False (blocker 'hard_terminal').
     - blocker: 'system'/'hard_terminal'/'not_latest'/'not_assigned'/'not_author'/
       'expired_24h'. admin/manager không có blocker (trừ system/hard_terminal).
@@ -5843,8 +5993,14 @@ def compute_consultation_action_permissions(
         is_latest=is_latest, within_24h=within_24h,
         check_24h=False, is_hard_terminal=is_hard_terminal,
     )
-    # #6: dời/hủy = quyền như xóa (no-24h) + phải là lịch hẹn đang hiệu lực.
-    can_reschedule = is_active_appointment and can_delete
+    can_reschedule = False
+    if is_active_appointment:
+        can_reschedule, _ = _consultation_mutation_verdict(
+            consultation, lead, current_user,
+            is_latest=is_latest, within_24h=within_24h,
+            check_latest=False, check_24h=False,
+            is_hard_terminal=is_hard_terminal,
+        )
 
     return {
         "can_edit": can_edit,
@@ -5860,7 +6016,8 @@ async def _populate_lead_detail_fields(
     lead: models.Lead,
     current_user: Optional[models.User],
 ) -> None:
-    """Attach permissions / available_actions / action_blockers to a Lead ORM model.
+    """Attach permissions / available_actions / action_blockers to a Lead ORM model, and show the
+    appointment as the open-appointment rule sees it right now.
 
     Called by the GET /leads/{id} router before serializing via ``LeadDetail``
     response_model. Delegates to ``admission_service.check_lead_level_admission_eligibility``
@@ -5953,3 +6110,15 @@ async def _populate_lead_detail_fields(
     lead.permissions = permissions
     lead.available_actions = [k for k, v in permissions.items() if v]
     lead.action_blockers = blockers
+
+    # Giờ lưu sẵn trên lead có thể là của một hẹn đã hết. Form ghi nhanh mời giữ đúng giờ đọc được ở
+    # đây, còn ``add_consultation`` chỉ nhận giữ hẹn còn hiệu lực: trả giờ cũ là người dùng bấm giữ,
+    # bị từ chối, tải lại rồi lại được mời giữ đúng giờ ấy. Chỉ để xem, không tính là vừa sửa lead.
+    repo = LeadRepository(db)
+    now = await repo.get_db_clock()
+    open_appointments = await repo.get_open_appointments(lead.id, now)
+    next_activity_at = open_appointments[0].scheduled_at if open_appointments else None
+    set_committed_value(lead, "next_activity_at", next_activity_at)
+    set_committed_value(
+        lead, "is_overdue", next_activity_at is not None and next_activity_at < now
+    )

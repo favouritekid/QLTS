@@ -34,6 +34,19 @@ export function hhmmFromMs(ms: number): string {
   return VN_HHMM.format(new Date(ms));
 }
 
+/**
+ * Hai giờ hẹn là MỘT: cùng trống, hoặc cùng phút. Phải cùng luật với máy chủ (`_is_same_appointment_time`).
+ *
+ * Màn hình chỉ hiện tới phút, mà hẹn đặt từ trước còn lưu lẻ giây: so kỹ hơn thì báo "vừa đổi" cho hai giờ hiện ra y hệt.
+ */
+export function isSameAppointmentTime(
+  a: string | Date | null | undefined,
+  b: string | Date | null | undefined
+): boolean {
+  const [minuteA, minuteB] = [a, b].map((at) => (at ? Math.floor(new Date(at).getTime() / 60_000) : null));
+  return minuteA === minuteB;
+}
+
 /** Khoảng cách (ms) từ bây giờ tới giờ hẹn; âm = đã quá hạn. */
 export function apptDelta(scheduledAt: string, serverNow: number): number {
   return new Date(scheduledAt).getTime() - serverNow;

@@ -2,6 +2,7 @@
 
 import { Badge } from "@/components/ui/badge"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { USED_COUNT_NOTE } from "@/lib/quota-tables/messages"
 import { floorScoreDisplay } from "@/lib/review-sessions/floor-draft"
 import {
   MAJOR_INACTIVE_LABEL,
@@ -29,7 +30,8 @@ function numberOrDash(n: number | null): string {
  * Thẻ "Chỉ tiêu tham khảo" (thiết kế §3.6) — `quota_view` của lượt kiểm, NGUYÊN số máy chủ trả: chỉ tiêu năm (`null` ⇒ "Chưa cấu
  * hình", `0` ⇒ "0 — đóng tuyệt đối"), đã dùng (kèm "theo công bố …, theo “Phê duyệt” cũ …"), còn lại `remaining`, sàn lúc chạy,
  * trạng thái `state`, ứng viên / máy đề xuất / cần quyết, cờ đang ngừng. Nhóm: trần, đã dùng, máy đề xuất lượt này, còn sau đề xuất
- * (`remaining_after_auto`, có thể ÂM), "Sẽ vượt trần" khi `would_exceed` — CHỈ cảnh báo (QĐB:25), không chặn gì.
+ * (`remaining_after_auto`, có thể ÂM), "Sẽ vượt trần" khi `would_exceed` — CHỈ cảnh báo (QĐB:25), không chặn gì. Đầu thẻ có câu nói
+ * vì sao "đã dùng" có thể lớn hơn cả hai số đối chiếu.
  * KHÔNG tự tính "còn lại" hay cộng số nào.
  */
 export function RunQuotaView({ view }: { view: QuotaView | null }) {
@@ -42,6 +44,9 @@ export function RunQuotaView({ view }: { view: QuotaView | null }) {
   }
   return (
     <div className="space-y-4" data-testid="cttk">
+      <p className="text-sm text-muted-foreground" data-testid="cttk-ghi-chu-da-dung">
+        {USED_COUNT_NOTE}
+      </p>
       <Table data-testid="cttk-nganh">
         <TableHeader>
           <TableRow>

@@ -92,6 +92,15 @@ GO_S1 = (
     "ALTER TABLE admission_review_session DROP COLUMN old_decision_number",
     "ALTER TABLE admission_review_session DROP COLUMN scope_kind",
 )
+#: KPI: sổ người phụ trách (``kpihist20261227``, nối SAU ``s1list20261223``): trigger trên ``lead`` + hàm + ba bảng. Chữ gõ tay, khoá bằng
+#: ``DROP_STATEMENTS`` của migration ở ``tests/unit/test_kpi_history_ddl_lockin.py``.
+GO_KPIHIST = (
+    "DROP TRIGGER trg_lead_officer_history ON lead",
+    "DROP FUNCTION lead_officer_history_write()",
+    "DROP TABLE kpi_history_gap",
+    "DROP TABLE kpi_history_control",
+    "DROP TABLE lead_officer_history",
+)
 #: Danh mục THCS — mã nội bộ ``NB`` (``thcsnb20261122``; đoàn 3b nối THẲNG sau ``gd2cs20261122``, trước đó sau
 #: ``gd2f20261119``): chỉ mục + CHECK trên ``vn_school`` + sequence. ``test_thcs_danh_muc_migration.py`` dùng ĐÚNG danh sách này.
 GO_THCS_NB = (
@@ -102,7 +111,7 @@ GO_THCS_NB = (
 #: Mọi phần nối SAU C2 (mới tới cũ) — đoàn 3b: danh mục THCS. ``test_gd2c_c2_migration.py`` dựng CSDL "ở ``gd2c20261122``"
 #: bằng ``(*GO_SAU_GD2C_C2, *GO_GD2C_C2)``. ``tests/unit/test_migration_go_sau_phu_du.py`` khoá: mỗi ``GO_SAU_*`` = ghép
 #: ĐÚNG các danh sách gỡ của MỌI revision nối sau nó (migration mới nối sau head mà chưa có danh sách gỡ ⇒ ĐỎ).
-GO_SAU_GD2C_C2 = (*GO_S1, *GO_N13_PKIDX, *GO_EMAIL_FOLD, *GO_CRG_REVOKE, *GO_THCS_MAP, *GO_THCS_NB)
+GO_SAU_GD2C_C2 = (*GO_KPIHIST, *GO_S1, *GO_N13_PKIDX, *GO_EMAIL_FOLD, *GO_CRG_REVOKE, *GO_THCS_MAP, *GO_THCS_NB)
 #: Mọi phần nối SAU C1 (mới tới cũ) — ``test_gd2c_c1_migration.py`` dựng CSDL "ở ``gd2b20261121``" bằng
 #: ``(*GO_SAU_GD2C_C1, *GO_GD2C_C1)``.
 GO_SAU_GD2C_C1 = (*GO_SAU_GD2C_C2, *GO_GD2C_C2)

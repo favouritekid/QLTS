@@ -42,13 +42,20 @@ REVIEW_RUN_NS = 711_170_004
 #: email (chỉ khác hoa thường ASCII) chạy LẦN LƯỢT: người sau thấy dòng người trước đã commit ⇒ 409. Va chạm ``hashtext`` chỉ
 #: làm hai email KHÁC nhau chờ nhau một lúc, không bao giờ báo trùng giả (câu kiểm trùng so chính khoá email).
 USER_EMAIL_NS = 711_170_005
+#: Tạo tin thay cho tin gửi hỏng hẳn / gửi lại chính tin hỏng ấy bằng tay: khoá GIAO DỊCH ``pg_advisory_xact_lock(ns,
+#: hashtext(kênh:khoá chống trùng))`` lấy TRƯỚC câu hỏi "người nhận còn tin nào khác không", giữ tới commit ⇒ bên đến sau thấy
+#: tin bên trước vừa ghi. Hai bên đều lấy nó ở bước cuối rồi lưu ngay, không gọi hàng đợi hay Redis trong lúc giữ. Va chạm
+#: ``hashtext`` chỉ làm hai bên không liên quan chờ nhau một lúc.
+NOTIFICATION_DEDUPE_NS = 711_170_006
 
 #: Vùng hai-khoá đã có trước GĐ1b (để test so). Đổi / thêm vùng ở mã khác ⇒ cập nhật đây.
 EXISTING_INT_NAMESPACES = (815074,)
 EXISTING_HASHTEXT_NAMESPACES = ("council_document_set:dung", "invoice_number:INV")
 
 #: Mọi vùng do sổ này cấp.
-REGISTERED_NAMESPACES = (BULK_VERIFY_BATCH_NS, BULK_VERIFY_PREVIEW_NS, REVIEW_YEAR_NS, REVIEW_RUN_NS, USER_EMAIL_NS)
+REGISTERED_NAMESPACES = (
+    BULK_VERIFY_BATCH_NS, BULK_VERIFY_PREVIEW_NS, REVIEW_YEAR_NS, REVIEW_RUN_NS, USER_EMAIL_NS, NOTIFICATION_DEDUPE_NS,
+)
 
 
 def batch_lock_key(batch_id: UUID) -> int:

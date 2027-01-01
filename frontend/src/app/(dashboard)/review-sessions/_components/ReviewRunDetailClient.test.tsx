@@ -16,6 +16,7 @@ import { http, HttpResponse } from "msw"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { formatDateTimeVN } from "@/lib/document-review/messages"
+import { USED_COUNT_NOTE } from "@/lib/quota-tables/messages"
 import {
   OLD_RUN_NOTE,
   RATE_LIMITED_MESSAGE,
@@ -354,6 +355,7 @@ describe("M5 — thẻ tham khảo: NGUYÊN số máy chủ", () => {
     expect(screen.getByTestId("cttk-42-chi-tieu")).toHaveTextContent("Chưa cấu hình")
     expect(screen.getByTestId("cttk-43-chi-tieu")).toHaveTextContent("0 — đóng tuyệt đối")
     expect(screen.getByTestId("cttk-41-da-dung")).toHaveTextContent("3theo công bố 2, theo “Phê duyệt” cũ 1")
+    expect(screen.getByTestId("cttk-ghi-chu-da-dung")).toHaveTextContent(USED_COUNT_NOTE)
     expect(screen.getByTestId("cttk-41-con-lai")).toHaveTextContent(/^7$/)
     expect(screen.getByTestId("cttk-42-con-lai")).toHaveTextContent(/^—$/)
     expect(screen.getByTestId("cttk-43-con-lai")).toHaveTextContent(/^0$/)

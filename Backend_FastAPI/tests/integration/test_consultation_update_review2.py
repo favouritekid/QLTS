@@ -239,7 +239,7 @@ async def test_officer_can_reschedule_active_appointment_beyond_24h(
         created_at=old_created, scheduled_at=appt_at,
     )  # cuộc CÓ hẹn = active appointment (duy nhất)
 
-    new_appt = datetime.now(timezone.utc) + timedelta(days=2)
+    new_appt = (datetime.now(timezone.utc) + timedelta(days=2)).replace(second=0, microsecond=0)
     await lead_service.update_consultation(
         db=db, lead_id=lead.id, consultation_id=c.id,
         consultation_in=schemas.ConsultationUpdate(scheduled_at=new_appt),

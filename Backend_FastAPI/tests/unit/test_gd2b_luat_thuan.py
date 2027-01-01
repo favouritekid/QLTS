@@ -1538,5 +1538,6 @@ def test_e1_qua_cong_nhung_duoi_san_thi_van_below_floor():
 
 
 def test_e1_doi_luat_thi_doi_nhan_bo_luat():
-    """Đổi luật xét ⇒ nhãn ``rule_version`` của lượt chạy đổi (gd2b-1 → gd2b-2); cách dựng vật liệu băm giữ nguyên."""
-    assert (R.RULE_VERSION, R.ROW_HASH_VERSION) == ("gd2b-2", "gd2b-row-v2")
+    """Đổi luật xét ⇒ nhãn ``rule_version`` của lượt chạy đổi (gd2b-1 → gd2b-2: bỏ ngưỡng điểm TB; → gd2b-3: chỗ còn lại theo số em khác
+    nhau); cách dựng vật liệu băm giữ nguyên."""
+    assert (R.RULE_VERSION, R.ROW_HASH_VERSION) == ("gd2b-3", "gd2b-row-v2")

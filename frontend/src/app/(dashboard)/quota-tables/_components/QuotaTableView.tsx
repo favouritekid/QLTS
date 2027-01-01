@@ -26,7 +26,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { formatDateTimeVN } from "@/lib/document-review/messages"
 import { useLockQuotaTable, useUnlockQuotaTable } from "@/lib/hooks/use-quota-tables"
 import { memberLabel } from "@/lib/quota-tables/draft"
-import { describeQuotaTableError } from "@/lib/quota-tables/messages"
+import { USED_COUNT_NOTE, describeQuotaTableError } from "@/lib/quota-tables/messages"
 import type { QuotaTableOut } from "@/lib/zod/quota-tables"
 
 const STATUS_LABELS: Readonly<Record<string, string>> = {
@@ -83,6 +83,11 @@ export function QuotaTableView({ table, labelOf, onEdit }: Props) {
 
       {table.groups.length === 0 && (
         <p className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">Bảng chưa có nhóm ngành nào.</p>
+      )}
+      {table.groups.length > 0 && (
+        <p className="text-sm text-muted-foreground" data-testid="ghi-chu-da-dung">
+          {USED_COUNT_NOTE}
+        </p>
       )}
 
       {table.groups.map((g) => (

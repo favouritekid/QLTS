@@ -38,7 +38,7 @@ const filterBar = read("./command-center/LeadFilterBar.tsx");
 const filterPanel = read("./command-center/LeadFilterPanel.tsx");
 const mobileCard = read("./command-center/MobileLeadCard.tsx");
 const actionMenu = read("./command-center/LeadActionMenu.tsx");
-const detailClient = read("../../app/(dashboard)/leads/[id]/_components/LeadDetailClient.tsx");
+const phoneLink = read("../common/PhoneLink.tsx");
 const infoTabs = read("../../app/(dashboard)/leads/[id]/_components/LeadInfoTabs.tsx");
 const sidebar = read("../../app/(dashboard)/leads/[id]/_components/LeadSidebar.tsx");
 
@@ -147,8 +147,8 @@ describe("Round 2 #8 — command-center touch targets + bulk-bar overflow", () =
 });
 
 describe("Round 2 #9 — direct /leads/[id] detail", () => {
-  it("LeadDetailClient copy-phone is 44px on mobile", () => {
-    expect(detailClient).toMatch(/h-11 w-11 sm:h-6 sm:w-6/);
+  it("PhoneCopyButton (nút chép số) is 44px on mobile", () => {
+    expect(phoneLink).toMatch(/h-11 w-11 sm:h-6 sm:w-6/);
   });
 
   it("LeadInfoTabs assign button 44px on mobile", () => {

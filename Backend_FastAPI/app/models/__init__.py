@@ -97,6 +97,10 @@ from . import admission_review_selection_ddl  # noqa: E402,F401
 # Đăng ký SAU admission_review_ddl: hàm trigger gọi admission_review_assert_session_draft của GĐ2-B.
 from .admission_review_member import AdmissionReviewSessionMember  # noqa: E402
 from . import admission_review_member_ddl  # noqa: E402,F401
+# KPI: sổ "lúc ấy ai phụ trách em" do trigger trên lead ghi, hàng điều khiển và các khoảng ngừng ghi (bản cho create_all(); bản
+# thật: migration kpihist20261227).
+from .kpi_history import KpiHistoryControl, KpiHistoryGap, LeadOfficerHistory  # noqa: E402
+from . import kpi_history_ddl  # noqa: E402,F401
 
 # Admission Config Domain (Phase 1: Relational admission system)
 from .admission_config import (
@@ -293,6 +297,10 @@ __all__ = [
     "AdmissionReviewSecretaryGrant",  # GĐ2-C C1
     "AdmissionReviewSelection",  # GĐ2-C C2
     "AdmissionReviewSessionMember",  # S1 — danh sách của lần xét
+    # KPI: sổ người phụ trách
+    "KpiHistoryControl",
+    "KpiHistoryGap",
+    "LeadOfficerHistory",
     "ProfileSubjectScore",
     "ProfileDocument",
     "DocumentAuditLog",  # Audit trail for document operations

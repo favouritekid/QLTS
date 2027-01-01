@@ -110,28 +110,35 @@ def test_system_consultation_all_false_even_admin():
     assert p["edit_blocker"] == "system" and p["delete_blocker"] == "system"
 
 
-# --- can_reschedule = is_active_appointment AND can_edit ---
+# --- can_reschedule = hẹn còn hiệu lực AND quyền trên lượt ấy, bỏ 24h lẫn "lượt mới nhất" ---
 def test_reschedule_requires_active_appointment():
     admin = _user(UserRole.ADMIN)
     assert _perm(_consult(), _lead(5), admin, is_active=True)["can_reschedule"]
     assert not _perm(_consult(), _lead(5), admin, is_active=False)["can_reschedule"]
 
 
-def test_reschedule_false_when_cannot_edit():
-    """Officer không phải tác giả → can_delete False → can_reschedule False dù
-    is_active_appointment (can_reschedule = is_active AND can_delete)."""
-    p = _perm(_consult(officer_id=77), _lead(2), _user(UserRole.OFFICER, 2), is_active=True)
+@pytest.mark.parametrize("consult, lead", [
+    (_consult(officer_id=77), _lead(2)),
+    (_consult(officer_id=2), _lead(77)),
+], ids=["not_author", "not_assigned"])
+def test_officer_cannot_reschedule_what_is_not_theirs(consult, lead):
+    """Hẹn còn hiệu lực nhưng do officer KHÁC ghi, hoặc lead đã giao người khác."""
+    p = _perm(consult, lead, _user(UserRole.OFFICER, 2), is_active=True)
     assert not p["can_reschedule"]
 
 
-def test_officer_can_reschedule_own_appointment_beyond_24h():
-    """#6: cuộc QUÁ 24h → can_edit False (không sửa nội dung) NHƯNG can_reschedule
-    True — officer dời/hủy lịch hẹn tương lai của CHÍNH MÌNH bất kể cuộc tạo bao
-    lâu (can_reschedule dùng verdict no-24h = can_delete, không phải can_edit)."""
-    p = _perm(_consult(officer_id=2, anchor=_OLD), _lead(2), _user(UserRole.OFFICER, 2), is_active=True)
-    assert not p["can_edit"] and p["edit_blocker"] == "expired_24h"
-    assert p["can_delete"]        # xóa không áp 24h
-    assert p["can_reschedule"]    # #6: dời/hủy không áp 24h
+@pytest.mark.parametrize("anchor, is_latest, edit_blocker", [
+    (_OLD, True, "expired_24h"),
+    (_RECENT, False, "not_latest"),
+])
+def test_officer_can_reschedule_own_appointment(anchor, is_latest, edit_blocker):
+    """#6: cuộc QUÁ 24h, hoặc sau nó còn một lượt gọi hụt → không sửa được NỘI DUNG
+    nhưng vẫn dời/hủy được lịch hẹn còn hiệu lực của CHÍNH MÌNH."""
+    p = _perm(_consult(officer_id=2, anchor=anchor), _lead(2), _user(UserRole.OFFICER, 2),
+              is_latest=is_latest, is_active=True)
+    assert not p["can_edit"] and p["edit_blocker"] == edit_blocker
+    assert p["can_delete"] is is_latest  # xóa không áp 24h nhưng vẫn đòi lượt mới nhất
+    assert p["can_reschedule"]
 
 
 # --- #1: hard-terminal (enrolled) → MỌI cờ False kể cả admin ---
