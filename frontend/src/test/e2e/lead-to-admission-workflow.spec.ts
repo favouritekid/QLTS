@@ -218,6 +218,14 @@ async function restoreCookies(
   return csrf ? { "X-CSRF-Token": csrf } : {};
 }
 
+/**
+ * Danh sách hồ sơ ĐÚNG năm của hồ sơ thử. Mở `/admissions` trần thì trang lọc theo
+ * năm của đồng hồ, nên sang năm mới là bài thử thấy danh sách trống dù hồ sơ vẫn còn.
+ */
+function admissionsListUrl(): string {
+  return `/admissions?year=${pathContext.academicYear}`;
+}
+
 /** Resilient table selector (from admission-ui-smoke.spec.ts:128) */
 const TABLE_SELECTOR =
   "table, [role='table'], [data-testid='admissions-list']";
@@ -917,7 +925,7 @@ test.describe("Lead to Admission Workflow", () => {
       page,
     }) => {
       officerHeaders = await restoreCookies(page, officerCookies);
-      await page.goto("/admissions");
+      await page.goto(admissionsListUrl());
       await page.waitForLoadState("domcontentloaded");
 
       await expect(page.locator(TABLE_SELECTOR)).toBeVisible({
@@ -1223,7 +1231,7 @@ test.describe("Lead to Admission Workflow", () => {
 
     test(`18. UI: List shows "${LABEL.rejected}"`, async ({ page }) => {
       adminHeaders = await restoreCookies(page, adminCookies);
-      await page.goto("/admissions");
+      await page.goto(admissionsListUrl());
       await page.waitForLoadState("domcontentloaded");
 
       const row = page.locator("tr").filter({ hasText: leadName2 });
@@ -1278,7 +1286,7 @@ test.describe("Lead to Admission Workflow", () => {
       );
 
       // UI verify: revision_requested shows "Yêu cầu bổ sung" on list
-      await page.goto("/admissions");
+      await page.goto(admissionsListUrl());
       await page.waitForLoadState("domcontentloaded");
       const revRow = page.locator("tr").filter({ hasText: leadName2 });
       await expect(revRow.first()).toContainText(LABEL.revision_requested);
@@ -1305,7 +1313,7 @@ test.describe("Lead to Admission Workflow", () => {
       );
 
       // UI verify: resubmitted shows "Đã nộp lại" on list
-      await page.goto("/admissions");
+      await page.goto(admissionsListUrl());
       await page.waitForLoadState("domcontentloaded");
       const resubRow = page.locator("tr").filter({ hasText: leadName2 });
       await expect(resubRow.first()).toContainText(LABEL.resubmitted);
