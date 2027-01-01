@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import models
 from ..constants.admission_circular import CIRCULAR_SOURCE_MANUAL, CIRCULARS
 from ..utils.exceptions import BusinessRuleViolation, ProfileVersionConflict
+from .council_decision_status_service import check_profile_not_held
 from .priority_override_service import (
     _HARD_DENIED_STATUS,
     _MAX_REASON_LEN,
@@ -91,6 +92,9 @@ async def change_applicable_circular(
     cu = profile.applicable_circular
     if cu == circular:
         raise BusinessRuleViolation("Hồ sơ đã áp dụng %s — không có gì để đổi." % circular)
+
+    # Em đang giữ chỗ ở một lần xét đã khoá: thông tư quyết định cách tính điểm mà lần xét đã chốt.
+    await check_profile_not_held(db, profile.id, "change_applicable_circular")
 
     luc = now or datetime.now(timezone.utc)
     nguon_cu = profile.applicable_circular_source

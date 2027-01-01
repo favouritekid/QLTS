@@ -4,6 +4,7 @@ import structlog
 from datetime import datetime, timedelta, timezone, date
 from typing import List, Dict, Any, Callable, Optional, Tuple
 
+from sqlalchemy import ColumnElement
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models, schemas
@@ -194,23 +195,6 @@ async def get_officer_dashboard_stats(
         aggregated_loss_breakdown=aggregated_loss,
     )
 
-    # 5. Actionable Lists (optimized queries)
-    high_score_leads = await repo.get_high_score_leads(officer_id, limit=5)
-    stale_leads = await repo.get_stale_leads(officer_id, stale_days=3, limit=5)
-    upcoming = []
-
-    def lead_to_preview(lead: models.Lead) -> dict:
-        """Convert Lead model to LeadPreview schema format."""
-        return {
-            "id": lead.id,
-            "name": lead.full_name or "",
-            "email": lead.email,
-            "phone": lead.phone,
-            "lead_score": lead.lead_score or 0,
-            "updated_at": lead.updated_at,
-            "stage_name": lead.pipeline_stage.name if lead.pipeline_stage else None,
-        }
-
     return {
         "status_overview": {
             "current_workload": current_workload,
@@ -221,11 +205,8 @@ async def get_officer_dashboard_stats(
         "performance_trends": performance_trends,
         "sales_funnel": sales_funnel,
         "funnel_suggestions": funnel_suggestions,  # Phase 2: AI-powered suggestions
-        "actionable_lists": {
-            "high_score": [lead_to_preview(lead) for lead in high_score_leads],
-            "stale": [lead_to_preview(lead) for lead in stale_leads],
-            "upcoming": upcoming
-        }
+        # Không màn hình nào vẽ khối này; trả lead ở đây chỉ làm lộ tên, số điện thoại.
+        "actionable_lists": {"high_score": [], "stale": [], "upcoming": []},
     }
 
 
@@ -626,6 +607,7 @@ async def get_enhanced_dashboard_stats(
     officer_id: int,
     start_date: str = None,  # ISO format YYYY-MM-DD
     end_date: str = None,    # ISO format YYYY-MM-DD
+    visible_to: Optional[ColumnElement[bool]] = None,
 ) -> Dict[str, Any]:
     """
     Enhanced dashboard with KPIs, priority actions, and trends.
@@ -636,6 +618,7 @@ async def get_enhanced_dashboard_stats(
         officer_id: Officer user ID
         start_date: Optional start date filter (YYYY-MM-DD)
         end_date: Optional end date filter (YYYY-MM-DD)
+        visible_to: Điều kiện quyền của người xem (deps.get_lead_visibility)
     """
     # Parse date range if provided
     today = datetime.now(timezone.utc).date()
@@ -821,7 +804,9 @@ async def get_enhanced_dashboard_stats(
     )
 
     # === 7. PRIORITY ACTIONS ===
-    priority_actions = await _calculate_priority_actions(db, officer_id)
+    priority_actions = await _calculate_priority_actions(
+        db, officer_id, visible_to=visible_to
+    )
 
     # === 8. PERFORMANCE TRENDS (within date range) - OPTIMIZED ===
     # Use batch query instead of N+1 day loop (repo already initialized in section 4)
@@ -1452,6 +1437,7 @@ async def _calculate_priority_actions(
     officer_id: int,
     limit: int = PRIORITY_ACTION_LIMIT,
     now: Optional[datetime] = None,
+    visible_to: Optional[ColumnElement[bool]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Danh sách việc ưu tiên của cán bộ, đã xếp đúng thứ tự hiển thị.
@@ -1467,7 +1453,7 @@ async def _calculate_priority_actions(
     now = now or datetime.now(timezone.utc)
 
     leads_by_group = await OfficerRepository(db).get_priority_leads_for_actions(
-        officer_id, now=now, limit=limit
+        officer_id, now=now, limit=limit, visible_to=visible_to
     )
 
     actions = []
@@ -1668,6 +1654,7 @@ async def get_upcoming_activities(
     ctx,  # DashboardScopeContext
     month: int,
     year: int,
+    visible_to: Optional[ColumnElement[bool]] = None,
 ) -> Dict[str, Any]:
     """
     Lấy các hoạt động sắp tới (leads có next_activity_at).
@@ -1686,9 +1673,13 @@ async def get_upcoming_activities(
         end_of_month = datetime(year, month + 1, 1, tzinfo=VN_TZ)
 
     if len(ctx.effective_officer_ids) == 1:
-        leads = await repo.get_upcoming_activities(ctx.effective_officer_ids[0], start_of_month, end_of_month)
+        leads = await repo.get_upcoming_activities(
+            ctx.effective_officer_ids[0], start_of_month, end_of_month, visible_to
+        )
     else:
-        leads = await repo.get_upcoming_activities_multi(ctx.effective_officer_ids, start_of_month, end_of_month)
+        leads = await repo.get_upcoming_activities_multi(
+            ctx.effective_officer_ids, start_of_month, end_of_month, visible_to
+        )
     
     # Build activities list and dates with activities
     activities = []

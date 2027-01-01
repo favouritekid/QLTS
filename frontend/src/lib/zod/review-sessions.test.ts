@@ -9,27 +9,37 @@
  */
 import { describe, expect, it } from "vitest"
 
+import { thieuTungKhoa } from "@/test/schema-keys"
 import {
   E9_BANG_DIEM_CHO_CUOI,
   E9_MAT_CAU_HINH_GIAY,
   E9_THIEU_GIAY,
+  decisionGia,
   floorCandidateGia,
   floorCandidatesGia,
   floorGia,
   listItemGia,
+  memberDetailGia,
+  memberGia,
+  memberPageGia,
   pageGia,
   runDanhSachGia,
   runGia,
   runSummaryGia,
   sessionDaHuyGia,
+  sessionDaKhoaGia,
   sessionDanhSachGia,
   sessionGia,
   truocS1Gia,
+  truocS2Gia,
 } from "@/test/mocks/review-sessions-data"
 
 import {
   floorCandidatesSchema,
+  memberDetailSchema,
+  memberPageSchema,
   reviewFloorsPutBodySchema,
+  reviewMemberRemoveBodySchema,
   reviewMemberSearchBodySchema,
   reviewRunCreateBodySchema,
   reviewSessionCancelBodySchema,
@@ -368,6 +378,76 @@ describe("S1 — giao diện mới đọc được máy chủ TRƯỚC S1 (Codex
   })
 })
 
+describe("S2 — giao diện mới đọc được máy chủ TRƯỚC S2 (hai ảnh lệch phiên bản lúc triển khai / lùi)", () => {
+  const KHOA = ["locked_by_user_id", "locked_by_full_name", "locked_at", "unlocked_by_user_id", "unlocked_by_full_name", "unlocked_at", "unlock_reason"]
+
+  it("E3: thiếu mọi khoá khoá / mở khoá ⇒ null, không đoán là đã khoá", () => {
+    const s = sessionSchema.parse(truocS2Gia(sessionDanhSachGia())) as Record<string, unknown>
+    expect(KHOA.map((k) => s[k])).toEqual(KHOA.map(() => null))
+    expect(s).toEqual(sessionSchema.parse(sessionDanhSachGia()))
+  })
+
+  it("E9: dòng ghi trước S2 ⇒ không có nhóm bằng điểm, năm khoá của từng nguyện vọng là null", () => {
+    const r = rowSchema.parse(truocS2Gia(E9_BANG_DIEM_CHO_CUOI))
+    expect(r.seat_ties).toEqual([])
+    expect([r.considered_choice?.offering_id, r.considered_choice?.admission_path_id]).toEqual([12, 88])
+    const c = r.per_choice[0]
+    expect([c.offering_id, c.admission_path_id, c.tuition_major_matches, c.offering_inactive, c.major_inactive]).toEqual([
+      null, null, null, null, null,
+    ])
+  })
+
+  it("M1, M2: em chưa có kết quả, không có phần quyết", () => {
+    const em = memberPageSchema.parse(truocS2Gia(memberPageGia())).items[0]
+    expect([em.outcome, em.outcome_label, em.decision_source]).toEqual([null, null, null])
+    expect(memberDetailSchema.parse(truocS2Gia(memberDetailGia())).decision).toBeNull()
+  })
+
+  it("E8: lượt chạy trước khi có số tối đa ⇒ hai khoá vẫn vắng, không thành rỗng", () => {
+    const inputs = runSchema.parse(truocS2Gia(runDanhSachGia())).inputs
+    expect([inputs.session_caps, inputs.session_caps_unmatched]).toEqual([undefined, undefined])
+  })
+
+  it("máy chủ có S2: giữ nguyên mọi giá trị", () => {
+    const khoa = sessionSchema.parse(sessionDaKhoaGia())
+    expect([khoa.status, khoa.locked_by_user_id, khoa.locked_at, khoa.available_actions]).toEqual(["locked", 1, "2026-12-29T03:00:00Z", []])
+    const mo = sessionSchema.parse(sessionDanhSachGia({ unlocked_by_user_id: 1, unlocked_by_full_name: "<họ tên>", unlocked_at: "2026-12-29T04:00:00Z", unlock_reason: "<lý do>" }))
+    expect([mo.unlocked_by_user_id, mo.unlocked_by_full_name, mo.unlock_reason]).toEqual([1, "<họ tên>", "<lý do>"])
+    expect(rowSchema.parse(E9_BANG_DIEM_CHO_CUOI)).toEqual(E9_BANG_DIEM_CHO_CUOI)
+    const chi_tiet = memberDetailGia({ item: memberGia({ outcome: "admitted", outcome_label: "Trúng", decision_source: "machine" }), row: E9_BANG_DIEM_CHO_CUOI, decision: decisionGia() })
+    expect(memberDetailSchema.parse(chi_tiet)).toEqual(chi_tiet)
+    expect(runSchema.parse(runDanhSachGia()).inputs.session_caps).toEqual([{ offering_academic_info_id: 41, max_admissions: 3 }])
+  })
+
+  it.each([
+    ["seat_ties", rowSchema, E9_BANG_DIEM_CHO_CUOI, null],
+    ["locked_at", sessionSchema, sessionGia(), 5],
+    ["decision", memberDetailSchema, memberDetailGia(), {}],
+  ])("CÓ khoá %s mà sai kiểu ⇒ vẫn là lỗi hợp đồng (bù chỉ cho khoá vắng)", (khoa, khuon, than, hong) => {
+    expect(khuon.safeParse(than).success).toBe(true)
+    expect(khuon.safeParse({ ...than, [khoa]: hong }).success).toBe(false)
+  })
+
+  it("lượt toàn năm mà mang số tối đa của lần xét ⇒ lỗi hợp đồng", () => {
+    for (const khoa of ["session_caps", "session_caps_unmatched"]) {
+      expect(runSchema.safeParse(runGia({ inputs: { ...(runGia().inputs as object), [khoa]: [] } })).success).toBe(false)
+    }
+  })
+
+  it("đọc mềm ĐÚNG các khoá S2: mọi khoá khác của chi tiết một em vẫn bắt buộc", () => {
+    const day_du = memberDetailGia({ row: E9_BANG_DIEM_CHO_CUOI, run: { id: 11, finished_at: "2026-11-24T02:12:14Z" } })
+    const lot = thieuTungKhoa(day_du).filter(([, o]) => memberDetailSchema.safeParse(o).success).map(([d]) => d)
+    expect(lot.sort()).toEqual(
+      [
+        ...["outcome", "outcome_label", "decision_source"].map((k) => `.item.${k}`),
+        ".decision",
+        ".row.seat_ties",
+        ...["offering_id", "admission_path_id", "tuition_major_matches", "offering_inactive", "major_inactive"].map((k) => `.row.per_choice[0].${k}`),
+      ].sort(),
+    )
+  })
+})
+
 describe("HĐ3 — điểm là chuỗi hai chữ số", () => {
   it("điểm dạng SỐ ⇒ lỗi hợp đồng (không lặng lẽ nhận 18.5)", () => {
     expect(rowSchema.safeParse({ ...E9_BANG_DIEM_CHO_CUOI, review_total: 18.5 }).success).toBe(false)
@@ -404,6 +484,15 @@ describe("thân gửi đi `.strict()` (máy chủ extra = forbid)", () => {
     expect(reviewSessionCancelBodySchema.safeParse({ version: 2, reason: emoji }).success).toBe(true)
     expect(reviewSessionCancelBodySchema.safeParse({ version: 2, reason: "ạ".repeat(1001) }).success).toBe(false)
     expect(reviewSessionCancelBodySchema.safeParse({ version: 2, reason: "x", ghi_chu: "" }).success).toBe(false)
+  })
+
+  it("bỏ em: dấu 'đưa nhầm' chỉ có trong thân khi người bấm đánh dấu; khoá lạ ⇒ không gửi", () => {
+    const than = { reason: "lý do", version: 2 }
+    expect(reviewMemberRemoveBodySchema.parse(than)).toEqual(than)
+    expect(reviewMemberRemoveBodySchema.parse({ ...than, as_mistake: true })).toEqual({ ...than, as_mistake: true })
+    for (const hong of [{ ...than, as_mistake: "true" }, { ...than, them: 1 }, { ...than, reason: " " }, { ...than, reason: "ạ".repeat(501) }]) {
+      expect(reviewMemberRemoveBodySchema.safeParse(hong).success).toBe(false)
+    }
   })
 
   it("tìm trong danh sách: chữ rỗng, quá 100 ký tự hoặc khoá lạ ⇒ không gửi", () => {

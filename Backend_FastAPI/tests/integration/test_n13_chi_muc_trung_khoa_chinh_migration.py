@@ -10,8 +10,8 @@ Hai CSDL "ở ``emailfold20261128``":
   migration (``z4a5b6c7d8e9`` / ``zalobot001`` tạo chúng qua ``Column(index=True)``).
 * :func:`csdl_truoc_n13_khong_chi_muc` — ``create_all()`` của model HEAD, KHÔNG có hai chỉ mục (CSDL thử của CI).
 
-Nối sau ``n13pkidx20261204``: ``s1list20261223``, ``kpihist20261227`` ⇒ hai fixture gỡ hai phần ấy trước (``tests/unit/test_migration_go_sau_phu_du.py``
-khoá: migration mới nối sau thì fixture phải gỡ phần của nó).
+Nối sau ``n13pkidx20261204``: ``s1list20261223``, ``kpihist20261227``, ``s2lock20261229`` ⇒ hai fixture gỡ ba phần ấy trước
+(``tests/unit/test_migration_go_sau_phu_du.py`` khoá: migration mới nối sau thì fixture phải gỡ phần của nó).
 """
 import asyncio
 import os
@@ -21,7 +21,17 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
-from tests.integration.test_gd2a_migration import GO_KPIHIST, GO_S1, GOC, _create_all, _phien_ban, _tao_db, _url, _xoa_db
+from tests.integration.test_gd2a_migration import (
+    GO_KPIHIST,
+    GO_S1,
+    GO_S2_LOCK,
+    GOC,
+    _create_all,
+    _phien_ban,
+    _tao_db,
+    _url,
+    _xoa_db,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -81,7 +91,7 @@ async def csdl_truoc_n13():
     try:
         k = await asyncpg.connect(_url(ten, "postgresql"))
         try:
-            for s in (*GO_KPIHIST, *GO_S1):
+            for s in (*GO_S2_LOCK, *GO_KPIHIST, *GO_S1):
                 await k.execute(s)
         finally:
             await k.close()
@@ -97,7 +107,7 @@ async def csdl_truoc_n13_khong_chi_muc():
     try:
         k = await asyncpg.connect(_url(ten, "postgresql"))
         try:
-            for s in (*GO_KPIHIST, *GO_S1):
+            for s in (*GO_S2_LOCK, *GO_KPIHIST, *GO_S1):
                 await k.execute(s)
         finally:
             await k.close()

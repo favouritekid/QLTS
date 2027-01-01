@@ -15,7 +15,7 @@ import type { CouncilDecision, CouncilDocumentPermissions, CouncilSetDetail } fr
 
 import { CouncilErrorAlert } from "./CouncilErrorAlert"
 import { CouncilRecordResult } from "./CouncilRecordResult"
-import { formatDate, decisionKindLabel, statusLabel, formatTime } from "./display"
+import { blockedRowReasonLabel, formatDate, decisionKindLabel, statusLabel, formatTime } from "./display"
 
 export type RecordController = ReturnType<typeof useRecordDecision>
 
@@ -289,7 +289,7 @@ export function CouncilRecordStep({ docSet, permissions, recorder, onBack, onCan
           {blockedRows ? (
             <ul className="list-disc pl-5 text-sm" data-testid="dong-bi-chan">
               {blockedRows.map((d) => (
-                <li key={d.dong}>{`Dòng ${d.dong}: ${d.ly_do}`}</li>
+                <li key={d.dong}>{`Dòng ${d.dong}: ${blockedRowReasonLabel(d.ly_do)}`}</li>
               ))}
             </ul>
           ) : null}

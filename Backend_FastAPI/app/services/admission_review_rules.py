@@ -77,10 +77,13 @@ from app.utils.exceptions import ChoiceTargetLevelNotConfigured, PriorityRateNot
 #: dòng cũ thành "cũ" (``is_stale``) và Hội đồng phải bấm Kiểm tra lại; dòng không đổi kết quả thì giữ băm.
 #: gd2b-3: chỗ còn lại của học vụ và của nhóm trừ đi số EM KHÁC NHAU đang chiếm chỗ (``used`` của ``quota_occupancy_service``), thay cho
 #: số lớn hơn của hai cách đếm ⇒ cùng hồ sơ, cùng sàn, cùng chỉ tiêu vẫn có thể ra kết quả khác. ``ROW_HASH_VERSION`` không đổi.
-RULE_VERSION = "gd2b-3"
+#: gd2b-4: chỗ đang giữ ở lần xét đã khoá tính vào "đã dùng" và chặn em ấy ở lần xét khác; dòng ghi thêm nhóm bằng điểm ở chỗ cuối
+#: (``seat_ties``) và năm khoá của từng nguyện vọng ⇒ ``ROW_HASH_VERSION`` đổi theo.
+RULE_VERSION = "gd2b-4"
 #: S1: nhãn bộ luật của lần xét THEO DANH SÁCH (``scope_kind = 'list'``). Tách khỏi :data:`RULE_VERSION` để lần xét toàn năm giữ
 #: nguyên nhãn, và để đổi luật của danh sách không làm lượt toàn năm thành "luật cũ" (và ngược lại). gd2c-list-2: cùng lý do gd2b-3.
-RULE_VERSION_LIST = "gd2c-list-2"
+#: gd2c-list-3: cùng lý do gd2b-4, thêm số tối đa của từng ngành theo Quyết định cũ.
+RULE_VERSION_LIST = "gd2c-list-3"
 
 
 def current_rule_version(scope_kind: str) -> str:
@@ -101,7 +104,9 @@ def rule_outdated(run_rule_version: object, scope_kind: str) -> bool:
 
 
 #: Tiền tố của vật liệu băm ``row_hash`` — đổi khi đổi cách dựng vật liệu.
-ROW_HASH_VERSION = "gd2b-row-v2"  # v2 (đợt 1 sau Codex B3): mã giấy bắt buộc đã sắp + trạng thái cấu hình; kv_muc chuẩn hoá số
+#: v2 (đợt 1 sau Codex B3): mã giấy bắt buộc đã sắp + trạng thái cấu hình; kv_muc chuẩn hoá số. v3: năm khoá mới của ``per_choice``, số
+#: chỗ của nhóm bằng điểm (``seat_ties``), lần xét đang giữ chỗ của em.
+ROW_HASH_VERSION = "gd2b-row-v3"
 
 # ═══════════════════════════════════════════ danh mục giá trị (hợp đồng §4) ═══════════════════════════════════════════
 # Tab + trạng thái ưu tiên dân tộc: MỘT nguồn ở model L1 (``app.models.admission_review`` — cũng là nguồn của CHECK CSDL); ở
@@ -157,11 +162,15 @@ WITHDRAWAL_FEE_PARTLY_REFUNDED = "withdrawal_fee_partly_refunded"
 WITHDRAWAL_FEE_SHORT = "withdrawal_fee_short"
 OVER_MAJOR_QUOTA = "over_major_quota"
 TIE_AT_LAST_SEAT = "tie_at_last_seat"
+#: Chỉ lần xét theo danh sách: ngành ấy có số tối đa (số em trên Quyết định cũ) và em xếp ngoài số ấy / bằng điểm ở chỗ cuối của số ấy.
+OVER_SESSION_CAP = "over_session_cap"
+TIE_AT_SESSION_CAP = "tie_at_session_cap"
 TUITION_MAJOR_MISMATCH = "tuition_major_mismatch"
 ETHNIC_PRIORITY_UNDETERMINED = "ethnic_priority_undetermined"
 #: Mã của ``per_choice[].reason_codes`` khi tổng điểm dưới sàn.
 BELOW_FLOOR = "below_floor"
-#: Mã E8 — thuộc GĐ2-C (bảng giữ chỗ); GĐ2-B KHÔNG sinh.
+#: Em đang giữ chỗ ở một lần xét khác đã khoá. Sinh ở cổng dùng chung với bộ văn bản (``set_gate.decision_state_block_reason``), không ở
+#: tệp này; ca kiểm khoá hai nơi cùng một mã.
 RESERVED_IN_OTHER_SESSION = "reserved_in_other_session"
 
 # ── cờ (hợp đồng §4.8) ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -181,6 +190,16 @@ HINT_ADMIT_OVER_MAJOR_QUOTA = "admit_over_major_quota"
 HINT_CONSIDER_NEXT_CHOICE = "consider_next_choice"
 HINT_DEFER_SUPPLEMENT = "defer_supplement"
 HINT_ADMIT_WITHOUT_ETHNIC_BONUS = "admit_without_ethnic_bonus"
+
+# ── giới hạn chỗ khi xếp hạng: MỖI giới hạn xếp một lần, một cặp mã riêng (vượt, bằng điểm ở chỗ cuối) ──
+SEAT_LIMIT_MAJOR_QUOTA = "major_quota"
+SEAT_LIMIT_SESSION_CAP = "session_cap"
+SEAT_LIMIT_CODES: Mapping[str, Tuple[str, str]] = {
+    SEAT_LIMIT_MAJOR_QUOTA: (OVER_MAJOR_QUOTA, TIE_AT_LAST_SEAT),
+    SEAT_LIMIT_SESSION_CAP: (OVER_SESSION_CAP, TIE_AT_SESSION_CAP),
+}
+#: Mọi mã về chỗ — câu hỏi "chỗ" của Ban thư ký có khi và chỉ khi dòng mang ít nhất một mã trong tập này.
+SEAT_REASON_CODES: FrozenSet[str] = frozenset(code for pair in SEAT_LIMIT_CODES.values() for code in pair)
 
 # ── trạng thái học vụ ở ``quota_view`` (hợp đồng §4.10) + cảnh báo (§4.11) ─────────────────────────────────────────────
 QUOTA_STATE_OK = "ok"
@@ -415,7 +434,9 @@ class RunFacts:
     """Dữ kiện chung của run. ``floors``: mức sàn của lần xét {học vụ: điểm} — GIÁ TRỊ chụp lúc chạy (P4). ``object_rates``: mọi mức
     đối tượng ĐANG MỞ của năm {mã: điểm} (thiếu mã cần dùng ⇒ ``PriorityRateNotConfigured`` — chỉ khi THẬT SỰ cần, phụ lục điểm 3).
     ``other_draft_auto_profile_ids``: hồ sơ ở tab ``auto`` của run ``done`` MỚI NHẤT của mỗi lần xét nháp KHÁC cùng năm (phụ lục
-    điểm 1 — cờ A19)."""
+    điểm 1 — cờ A19). ``session_caps``: số tối đa của lần xét theo danh sách {học vụ: số em trên Quyết định cũ}; học vụ vắng mặt = không
+    có giới hạn ấy (KHÔNG phải 0). ``session_caps_unmatched``: số của ngành trên giấy không còn học vụ, (tên, số) — không xếp hạng ai theo
+    nó, chỉ chụp vào ``inputs``."""
 
     academic_year: int
     fee_gate_mode: str
@@ -427,6 +448,8 @@ class RunFacts:
     residence_proof_doc_code: str = RESIDENCE_PROOF_DOC_CODE
     other_draft_auto_profile_ids: FrozenSet[int] = frozenset()
     scope_kind: str = REVIEW_SCOPE_YEAR
+    session_caps: Mapping[int, int] = dataclasses.field(default_factory=dict)
+    session_caps_unmatched: Tuple[Tuple[str, int], ...] = ()
 
 
 # ═══════════════════════════════════════════ kết quả ═══════════════════════════════════════════
@@ -452,7 +475,12 @@ class ScoreParts:
 
 @dataclass(frozen=True)
 class ChoiceOutcome:
-    """Một phần tử ``per_choice`` (hợp đồng ``PerChoiceOut``)."""
+    """Một phần tử ``per_choice`` (hợp đồng ``PerChoiceOut``).
+
+    Năm trường cuối ghi cho MỌI nguyện vọng, kể cả nguyện vọng máy không xét tới: bước khoá chụp ngành cuối từ chính phần tử này, và Admin có
+    thể cho em vào ở nguyện vọng dưới sàn. ``tuition_major_matches``: ngành của khoản học phí HK1 trùng ngành của nguyện vọng.
+    ``offering_inactive`` / ``major_inactive``: loại hình / ngành của CHÍNH nguyện vọng ấy đang ngừng; nguyện vọng không có học vụ ⇒ cả
+    hai và ``offering_id`` là ``None``."""
 
     choice_id: int
     display_order: int
@@ -461,6 +489,11 @@ class ChoiceOutcome:
     reason_codes: Tuple[str, ...] = ()
     review_total: Optional[Decimal] = None
     floor_score: Optional[Decimal] = None
+    offering_id: Optional[int] = None
+    admission_path_id: Optional[int] = None
+    tuition_major_matches: Optional[bool] = None
+    offering_inactive: Optional[bool] = None
+    major_inactive: Optional[bool] = None
 
     def as_json(self) -> Dict[str, Any]:
         return {
@@ -471,6 +504,11 @@ class ChoiceOutcome:
             "reason_codes": sorted(self.reason_codes),
             "review_total": format_score(self.review_total),
             "floor_score": format_score(self.floor_score),
+            "offering_id": self.offering_id,
+            "admission_path_id": self.admission_path_id,
+            "tuition_major_matches": self.tuition_major_matches,
+            "offering_inactive": self.offering_inactive,
+            "major_inactive": self.major_inactive,
         }
 
 
@@ -539,12 +577,24 @@ class ProfileEvaluation:
 
 
 @dataclass(frozen=True)
+class SeatTie:
+    """Nhóm em cùng điểm bị cắt ngang ở chỗ cuối của MỘT giới hạn. ``seats``: số chỗ còn cho nhóm (chỗ của giới hạn trừ số em điểm cao
+    hơn); ``tied``: số em của nhóm. ``seats`` vào mã băm dòng, ``tied`` thì không: nhóm bớt em mà số chỗ như cũ thì câu trả lời của các em
+    còn lại vẫn đúng."""
+
+    seats: int
+    tied: int
+
+
+@dataclass(frozen=True)
 class SeatOutcome:
-    """Vị trí của một em trong học vụ được xếp (§6.6 bước 2–3)."""
+    """Vị trí của một em trong học vụ được xếp (§6.6 bước 2–3). ``seat_reasons``: mã về chỗ, đã sắp; rỗng = trong số chỗ của MỌI giới hạn.
+    ``ties``: {giới hạn (``SEAT_LIMIT_*``): nhóm bằng điểm ở chỗ cuối mà em thuộc về}."""
 
     rank_in_major: int
     within_seats: bool
-    seat_reason: Optional[str]  # None (trong số chỗ) | TIE_AT_LAST_SEAT | OVER_MAJOR_QUOTA
+    seat_reasons: Tuple[str, ...] = ()
+    ties: Mapping[str, SeatTie] = dataclasses.field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -566,6 +616,7 @@ class ReviewRow:
     ethnic_priority_state: Optional[str]
     per_choice: Tuple[ChoiceOutcome, ...]
     prior_year_findings: Tuple[PriorYearFinding, ...]
+    seat_ties: Mapping[str, SeatTie]
     row_hash: str
 
     def column_values(self) -> Dict[str, Any]:
@@ -595,6 +646,7 @@ class ReviewRow:
             "floor_score": self.floor_score,
             "rank_in_major": self.rank_in_major,
             "within_seats": self.within_seats,
+            "seat_ties": {limit: {"seats": t.seats, "tied": t.tied} for limit, t in sorted(self.seat_ties.items())},
             "ethnic_priority_state": self.ethnic_priority_state,
             "per_choice": [o.as_json() for o in self.per_choice],
             "row_hash": self.row_hash,
@@ -953,6 +1005,39 @@ def profile_condition_codes(profile: ProfileFacts, run: RunFacts) -> Tuple[Tuple
     return tuple(sorted(codes)), document
 
 
+def tuition_major_matches(check: set_gate.CheckData, major_id: Optional[int]) -> bool:
+    """Khoản học phí HK1 ghi đúng ngành này không (owner Q5) — MỘT phép so cho mã ``tuition_major_mismatch`` của dòng và cho từng phần tử
+    ``per_choice``. Thiếu một trong hai vế ⇒ ``False``."""
+    return major_id is not None and check.hp_nganh_id == major_id
+
+
+def _choice_outcome(
+    choice: ChoiceFacts,
+    profile: ProfileFacts,
+    run: RunFacts,
+    status: str,
+    reason_codes: Tuple[str, ...] = (),
+    review_total: Optional[Decimal] = None,
+    floor: Optional[Decimal] = None,
+) -> ChoiceOutcome:
+    """Phần tử ``per_choice`` của một nguyện vọng — MỘT chỗ dựng, nên năm trường về ngành có mặt ở mọi trạng thái."""
+    ai = run.academic_infos.get(choice.offering_academic_info_id) if choice.offering_academic_info_id is not None else None
+    return ChoiceOutcome(
+        choice.choice_id,
+        choice.display_order,
+        choice.offering_academic_info_id,
+        status,
+        reason_codes,
+        review_total,
+        floor,
+        offering_id=ai.offering_id if ai is not None else None,
+        admission_path_id=choice.admission_path_id,
+        tuition_major_matches=tuition_major_matches(profile.check, choice.major_id),
+        offering_inactive=ai.offering_inactive if ai is not None else None,
+        major_inactive=ai.major_inactive if ai is not None else None,
+    )
+
+
 def evaluate_profile(profile: ProfileFacts, run: RunFacts) -> Optional[ProfileEvaluation]:
     """Một hồ sơ TRƯỚC bước xếp. ``None`` ⇔ hồ sơ không có dòng (§6.1).
 
@@ -981,12 +1066,11 @@ def evaluate_profile(profile: ProfileFacts, run: RunFacts) -> Optional[ProfileEv
     placed_floor: Optional[Decimal] = None
     quota_closed_hit = False
     for choice in _ordered_choices(profile.choices):
-        ai_id = choice.offering_academic_info_id
         if placed is not None:
-            outcomes.append(ChoiceOutcome(choice.choice_id, choice.display_order, ai_id, CHOICE_NOT_CONSIDERED))
+            outcomes.append(_choice_outcome(choice, profile, run, CHOICE_NOT_CONSIDERED))
             continue
         if stop_codes:
-            outcomes.append(ChoiceOutcome(choice.choice_id, choice.display_order, ai_id, CHOICE_NOT_REACHED))
+            outcomes.append(_choice_outcome(choice, profile, run, CHOICE_NOT_REACHED))
             continue
         outcome, scores, ai = _evaluate_choice(choice, profile, ethnic, run)
         outcomes.append(outcome)
@@ -1075,19 +1159,20 @@ def _evaluate_choice(
 ) -> Tuple[ChoiceOutcome, Optional[ScoreParts], Optional[AcademicInfoFacts]]:
     """§6.5 bước 0–9 cho MỘT NV (gặp ô nào thì dừng xét NV ấy): bước 0–6 qua vị từ chung :func:`choice_config_verdict`, rồi bước
     7–9 (cổng, điểm, sàn)."""
-    cid, order, ai_id = choice.choice_id, choice.display_order, choice.offering_academic_info_id
     verdict = choice_config_verdict(choice, run)
     if verdict.kind == CHOICE_STEP_STOP:
-        return ChoiceOutcome(cid, order, ai_id, CHOICE_CONFIG_MISSING, _sorted_unique(verdict.codes), None, verdict.floor), None, None
+        codes = _sorted_unique(verdict.codes)
+        return _choice_outcome(choice, profile, run, CHOICE_CONFIG_MISSING, codes, None, verdict.floor), None, None
     if verdict.kind == CHOICE_STEP_NEXT:
-        return ChoiceOutcome(cid, order, ai_id, CHOICE_QUOTA_CLOSED, (QUOTA_CLOSED,)), None, None
+        return _choice_outcome(choice, profile, run, CHOICE_QUOTA_CLOSED, (QUOTA_CLOSED,)), None, None
     ai, floor = verdict.academic_info, verdict.floor
     if choice.gate.status == GATE_FAILED:  # bước 7 — sang NV kế
-        return ChoiceOutcome(cid, order, ai_id, CHOICE_FAILED_GATE, _sorted_unique(choice.gate.reason_codes), None, floor), None, None
+        codes = _sorted_unique(choice.gate.reason_codes)
+        return _choice_outcome(choice, profile, run, CHOICE_FAILED_GATE, codes, None, floor), None, None
     scores = choice_score(choice, profile, ethnic, run)  # bước 8–9
     if not meets_floor(scores.review_total, floor):
-        return ChoiceOutcome(cid, order, ai_id, CHOICE_BELOW_FLOOR, (BELOW_FLOOR,), scores.review_total, floor), None, None
-    return ChoiceOutcome(cid, order, ai_id, CHOICE_PASSED_FLOOR, (), scores.review_total, floor), scores, ai
+        return _choice_outcome(choice, profile, run, CHOICE_BELOW_FLOOR, (BELOW_FLOOR,), scores.review_total, floor), None, None
+    return _choice_outcome(choice, profile, run, CHOICE_PASSED_FLOOR, (), scores.review_total, floor), scores, ai
 
 
 # ═══════════════════════════════════════════ xếp theo Q1 (§6.6) ═══════════════════════════════════════════
@@ -1098,41 +1183,54 @@ def seats_left(ai: AcademicInfoFacts) -> int:
     return max(int(ai.annual_quota) - int(ai.used), 0)
 
 
-def rank_major(scores: Mapping[int, Decimal], seats: int) -> Dict[int, SeatOutcome]:
+def _cut_at(ordered: Sequence[Decimal], seats: int) -> Tuple[Optional[Decimal], Optional[SeatTie]]:
+    """Cắt một dãy điểm GIẢM DẦN ở ``seats`` chỗ: ``(điểm nhỏ nhất còn trong số chỗ, nhóm bằng điểm ở chỗ cuối)``. Đủ chỗ cho mọi em ⇒
+    ``(None, None)``. Có nhóm bằng điểm bị cắt ngang ⇒ vế đầu là điểm của CHÍNH nhóm ấy, và không em nào của nhóm trong số chỗ. Chỉ gọi
+    khi ``seats`` > 0."""
+    if len(ordered) <= seats:
+        return None, None
+    cutoff = ordered[seats - 1]
+    if ordered[seats] != cutoff:
+        return cutoff, None
+    above = sum(1 for v in ordered if v > cutoff)
+    return cutoff, SeatTie(seats=seats - above, tied=sum(1 for v in ordered if v == cutoff))
+
+
+def rank_major(
+    scores: Mapping[int, Decimal], seats: int, session_cap: Optional[int] = None
+) -> Dict[int, SeatOutcome]:
     """Xếp các em của MỘT học vụ (§6.6 bước 2–3): tổng điểm GIẢM DẦN; NV1 / NV2 bình đẳng; KHÔNG dùng id hồ sơ, giờ nộp, thứ tự NV
     hay thứ tự nào khác để phân hạng. ``rank_in_major`` = hạng xếp liền (bằng điểm cùng hạng) [ĐX: hạng dày 1, 1, 2].
 
-    |L| ≤ S ⇒ mọi em trong số chỗ. S = 0 ⇒ mọi em ``over_major_quota``. |L| > S ≥ 1: t = điểm em thứ S; em thứ S + 1 cũng có t ⇒ MỌI
-    em điểm t ``tie_at_last_seat``, em điểm > t trong số chỗ; không thì S em đầu trong số chỗ; còn lại ``over_major_quota``."""
-    if seats < 0:
+    Xếp MỘT lần cho MỖI giới hạn: chỗ còn của ngành (``seats``), rồi số tối đa của lần xét khi ngành ấy có (``session_cap``; ``None`` = không
+    có, ``0`` = không em nào). Với giới hạn S: |L| ≤ S ⇒ mọi em trong số chỗ. S = 0 ⇒ mọi em vượt. |L| > S ≥ 1: t = điểm em thứ S; em
+    thứ S + 1 cũng có t ⇒ MỌI em điểm t bằng điểm ở chỗ cuối, em điểm > t trong số chỗ; không thì S em đầu trong số chỗ; còn lại vượt.
+    Em trong số chỗ khi qua MỌI giới hạn; mã của từng giới hạn ở :data:`SEAT_LIMIT_CODES`. KHÔNG gộp thành "lấy số nhỏ hơn rồi xếp một
+    lần": làm vậy không còn biết em vượt giới hạn nào."""
+    limits = {SEAT_LIMIT_MAJOR_QUOTA: seats}
+    if session_cap is not None:
+        limits[SEAT_LIMIT_SESSION_CAP] = session_cap
+    if any(n < 0 for n in limits.values()):
         raise ValueError("Số chỗ còn âm.")
-    distinct = sorted(set(Decimal(v) for v in scores.values()), reverse=True)
-    rank_of = {v: i + 1 for i, v in enumerate(distinct)}
-    ordered = sorted((Decimal(v) for v in scores.values()), reverse=True)
-    out: Dict[int, SeatOutcome] = {}
-    n = len(ordered)
-    t: Optional[Decimal] = None
-    tie = False
-    if 0 < seats < n:
-        t = ordered[seats - 1]
-        tie = ordered[seats] == t
-    for pid, value in scores.items():
-        v = Decimal(value)
-        rank = rank_of[v]
-        if n <= seats:
-            out[pid] = SeatOutcome(rank, True, None)
-        elif seats == 0:
-            out[pid] = SeatOutcome(rank, False, OVER_MAJOR_QUOTA)
-        elif tie:
-            if v > t:
-                out[pid] = SeatOutcome(rank, True, None)
-            elif v == t:
-                out[pid] = SeatOutcome(rank, False, TIE_AT_LAST_SEAT)
+    values = {pid: Decimal(v) for pid, v in scores.items()}
+    ordered = sorted(values.values(), reverse=True)
+    rank_of = {v: i + 1 for i, v in enumerate(sorted(set(ordered), reverse=True))}
+    reasons: Dict[int, List[str]] = {pid: [] for pid in values}
+    ties: Dict[int, Dict[str, SeatTie]] = {pid: {} for pid in values}
+    for limit, n in limits.items():
+        over, tied_at_last_seat = SEAT_LIMIT_CODES[limit]
+        cutoff, tie = _cut_at(ordered, n) if n else (None, None)
+        for pid, v in values.items():
+            if n and (cutoff is None or v > cutoff or (v == cutoff and tie is None)):
+                continue
+            if tie is not None and v == cutoff:
+                reasons[pid].append(tied_at_last_seat)
+                ties[pid][limit] = tie
             else:
-                out[pid] = SeatOutcome(rank, False, OVER_MAJOR_QUOTA)
-        else:
-            out[pid] = SeatOutcome(rank, v >= t, None if v >= t else OVER_MAJOR_QUOTA)
-    return out
+                reasons[pid].append(over)
+    return {
+        pid: SeatOutcome(rank_of[v], not reasons[pid], tuple(sorted(reasons[pid])), ties[pid]) for pid, v in values.items()
+    }
 
 
 def rank_placements(evaluations: Sequence[ProfileEvaluation], run: RunFacts) -> Dict[int, SeatOutcome]:
@@ -1146,7 +1244,7 @@ def rank_placements(evaluations: Sequence[ProfileEvaluation], run: RunFacts) -> 
         ai = run.academic_infos[ai_id]
         if not ai.annual_quota or ai.annual_quota <= 0:
             raise ReviewInputError("NV được xếp vào học vụ %s có chỉ tiêu không dương." % ai_id)
-        out.update(rank_major(scores, seats_left(ai)))
+        out.update(rank_major(scores, seats_left(ai), run.session_caps.get(ai_id)))
     return out
 
 
@@ -1249,10 +1347,8 @@ def classify(
         return TAB_NOT_PASSED, _sorted_unique(codes)
     if seat is None:
         raise ReviewInputError("Hồ sơ %s có NV được xếp mà chưa xếp hạng." % evaluation.facts.profile_id)
-    codes: List[str] = []
-    if seat.seat_reason is not None:
-        codes.append(seat.seat_reason)
-    if evaluation.facts.check.hp_nganh_id != evaluation.placed.major_id:
+    codes: List[str] = list(seat.seat_reasons)
+    if not tuition_major_matches(evaluation.facts.check, evaluation.placed.major_id):
         codes.append(TUITION_MAJOR_MISMATCH)
     if evaluation.ethnic is not None and evaluation.ethnic.state == ETHNIC_UNDETERMINED:
         codes.append(ETHNIC_PRIORITY_UNDETERMINED)
@@ -1321,7 +1417,7 @@ def _build_row(
             flags.add(FLAG_MAJOR_INACTIVE)
     if tab == TAB_NEEDS_DECISION:
         ai = run.academic_infos[e.placed.offering_academic_info_id]
-        if seat.seat_reason in (OVER_MAJOR_QUOTA, TIE_AT_LAST_SEAT) and room.get(ai.group_id, 0) > 0:
+        if seat.seat_reasons and room.get(ai.group_id, 0) > 0:
             hints.add(HINT_ADMIT_OVER_MAJOR_QUOTA)
         if _later_open_choice(e, run):
             hints.add(HINT_CONSIDER_NEXT_CHOICE)
@@ -1343,6 +1439,7 @@ def _build_row(
         ethnic_priority_state=e.ethnic.state if e.ethnic is not None else None,
         per_choice=e.per_choice,
         prior_year_findings=findings,
+        seat_ties=dict(seat.ties) if seat is not None else {},
     )
     return ReviewRow(row_hash=compute_row_hash(e, row_fields, run), **row_fields)
 
@@ -1405,8 +1502,11 @@ def row_hash_material(e: ProfileEvaluation, row_fields: Mapping[str, Any], run: 
     """Dữ liệu CHUẨN HOÁ thực dùng của một dòng (F209; hợp đồng §7): trạng thái hồ sơ; ảnh chụp cấu hình giấy; giấy bắt buộc + hai
     giấy ưu tiên dân tộc (id / trạng thái / ``row_version`` / ``verified_format``); phí (E2 + chế độ, E3); dữ kiện E6 / E7 (khoá
     đếm, KV, luật cộng điểm); ưu tiên; từng NV (cổng, điểm môn, chỉ tiêu, nhóm, sàn); kết quả (tab, mã, NV được xếp, ``per_choice``,
-    điểm, sàn, ``document_gaps``, ``prior_year_findings`` — phụ lục kỹ thuật đợt 1 §1). KHÔNG có họ tên, nhãn ngành / loại hình,
-    hạng, cờ, gợi ý — đổi chúng không đổi băm."""
+    điểm, sàn, ``document_gaps``, ``prior_year_findings`` — phụ lục kỹ thuật đợt 1 §1; số chỗ của nhóm bằng điểm). KHÔNG có họ tên, nhãn
+    ngành / loại hình, hạng, cờ, gợi ý, số em của nhóm bằng điểm — đổi chúng không đổi băm.
+
+    Vì sao có số chỗ của nhóm bằng điểm: ba em bằng điểm, còn 2 chỗ, Ban thư ký cho trúng 2; chỗ giảm còn 1 thì cả ba vẫn mang đúng mã cũ,
+    nên thiếu con số ấy thì không dòng nào đổi và không ai phải quyết lại. Ngành ngừng / mở lại đổi băm qua hai cờ của ``per_choice``."""
     p = e.facts
     docs_used = set(e.document.required_codes) | {BIRTH_CERTIFICATE_DOC_CODE, run.residence_proof_doc_code}
     choices = []
@@ -1463,6 +1563,7 @@ def row_hash_material(e: ProfileEvaluation, row_fields: Mapping[str, Any], run: 
             "floor_score": row_fields["floor_score"],
             "ethnic_priority_state": row_fields["ethnic_priority_state"],
             "document_gaps": row_fields["document_gaps"],
+            "seat_ties": {limit: tie.seats for limit, tie in row_fields["seat_ties"].items()},
             "per_choice": [o.as_json() for o in row_fields["per_choice"]],
             "prior_year_findings": [f.as_json() for f in row_fields["prior_year_findings"]],
         },
@@ -1611,6 +1712,17 @@ def floors_snapshot(floors: Mapping[int, Decimal]) -> List[Dict[str, Any]]:
     ]
 
 
+def session_caps_snapshot(caps: Mapping[int, int]) -> List[Dict[str, Any]]:
+    """``inputs.session_caps`` của lượt theo danh sách: số tối đa theo học vụ, sắp theo id. Trigger của lần xét dựng lại CHÍNH mảng này từ
+    bảng số rồi so nguyên giá trị lúc khoá (``admission_review_lock_ddl.py``) ⇒ đổi tên khoá, kiểu hay thứ tự ở đây là không khoá được."""
+    return [{"offering_academic_info_id": int(ai_id), "max_admissions": int(n)} for ai_id, n in sorted(caps.items())]
+
+
+def session_caps_unmatched_snapshot(caps: Iterable[Tuple[str, int]]) -> List[Dict[str, Any]]:
+    """``inputs.session_caps_unmatched``: số của ngành trên giấy không còn học vụ, sắp theo mã ký tự của tên (``COLLATE "C"`` ở trigger)."""
+    return [{"major_label": label, "max_admissions": int(n)} for label, n in sorted(caps)]
+
+
 # ═══════════════════════════════════════════ đầu vào của lượt theo danh sách (S1) ═══════════════════════════════════════════
 def member_set_sha256(profile_ids: Iterable[int]) -> str:
     """Dấu của TẬP em trong danh sách: sha256 của các id hồ sơ đã bỏ trùng và sắp tăng, nối bằng dấu phẩy. Không phụ thuộc thứ tự
@@ -1620,16 +1732,17 @@ def member_set_sha256(profile_ids: Iterable[int]) -> str:
 
 @dataclass(frozen=True)
 class SessionInputs:
-    """Đầu vào HIỆN TẠI của một lần xét mà người dùng sửa được (danh sách + điểm sàn + bảng chỉ tiêu năm) — để so với đầu vào đã chụp
-    của một lượt. ``floors`` cùng dạng ``inputs.floors`` (:func:`floors_snapshot`), ``None`` = sàn đã giải phóng khi huỷ lần xét, không còn
-    gì để so; ``quota_table`` cùng dạng ``inputs.quota_table``
-    (``{status, version, quota_fingerprint}``), ``None`` = nơi gọi không đọc (lần xét chưa có lượt nào để so). Lần xét toàn năm: chỉ
-    ``scope_kind`` có nghĩa."""
+    """Đầu vào HIỆN TẠI của một lần xét mà người dùng sửa được (danh sách + điểm sàn + số tối đa + bảng chỉ tiêu năm) — để so với đầu vào
+    đã chụp của một lượt. ``floors`` cùng dạng ``inputs.floors`` (:func:`floors_snapshot`), ``None`` = sàn đã giải phóng khi huỷ lần xét,
+    không còn gì để so; ``session_caps`` cùng dạng ``inputs.session_caps`` (:func:`session_caps_snapshot`); ``quota_table`` cùng dạng
+    ``inputs.quota_table`` (``{status, version, quota_fingerprint}``), ``None`` = nơi gọi không đọc (lần xét chưa có lượt nào để so). Lần
+    xét toàn năm: chỉ ``scope_kind`` có nghĩa."""
 
     scope_kind: str
     member_ids: Tuple[int, ...] = ()
     floors: Optional[Tuple[Mapping[str, Any], ...]] = ()
     quota_table: Optional[Mapping[str, Any]] = None
+    session_caps: Tuple[Mapping[str, Any], ...] = ()
 
 
 def quota_table_changed(run_inputs: Mapping[str, Any], quota_table: Optional[Mapping[str, Any]]) -> bool:
@@ -1643,16 +1756,17 @@ def quota_table_changed(run_inputs: Mapping[str, Any], quota_table: Optional[Map
 
 
 def input_outdated(run_inputs: Mapping[str, Any], current: SessionInputs) -> bool:
-    """Danh sách, điểm sàn hoặc bảng chỉ tiêu HIỆN TẠI có khác thứ mà lượt chạy đã dùng không — MỘT vị từ cho cờ ``input_outdated`` của
-    lượt, cổng tải bảng kiểm, cổng ghi lựa chọn (409 ``RUN_INPUT_OUTDATED``) và lý do cũ của từng lựa chọn. Lần xét toàn năm: luôn
-    ``False`` (giữ nguyên như trước).
+    """Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu HIỆN TẠI có khác thứ mà lượt chạy đã dùng không — MỘT vị từ cho cờ
+    ``input_outdated`` của lượt, cổng tải bảng kiểm, cổng ghi lựa chọn (409 ``RUN_INPUT_OUTDATED``) và lý do cũ của từng lựa chọn. Lần xét
+    toàn năm: luôn ``False`` (giữ nguyên như trước).
 
-    Danh sách và điểm sàn so NỘI DUNG (dấu tập em + mức sàn), không so số ``version`` của lần xét: mỗi lần thêm / bỏ em đều tăng
-    ``version``, nên so số thì "thêm một em rồi bỏ chính em ấy" cũng thành cũ dù máy xét nhận đúng đầu vào ấy (hợp đồng bổ sung 1 §2).
-    Mọi thay đổi có thật của danh sách hoặc điểm sàn đều đổi nội dung ⇒ không lọt ca nào mà phép so số bắt được. Bảng chỉ tiêu so bằng
-    :func:`quota_table_changed` (bổ sung 3 §1: giảm chỉ tiêu làm đổi ai còn chỗ dù danh sách và giấy tờ y nguyên). Lượt thiếu khoá
-    (dữ liệu dựng tay) ⇒ coi là cũ. Lần xét đã huỷ (``floors`` là ``None``) ⇒ LUÔN cũ: nếu so với bảng sàn đã bị xoá trống thì lượt chạy
-    lúc chưa có sàn, vốn đã cũ trước khi huỷ, lại thành còn đúng."""
+    Danh sách, điểm sàn và số tối đa so NỘI DUNG (dấu tập em, mức sàn, số theo học vụ), không so số ``version`` của lần xét: mỗi lần thêm /
+    bỏ em đều tăng ``version``, nên so số thì "thêm một em rồi bỏ chính em ấy" cũng thành cũ dù máy xét nhận đúng đầu vào ấy (hợp đồng bổ
+    sung 1 §2). Mọi thay đổi có thật của ba thứ ấy đều đổi nội dung ⇒ không lọt ca nào mà phép so số bắt được. Số của ngành trên giấy không
+    còn học vụ KHÔNG so: nó không xếp hạng ai, sửa nó mà bắt Ban thư ký chọn lại là thừa. Bảng chỉ tiêu so bằng :func:`quota_table_changed`
+    (bổ sung 3 §1: giảm chỉ tiêu làm đổi ai còn chỗ dù danh sách và giấy tờ y nguyên). Lượt thiếu khoá (dữ liệu dựng tay, hoặc lượt chạy
+    trước khi có số tối đa) ⇒ coi là cũ. Lần xét đã huỷ (``floors`` là ``None``) ⇒ LUÔN cũ: nếu so với bảng sàn đã bị xoá trống thì lượt
+    chạy lúc chưa có sàn, vốn đã cũ trước khi huỷ, lại thành còn đúng."""
     if current.scope_kind == REVIEW_SCOPE_YEAR:
         return False
     if current.scope_kind != REVIEW_SCOPE_LIST:
@@ -1661,5 +1775,6 @@ def input_outdated(run_inputs: Mapping[str, Any], current: SessionInputs) -> boo
         run_inputs.get("member_set_sha256") != member_set_sha256(current.member_ids)
         or current.floors is None
         or run_inputs.get("floors") != [dict(f) for f in current.floors]
+        or run_inputs.get("session_caps") != [dict(c) for c in current.session_caps]
         or quota_table_changed(run_inputs, current.quota_table)
     )

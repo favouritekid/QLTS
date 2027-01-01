@@ -9,12 +9,13 @@
  *    ⇒ ca "trạng thái nháp mà máy chủ không cho huỷ" ĐỎ;
  *  - tải lại lỗi (429) ⇒ hiện LỖI, không vẽ dữ liệu cũ;
  *  - huỷ: lý do trắng / quá 1000 ký tự ⇒ khoá nút; gửi `version` của E3 + lý do đã cắt khoảng trắng; 409 STALE ⇒ GIỮ lý do, E3 tải
- *    lại, bấm lại gửi `version` MỚI; 409 NOT_DRAFT ⇒ đóng hộp + câu máy chủ; 503 đóng băng; 422; mất kết nối ⇒ "chưa rõ", E3 tải lại
+ *    lại, đóng hộp xem lại rồi mở lại mới gửi được, `version` MỚI; 409 NOT_DRAFT ⇒ đóng hộp + câu máy chủ; 503 đóng băng; 422;
+ *    bị từ chối mà máy chủ thôi cho huỷ ⇒ câu ấy còn trên trang tới khi bấm Đóng; mất kết nối ⇒ "chưa rõ", E3 tải lại
  *    (đã huỷ thì hộp tự đóng vì máy chủ thôi trả `cancel`).
  * Dữ liệu giả.
  */
 import { QueryClientProvider } from "@tanstack/react-query"
-import { fireEvent, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import { delay, http, HttpResponse } from "msw"
 import { toast } from "sonner"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -24,16 +25,22 @@ import {
   CANCEL_REASON_INVALID,
   CANCEL_STALE,
   CANCELLED_FLOORS_NOTE,
+  CANCELLED_NOTE,
   CONFIG_CHANGED_BANNER,
   CONFIG_CHANGED_FACT,
   FROZEN_MESSAGE,
+  LOCKED_BANNER,
+  NETWORK_DOWN,
   NO_DONE_RUN,
   RATE_LIMITED_MESSAGE,
-  READ_NETWORK_MESSAGE,
+  REVIEW_DRAFT_NOTE,
   SESSION_NOT_FOUND_MESSAGE,
-  WRITE_UNCERTAIN_MESSAGE,
   quotaTableDraftBanner,
+  readFailedMessage,
+  writeUncertainMessage,
 } from "@/lib/review-sessions/messages"
+import { MEMBER_STALE_FACT, RELOAD_FAILED } from "@/lib/review-sessions/member-messages"
+import { reviewSessionKeys } from "@/lib/hooks/use-review-sessions"
 import { useAuthStore } from "@/lib/stores/auth.store"
 import { mocCoMenu, nguoiThu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
@@ -172,6 +179,12 @@ describe("M2 — đầu trang, băng cảnh báo", () => {
     expect(screen.getByTestId("lan-xet-huy")).toHaveTextContent("Huỷ bởi Người dùng #1")
     expect(screen.getByTestId("lan-xet-huy")).toHaveTextContent("Lý do: <lý do>")
     expect(screen.queryByTestId("thanh-nut")).toBeNull()
+  })
+
+  it("đã huỷ, người không xem được lượt kiểm ⇒ băng không chỉ sang lượt kiểm", async () => {
+    mayChuE3([json(sessionDaHuyGia({ can_view_runs: false }))])
+    await moChiTiet()
+    expect((await screen.findByTestId("bang-da-huy")).textContent).toBe(CANCELLED_NOTE)
   })
 
   it("S3 (phụ lục S3/S7): 'Tạo bởi' / 'Huỷ bởi' hiện HỌ TÊN của ĐÚNG người ở từng cột (hai người khác nhau)", async () => {
@@ -345,7 +358,15 @@ describe("M7 — huỷ lần xét", () => {
     expect(await screen.findByTestId("lan-xet-trang-thai")).toHaveTextContent("Đã huỷ")
   })
 
-  it("409 REVIEW_SESSION_STALE ⇒ GIỮ lý do, câu riêng, E3 tải lại; bấm lại gửi version MỚI", async () => {
+  /** Bấm Đóng để xem lại trang, rồi mở hộp lần nữa. */
+  async function dongRoiMoLai() {
+    fireEvent.click(screen.getByRole("button", { name: "Đóng" }))
+    await waitFor(() => expect(screen.queryByTestId("hop-huy-lan-xet")).toBeNull())
+    await waitFor(() => expect(screen.getByTestId("nut-cancel")).toBeEnabled())
+    await moHopHuy()
+  }
+
+  it("409 REVIEW_SESSION_STALE ⇒ câu riêng, khoá nút; đóng xem lại rồi mở lại ⇒ lý do CÒN, gửi version MỚI", async () => {
     // Biến thể phá: làm mới chỉ ở onSuccess ⇒ E3 không tải lại ⇒ lần bấm hai vẫn gửi version 2 ⇒ ĐỎ.
     const dem = mayChuE3([json(sessionGia({ version: 2 })), json(sessionGia({ version: 5 }))])
     let lan = 0
@@ -365,13 +386,75 @@ describe("M7 — huỷ lần xét", () => {
     expect(await screen.findByTestId("huy-loi")).toHaveTextContent(CANCEL_STALE)
     expect(screen.getByTestId("huy-ly-do")).toHaveValue("lý do huỷ")
     await waitFor(() => expect(dem.lan).toBe(2))
-    await waitFor(() => expect(screen.getByTestId("huy-xac-nhan")).toBeEnabled())
+    await waitFor(() => expect(screen.queryByTestId("lan-xet-dang-tai-lai")).toBeNull())
+    expect(screen.getByTestId("huy-xac-nhan")).toBeDisabled() // hộp che trang ⇒ chưa xem lại được
+    await dongRoiMoLai()
+    expect(screen.queryByTestId("huy-loi")).toBeNull()
+    expect(screen.getByTestId("huy-ly-do")).toHaveValue("lý do huỷ")
     fireEvent.click(screen.getByTestId("huy-xac-nhan"))
     await waitFor(() => expect(than).toHaveLength(2))
     expect(than).toEqual([
       { version: 2, reason: "lý do huỷ" },
       { version: 5, reason: "lý do huỷ" },
     ])
+  })
+
+  it("lần xét đổi ở nơi khác và E3 đã tải lại ngầm lúc đang gõ lý do ⇒ khoá nút, nói vì sao; mở lại hộp mới gửi được, version mới", async () => {
+    mayChuE3([json(sessionGia({ version: 2 })), json(sessionGia({ version: 5, floors: [] }))])
+    const than = mayChuHuy(json(sessionDaHuyGia({ version: 6 })))
+    const { queryClient } = await moChiTiet()
+    await moHopHuy()
+    goLyDo("lý do huỷ")
+    await act(() => queryClient.invalidateQueries({ queryKey: reviewSessionKeys.detail(3) }))
+    await waitFor(() => expect(screen.getByTestId("lan-xet-so-san")).toHaveTextContent("0")) // màn đã vẽ bản mới
+    expect(screen.getByTestId("huy-doi")).toHaveTextContent(CANCEL_STALE)
+    expect(screen.getByTestId("huy-xac-nhan")).toBeDisabled()
+    await dongRoiMoLai()
+    expect(screen.queryByTestId("huy-doi")).toBeNull()
+    fireEvent.click(screen.getByTestId("huy-xac-nhan"))
+    await waitFor(() => expect(screen.queryByTestId("hop-huy-lan-xet")).toBeNull())
+    expect(than).toEqual([{ version: 5, reason: "lý do huỷ" }])
+  })
+
+  it("bị từ chối vì lý do khác mà lần xét cũng vừa đổi ⇒ hiện cả hai câu, vẫn khoá nút", async () => {
+    mayChuE3([json(sessionGia({ version: 2 })), json(sessionGia({ version: 5 }))])
+    mayChuHuy(json({ detail: "Admission frozen", code: "ADMISSION_FROZEN", frozen_prefix: "/api/admission-config" }, 503))
+    await moChiTiet()
+    await moHopHuy()
+    goLyDo("lý do")
+    fireEvent.click(screen.getByTestId("huy-xac-nhan"))
+    expect(await screen.findByTestId("huy-doi")).toHaveTextContent(CANCEL_STALE)
+    expect(screen.getByTestId("huy-loi")).toHaveTextContent(FROZEN_MESSAGE)
+    expect(screen.getByTestId("huy-xac-nhan")).toBeDisabled()
+  })
+
+  it("bị từ chối, máy chủ thôi cho huỷ (lần xét đã khoá) ⇒ câu từ chối còn trên trang tới khi bấm Đóng", async () => {
+    mayChuE3([json(sessionGia()), json(sessionGia({ status: "locked", available_actions: [], locked_at: "2026-12-29T03:00:00Z" }))])
+    mayChuHuy(json({ detail: "Admission frozen", code: "ADMISSION_FROZEN", frozen_prefix: "/api/admission-config" }, 503))
+    await moChiTiet()
+    await moHopHuy()
+    goLyDo("lý do")
+    fireEvent.click(screen.getByTestId("huy-xac-nhan"))
+    const nut = await screen.findByTestId("huy-loi-dong")
+    expect(screen.queryByTestId("hop-huy-lan-xet")).toBeNull()
+    expect(screen.getByTestId("huy-loi")).toHaveTextContent(FROZEN_MESSAGE)
+    fireEvent.click(nut)
+    expect(screen.queryByTestId("huy-loi")).toBeNull()
+  })
+
+  it("đóng hộp huỷ, xem lại rồi mở lại ⇒ mốc là version lúc mở lại", async () => {
+    mayChuE3([json(sessionGia({ version: 2 })), json(sessionGia({ version: 5, floors: [] }))])
+    const than = mayChuHuy(json(sessionDaHuyGia({ version: 6 })))
+    const { queryClient } = await moChiTiet()
+    await moHopHuy()
+    goLyDo("lý do huỷ")
+    fireEvent.click(screen.getByRole("button", { name: "Đóng" }))
+    await waitFor(() => expect(screen.queryByTestId("hop-huy-lan-xet")).toBeNull())
+    await act(() => queryClient.invalidateQueries({ queryKey: reviewSessionKeys.detail(3) }))
+    await waitFor(() => expect(screen.getByTestId("lan-xet-so-san")).toHaveTextContent("0"))
+    await moHopHuy()
+    fireEvent.click(screen.getByTestId("huy-xac-nhan"))
+    await waitFor(() => expect(than).toEqual([{ version: 5, reason: "lý do huỷ" }]))
   })
 
   it("409 REVIEW_SESSION_NOT_DRAFT ⇒ đóng hộp, báo câu máy chủ, E3 tải lại", async () => {
@@ -428,7 +511,7 @@ describe("M7 — huỷ lần xét", () => {
     await moHopHuy()
     goLyDo("lý do")
     fireEvent.click(screen.getByTestId("huy-xac-nhan"))
-    expect(await screen.findByTestId("huy-loi")).toHaveTextContent(WRITE_UNCERTAIN_MESSAGE)
+    expect(await screen.findByTestId("huy-loi")).toHaveTextContent(writeUncertainMessage(NETWORK_DOWN))
     await waitFor(() => expect(dem.lan).toBe(2))
     expect(screen.getByTestId("hop-huy-lan-xet")).toBeInTheDocument()
   })
@@ -475,12 +558,13 @@ describe("rà F01-4 — lý do huỷ đã gõ không mất khi E3 tải lại l�
     expect(await screen.findByTestId("lan-xet-loi")).toHaveTextContent(RATE_LIMITED_MESSAGE)
     expect(screen.queryByTestId("hop-huy-lan-xet")).toBeNull()
     expect(screen.queryByTestId("huy-ly-do")).toBeNull()
+    expect(screen.getByTestId("huy-loi")).toHaveTextContent(`${MEMBER_STALE_FACT} ${RELOAD_FAILED}`)
     expect(dem.lan).toBe(2)
 
     // Tải lại ⇒ lỗi mạng (vẫn nhánh lỗi).
     await waitFor(() => expect(screen.getByTestId("lan-xet-tai-lai")).toBeEnabled())
     fireEvent.click(screen.getByTestId("lan-xet-tai-lai"))
-    await waitFor(() => expect(screen.getByTestId("lan-xet-loi")).toHaveTextContent(READ_NETWORK_MESSAGE))
+    await waitFor(() => expect(screen.getByTestId("lan-xet-loi")).toHaveTextContent(readFailedMessage(NETWORK_DOWN)))
     expect(dem.lan).toBe(3)
 
     // Tải lại ⇒ thành công (version 5).
@@ -489,7 +573,15 @@ describe("rà F01-4 — lý do huỷ đã gõ không mất khi E3 tải lại l�
     expect(await screen.findByTestId("lan-xet-tieu-de")).toBeInTheDocument()
     expect(dem.lan).toBe(4)
 
-    // Mở hộp huỷ: lý do còn nguyên.
+    // Hộp tự hiện lại, câu từ chối còn nguyên và chưa bấm huỷ được: người dùng chưa xem bản mới.
+    expect(await screen.findByTestId("hop-huy-lan-xet")).toBeInTheDocument()
+    expect(screen.getByTestId("huy-loi")).toHaveTextContent(CANCEL_STALE)
+    await waitFor(() => expect(screen.queryByTestId("lan-xet-dang-tai-lai")).toBeNull())
+    expect(screen.getByTestId("huy-xac-nhan")).toBeDisabled()
+
+    // Đóng, xem lại, mở lại: lý do còn nguyên.
+    fireEvent.click(screen.getByRole("button", { name: "Đóng" }))
+    await waitFor(() => expect(screen.queryByTestId("hop-huy-lan-xet")).toBeNull())
     fireEvent.click(screen.getByTestId("nut-cancel"))
     expect(await screen.findByTestId("hop-huy-lan-xet")).toBeInTheDocument()
     expect(screen.getByTestId("huy-ly-do")).toHaveValue("lý do huỷ")
@@ -518,5 +610,58 @@ describe("rà F01-4 — lý do huỷ đã gõ không mất khi E3 tải lại l�
     expect(await screen.findByTestId("lan-xet-tieu-de")).toHaveTextContent("Lần xét số 4")
     await moHopHuy()
     expect(screen.getByTestId("huy-ly-do")).toHaveValue("")
+  })
+})
+
+/**
+ * Thanh nút và lần xét đã khoá.
+ * Biến thể phá: thao tác lạ vẽ thành "Kiểm hồ sơ" ⇒ ca thứ nhất ĐỎ; coi mọi trạng thái khác nháp là đã huỷ ⇒ ca thứ hai ĐỎ.
+ */
+describe("M2 — thao tác có nút ở chỗ khác, lần xét đã khoá", () => {
+  it("edit_caps, adjust, select không lên thanh nút và không thành nút 'Kiểm hồ sơ'", async () => {
+    mayChuE3([json(sessionGia({ available_actions: ["edit_caps", "adjust", "select", "cancel"] }))])
+    await moChiTiet()
+    const thanh = await screen.findByTestId("thanh-nut")
+    expect(Array.from(thanh.querySelectorAll("button")).map((b) => b.textContent)).toEqual(["Huỷ lần xét"])
+  })
+
+  it("đã khoá: ai khoá, băng đã khoá; không câu lần xét nháp, không câu đã huỷ; cờ đã đổi chỉ nêu sự thật", async () => {
+    mayChuE3([
+      json(
+        sessionGia({
+          status: "locked",
+          available_actions: [],
+          locked_by_user_id: 1,
+          locked_by_full_name: "<người khoá>",
+          locked_at: "2026-12-29T03:00:00Z",
+          latest_run: runSummaryGia({ config_changed_since_run: true }),
+        }),
+      ),
+    ])
+    await moChiTiet()
+    expect(await screen.findByTestId("lan-xet-khoa")).toHaveTextContent("Khoá bởi <người khoá> lúc")
+    expect(screen.getByTestId("bang-da-khoa")).toHaveTextContent(LOCKED_BANNER)
+    expect(screen.queryByTestId("lan-xet-mo-khoa")).toBeNull()
+    expect(screen.queryByTestId("bang-da-huy")).toBeNull()
+    expect(screen.queryByText(REVIEW_DRAFT_NOTE)).toBeNull()
+    expect(screen.getByTestId("bang-cau-hinh-doi").textContent).toBe(CONFIG_CHANGED_FACT)
+  })
+
+  it("đã từng mở khoá ⇒ ai mở, lý do", async () => {
+    mayChuE3([
+      json(
+        sessionGia({
+          unlocked_by_user_id: 2,
+          unlocked_by_full_name: "<người mở>",
+          unlocked_at: "2026-12-29T04:00:00Z",
+          unlock_reason: "<lý do>",
+        }),
+      ),
+    ])
+    await moChiTiet()
+    const dong = await screen.findByTestId("lan-xet-mo-khoa")
+    expect(dong).toHaveTextContent("Mở khoá bởi <người mở> lúc")
+    expect(dong).toHaveTextContent("lý do: <lý do>")
+    expect(screen.queryByTestId("bang-da-khoa")).toBeNull()
   })
 })

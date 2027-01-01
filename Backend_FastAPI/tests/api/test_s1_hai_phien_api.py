@@ -77,7 +77,9 @@ async def _bo_em(s, d) -> None:
             {"s": d["sid"], "p": d["hs"]["a"]},
         )
     ).scalar_one()
-    await member_service.remove_member(s, d["sid"], mid, reason="Lý do giả", version=3, actor_user_id=d["admin"])
+    await member_service.remove_member(
+        s, d["sid"], mid, reason="Lý do giả", as_mistake=False, version=3, actor_user_id=d["admin"]
+    )
 
 
 async def _doi_san(s, d) -> None:

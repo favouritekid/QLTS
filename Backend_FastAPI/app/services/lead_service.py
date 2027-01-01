@@ -43,6 +43,7 @@ from .lead_profile_sync import (
     SYNCABLE_FIELDS,
     detect_changed_personal_fields,
     lock_lead_and_profiles,
+    settle_held_full_name,
     sync_profile_from_lead,
 )
 from ..core.events import SystemEvents
@@ -1525,7 +1526,7 @@ async def update_lead(
         try:
             # ✅ REFACTORED: Use LeadRepository for locking
             repo = LeadRepository(db)
-            db_lead, held_profile_ids = await lock_lead_and_profiles(
+            db_lead, held_profile_ids, lead_profile_ids = await lock_lead_and_profiles(
                 db, lead_id, lead_in.model_dump(exclude_unset=True)
             )
 
@@ -1571,6 +1572,9 @@ async def update_lead(
 
             # Lấy dữ liệu cập nhật từ schema Pydantic
             update_data = lead_in.model_dump(exclude_unset=True)
+
+            # Khách có hồ sơ đang giữ chỗ ở một lần xét đã khoá: Quyết định sẽ in họ tên này nên không đổi được.
+            await settle_held_full_name(db, db_lead, update_data, lead_profile_ids)
 
             # =========================================================================
             # ✅ IDENTITY FIELD LOCK: Block updates to identity fields when profile locked

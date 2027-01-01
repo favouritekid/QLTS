@@ -183,6 +183,9 @@ async def test_nang_cap_luoc_do_khop_model_trigger_song_va_dong_casbin(csdl_truo
         assert e.value.sqlstate == "QLC02"
         assert await _casbin(k) == set(_mig().CASBIN_POLICIES)
 
+        # Model mang trạng thái HEAD: ``s2lock20261229`` nới hai CHECK và thay thân hàm của bảng này ⇒ nâng nốt tới head rồi mới so.
+        rc, out = await _alembic(ten, "upgrade", "head")
+        assert rc == 0, out[-3000:]
         ten_mau = await _tao_db()
         try:
             await _create_all(ten_mau)

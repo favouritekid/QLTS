@@ -1,5 +1,5 @@
 # app/core/deps.py
-from typing import Any, AsyncIterator, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Annotated, Any, AsyncIterator, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 import re
 
@@ -10,6 +10,7 @@ from .constants import UserRole, role_outranks
 from fastapi import Cookie, Depends, Header, Path, Query, Request, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jwt.exceptions import PyJWTError as JWTError
+from sqlalchemy import ColumnElement, false
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import hmac
@@ -1634,6 +1635,39 @@ async def get_lead_for_user(
         return lead
 
     raise ResourceNotFoundError(detail="Lead not found")
+
+
+async def get_lead_visibility(
+    db: AsyncSession = Depends(database.get_db),
+    current_user: models.User = Depends(get_current_active_user),
+) -> Optional[ColumnElement[bool]]:
+    """
+    Điều kiện SQL "lead người xem được mở", cho các danh sách của trang cán bộ.
+
+    Phạm vi của trang tính theo CÁN BỘ đang được xem, còn quyền mở một lead tính theo
+    ĐƠN VỊ của lead (:func:`get_lead_for_user`). Hai thứ lệch nhau khi cán bộ chuyển đơn
+    vị mà lead cũ chưa giao lại: lead vẫn đứng tên người ấy nhưng thuộc đơn vị cũ.
+
+    Đường nào trả tên, số điện thoại hay ghi chú của lead thì đưa điều kiện này vào chính
+    câu lấy lead, TRƯỚC khi đếm, cắt ``limit`` và cắt trang; lọc sau thì tổng và số trang
+    vẫn để lộ. ``None`` là không phải lọc thêm: quản trị mở được mọi lead, cán bộ chỉ
+    vào được trang của chính mình.
+    """
+    if current_user.role in (UserRole.ADMIN, UserRole.OFFICER):
+        return None
+
+    if current_user.role == UserRole.MANAGER and current_user.unit_id is not None:
+        from ..repositories.organization_repository import OrganizationRepository
+
+        unit_ids = await OrganizationRepository(db).get_descendant_unit_ids(
+            current_user.unit_id
+        )
+        return models.Lead.unit_id.in_(unit_ids)
+
+    return false()
+
+
+LeadVisibility = Annotated[Optional[ColumnElement[bool]], Depends(get_lead_visibility)]
 
 
 async def get_reopen_request_for_user(
@@ -5679,6 +5713,7 @@ NAV_NON_GATES: Dict[Callable[..., Any], str] = {
     database.get_db: "phiên CSDL",
     get_review_snapshot: "phiên CSDL chỉ đọc trên một ảnh chụp (S1) — không từ chối",
     get_lead_list_filter: "bộ lọc phạm vi lead; chỉ từ chối Quản lý chưa gán đơn vị (R128 Q9 chấp nhận)",
+    get_lead_visibility: "điều kiện xem lead của trang cán bộ — không từ chối (không có quyền = danh sách rỗng)",
     get_user_directory_scope: "bộ giải phạm vi danh sách tài khoản — không từ chối (phạm vi rỗng = danh sách rỗng)",
     get_user_admin_directory_scope: "bộ giải phạm vi danh sách tài khoản (dạng đầy đủ) — không từ chối",
 }

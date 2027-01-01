@@ -1362,7 +1362,7 @@ jobs:
           # `test_deploy_dong_cua_ghi.py` vào Tier 5 (đường A, 12-10-2026): cùng
           # họ với ba tệp `test_deploy_*` — chạy THẬT `scripts/deploy.sh` với
           # stub `docker`/`git`, không đụng CSDL. Nó khoá Step 4c (đóng cửa ghi
-          # trước pg_dump, bước (d) trước phát lại, trap theo pha). Ghim WHOLE-FILE.
+          # trước pg_dump, bước (d) trước phát lại, trap theo pha). Ghim WHOLE-FILE. Nay ở lát riêng `Tier 5s` cuối khối matrix.
           # `test_deploy_van_tay_luoc_do_sql.py` (vòng 2) cũng ở đây: nó chạy THẬT các câu SQL
           # của Step 4c (vân tay lược đồ, phiên lạ, bộ đếm) trên CSDL test — stub `docker`
           # không bao giờ đưa SQL tới PostgreSQL. Ghim WHOLE-FILE.
@@ -1507,7 +1507,6 @@ jobs:
               tests/unit/test_gitignore_export_pii.py
               tests/unit/test_deploy_ghim_sha.py
               tests/unit/test_deploy_atomic_writers.py
-              tests/unit/test_deploy_dong_cua_ghi.py
               tests/integration/test_deploy_van_tay_luoc_do_sql.py
               tests/unit/test_smoke_stack_co_lap.py
               tests/unit/test_smoke_bootstrap_personas.py
@@ -1811,20 +1810,56 @@ jobs:
           # danh sách, ba cột lần xét, trigger, sáu dòng Casbin xem của Ban thư ký). Lát RIÊNG như 5k / 5l / 5m; ngoài mọi tier thì
           # required check vẫn xanh mà không chạy (CLAUDE.md §11). Ghim WHOLE-FILE. Tên 5p (5n, 5o đã dùng). Tệp cũ bị chạm nằm sẵn ở
           # tier của chúng. Mười ba mục kiểm bắt buộc của gói ⇒ tên ca: bàn giao máy chủ S1.
+          # `test_s2_khoa_*`: khoá lần xét (migration s2lock20261229, trigger, bảng số trên giấy) nối thẳng sau S1, dùng lại trợ giúp của
+          # hai tệp `test_s1_*_lockin` / `test_s1_migration` ⇒ cùng lát.
           - tier: Tier 5p — S1 lần xét theo danh sách
             tests: >-
               tests/unit/test_s1_bang_tra_ly_do.py
               tests/unit/test_s1_ddl_lockin.py
               tests/unit/test_s1_hop_dong_api.py
               tests/unit/test_s1_luat_thuan.py
+              tests/unit/test_s2_khoa_ddl_lockin.py
               tests/integration/test_s1_dem_cau_db.py
               tests/integration/test_s1_migration.py
               tests/integration/test_s1_rang_buoc_db.py
+              tests/integration/test_s2_khoa_migration.py
               tests/api/test_s1_cho_rut_api.py
               tests/api/test_s1_danh_sach_api.py
               tests/api/test_s1_hai_phien_api.py
               tests/api/test_s1_lua_chon_api.py
               tests/api/test_s1_quyen_api.py
+          # S2 — Ban thư ký quyết, Admin điều chỉnh, em đang giữ chỗ: luật xếp chỗ hai giới hạn, chuỗi lựa chọn theo từng câu hỏi, kết quả từng
+          # em và cả lần xét (hàm thuần), các tệp trên CSDL thật; `test_s2_bo_dem_*`: bộ đếm chỗ tính thêm em đang giữ chỗ; `test_s2_doi_soat_*`:
+          # em chiếm chỗ mà chưa rõ ngành; `test_s2_chot_*`: chốt ở chỗ đổi trạng thái hồ sơ; `test_s2_tran_nhom_api`: trần nhóm ngành ở bốn nút
+          # đang chạy; em đang giữ chỗ thì chặn đổi trạng thái, dữ kiện, họ tên (`test_s2_chan_*`, `test_s2_chot_ho_ten_api`, `test_s2_co_nut_*`)
+          # và ca đọc mã kể mọi nơi ghi dữ kiện hồ sơ; `test_s2_khoa_{trigger,dong_thoi}_db`: trigger canh lần xét đã khoá, một kết nối và
+          # hai phiên chạy chồng. Lát RIÊNG: 5p đã có migration S1 và S2, thêm nữa thì gần trần thời gian. Ngoài mọi tier thì required
+          # check vẫn xanh mà không chạy (CLAUDE.md §11). Ghim WHOLE-FILE. Tệp cũ bị chạm nằm sẵn ở tier của chúng.
+          - tier: Tier 5s — S2 giữ chỗ và kết quả xét
+            tests: >-
+              tests/unit/test_s2_xep_cho.py
+              tests/unit/test_s2_chuoi_lua_chon.py
+              tests/unit/test_s2_ket_qua_tung_em.py
+              tests/unit/test_s2_ket_qua_lan_xet.py
+              tests/unit/test_s2_cau_chu_ket_qua.py
+              tests/unit/test_s2_hop_dong_api.py
+              tests/unit/test_s2_giao_dien_ma_dong.py
+              tests/integration/test_s2_giu_cho_db.py
+              tests/integration/test_s2_bo_dem_giu_cho_db.py
+              tests/integration/test_s2_doi_soat_nganh_db.py
+              tests/integration/test_s2_chot_doi_trang_thai_db.py
+              tests/integration/test_s2_may_xet_db.py
+              tests/integration/test_s2_lua_chon_db.py
+              tests/api/test_s2_tran_nhom_api.py
+              tests/api/test_s2_ket_qua_api.py
+              tests/api/test_s2_so_tren_giay_api.py
+              tests/unit/test_s2_noi_ghi_du_kien.py
+              tests/api/test_s2_chan_thao_tac_api.py
+              tests/api/test_s2_chan_du_kien_api.py
+              tests/api/test_s2_chot_ho_ten_api.py
+              tests/api/test_s2_co_nut_ho_so_api.py
+              tests/integration/test_s2_khoa_trigger_db.py
+              tests/integration/test_s2_khoa_dong_thoi_db.py
           # GĐ2 L3 — danh mục THCS (owner 22-11): mã nội bộ NB + 6 số, bộ nạp danh mục Bộ bỏ qua NB, mã xã bắt buộc,
           # KV gợi ý từ xã (từ năm 2000) + câu kiểm lệch; công cụ ghép tên trường THCS gõ tay (bảng ghép + áp ghép có chạy
           # thử, chạy thật khoá bằng cờ). Lát RIÊNG (ca API + migration trên CSDL thật). Ngoài mọi tier thì
@@ -1997,6 +2032,11 @@ jobs:
               tests/integration/test_kpi_history_backfill_load.py
               tests/integration/test_kpi_history_backfill_mutations.py
               tests/unit/test_celery_task_registry.py
+          # `deploy.sh` chạy THẬT với `docker` / `git` giả, mỗi ca vài giây: tệp này mất 27 phút trong 64 phút của lát Tier 5,
+          # sát trần 75 phút (trần KHÔNG nâng: nâng là che bệnh). Lát RIÊNG thì cả hai dưới 40 phút. Ghim WHOLE-FILE, ở ĐÚNG MỘT lát.
+          - tier: Tier 5s — Cửa ghi của deploy.sh
+            tests: >-
+              tests/unit/test_deploy_dong_cua_ghi.py
 
     env:
       APP_ENV: test

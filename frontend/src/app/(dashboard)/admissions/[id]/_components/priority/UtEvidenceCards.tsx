@@ -65,6 +65,7 @@ import { API_BASE_URL } from "@/lib/api/client"
 import {
   describePriorityEvidenceError,
   priorityEvidenceBlockText,
+  priorityEvidenceFallbackText,
 } from "@/lib/priority-evidence/messages"
 import type { PriorityObjectCatalogItem } from "@/lib/api/priority-objects"
 import {
@@ -250,7 +251,7 @@ function UtEvidenceCardItem({
       { version: profile.version ?? 0 },
       {
         onSuccess: () => toast.success(`Đã bỏ chọn UT${subCode}.`),
-        onError: (err) => toast.error(`Bỏ chọn UT${subCode} thất bại: ${err.message}`),
+        onError: (err) => toast.error(`Bỏ chọn UT${subCode} thất bại: ${priorityEvidenceFallbackText(err)}`),
       },
     )
   }
@@ -487,7 +488,7 @@ function UntickConfirmDialog({ subCode, profile, onClose }: UntickConfirmDialogP
           onClose()
         },
         onError: (err) => {
-          toast.error(`Bỏ chọn UT${subCode} thất bại: ${err.message}`)
+          toast.error(`Bỏ chọn UT${subCode} thất bại: ${priorityEvidenceFallbackText(err)}`)
         },
       },
     )

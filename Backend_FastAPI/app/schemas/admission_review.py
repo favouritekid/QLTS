@@ -40,10 +40,22 @@ ROWS_PAGE_SIZE_DEFAULT = 50
 ROW_REASON_CODE_PATTERN = r"^[A-Za-z0-9_:]+$"
 ROW_FLAG_PATTERN = r"^[a-z0-9_]+$"
 
-SessionStatus = Literal["draft", "cancelled"]  # hợp đồng §4.1 (C nới ``locked``, ``signed``)
-SessionAction = Literal[  # hợp đồng §4.2; hai thao tác đầu chỉ có ở lần xét theo danh sách (S1)
-    "edit_members", "edit_old_decision", "edit_floors", "run_evaluate", "cancel"
+#: Hai danh sách mã đóng, mỗi danh sách có ca so với hằng của mô hình / dịch vụ: sót một mã là cả màn trả 500.
+SessionStatus = Literal["draft", "cancelled", "locked"]
+SessionAction = Literal[
+    "edit_members",
+    "edit_old_decision",
+    "edit_floors",
+    "run_evaluate",
+    "cancel",
+    "edit_caps",
+    "adjust",
+    "lock",
+    "unlock",
+    "select",
+    "propose",
 ]
+SeatLimit = Literal["major_quota", "session_cap"]
 ScopeKind = Literal["year", "list"]  # S1 — phạm vi lần xét, chọn lúc tạo, không bao giờ đổi
 RowTab = Literal["auto", "needs_decision", "not_passed", "ineligible"]  # hợp đồng §4.5
 
@@ -93,6 +105,16 @@ def parse_old_decision_number(value: Optional[str]) -> Optional[str]:
         raise ValueError("số Quyết định cũ không được để trống")
     if len(value) > OLD_DECISION_NUMBER_MAX:
         raise ValueError("số Quyết định cũ tối đa %d ký tự" % OLD_DECISION_NUMBER_MAX)
+    return value
+
+
+def parse_reason(value: Optional[str], *, name: str, max_length: int) -> str:
+    """Lý do BẮT BUỘC của một thao tác (``name`` = tên trong câu lỗi): cắt khoảng trắng hai đầu, không trống, không quá dài."""
+    value = (value or "").strip()
+    if not value:
+        raise ValueError("%s không được để trống" % name)
+    if len(value) > max_length:
+        raise ValueError("%s tối đa %d ký tự" % (name, max_length))
     return value
 
 
@@ -149,12 +171,7 @@ class ReviewSessionCancelIn(BaseModel):
     @field_validator("reason")
     @classmethod
     def _reason(cls, v: str) -> str:
-        v = (v or "").strip()
-        if not v:
-            raise ValueError("lý do huỷ không được để trống")
-        if len(v) > CANCEL_REASON_MAX_LENGTH:
-            raise ValueError("lý do huỷ tối đa %d ký tự" % CANCEL_REASON_MAX_LENGTH)
-        return v
+        return parse_reason(v, name="lý do huỷ", max_length=CANCEL_REASON_MAX_LENGTH)
 
 
 class ReviewRunCreateIn(BaseModel):
@@ -215,7 +232,7 @@ class RunSummaryOut(BaseModel):
     #: R20 (Codex S1) — ``True`` ⇔ ``rule_version`` khác bộ luật HIỆN HÀNH của máy chủ: kết quả theo luật cũ, không ghi lựa chọn
     #: được (409 ``SELECTION_RUN_RULE_OUTDATED``) — giao diện báo "chạy kiểm hồ sơ lại".
     rule_outdated: bool = False
-    #: S1 — danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lượt này; CHỈ lần xét theo danh sách, toàn năm luôn ``False``.
+    #: S1 — danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi sau lượt này; CHỈ lần xét theo danh sách, toàn năm luôn ``False``.
     input_outdated: bool
     #: S1 — phạm vi của lần xét. Khoá mốc để giao diện biết phản hồi là của máy chủ có S1 (bổ sung 5 §2).
     scope_kind: ScopeKind
@@ -246,6 +263,15 @@ class SessionOut(BaseModel):
     cancelled_by_full_name: Optional[str] = None
     cancelled_at: Optional[datetime] = None
     cancel_reason: Optional[str] = None
+    #: S2 — có đủ ba trường khi và chỉ khi lần xét đang khoá.
+    locked_by_user_id: Optional[int]
+    locked_by_full_name: Optional[str]
+    locked_at: Optional[datetime]
+    #: S2 — lần mở khoá GẦN NHẤT; chưa mở lần nào ⇒ ``null``.
+    unlocked_by_user_id: Optional[int]
+    unlocked_by_full_name: Optional[str]
+    unlocked_at: Optional[datetime]
+    unlock_reason: Optional[str]
     quota_table: QuotaTableStateOut
     floors: List[FloorOut]
     latest_run: Optional[RunSummaryOut] = None
@@ -259,6 +285,9 @@ class SessionOut(BaseModel):
     member_count: Optional[int]
     #: ``False`` ⇒ người gọi không gọi được E7–E9.
     can_view_runs: bool
+    #: S2 — có ít nhất một câu trả lời của Ban thư ký hoặc điều chỉnh của Admin chưa bị bỏ, của em đang trong danh sách (toàn năm: của mọi em).
+    #: Giao diện dùng để nhắc trước khi sửa danh sách; không phải tải cả danh sách lựa chọn về chỉ để biết có hay không.
+    has_selections: bool
 
 
 class SessionListItemOut(BaseModel):
@@ -298,14 +327,28 @@ class RunFloorInputOut(BaseModel):
     floor_score: str = Field(..., pattern=SCORE_TEXT_PATTERN)
 
 
-#: S1 — ba khoá ``inputs`` chỉ lượt của lần xét theo danh sách có.
-LIST_RUN_INPUT_KEYS = ("scope_kind", "member_count", "member_set_sha256")
+#: Các khoá ``inputs`` chỉ lượt của lần xét theo danh sách có (ba khoá đầu của S1, hai khoá sau của S2).
+LIST_RUN_INPUT_KEYS = ("scope_kind", "member_count", "member_set_sha256", "session_caps", "session_caps_unmatched")
+
+
+class RunSessionCapInputOut(BaseModel):
+    """Số tối đa của một ngành trên Quyết định cũ, đã chụp lúc chạy."""
+
+    offering_academic_info_id: int
+    max_admissions: int
+
+
+class RunSessionCapUnmatchedInputOut(BaseModel):
+    """Số của một ngành trên Quyết định cũ không còn học vụ: chỉ để cộng tổng, không xếp hạng ai theo nó."""
+
+    major_label: str
+    max_admissions: int
 
 
 class RunInputsOut(BaseModel):
-    """Đầu vào của run — BẤT BIẾN; ``floors`` là ẢNH CHỤP GIÁ TRỊ (P4), không tham chiếu bảng sàn. Ba khoá S1
-    (:data:`LIST_RUN_INPUT_KEYS`) VẮNG hẳn ở lượt toàn năm — không trả ``null``: phản hồi giữ đúng JSON đã ghi, và giao diện khai ba
-    khoá này là "có thể vắng", không phải "có thể null"."""
+    """Đầu vào của run — BẤT BIẾN; ``floors`` là ẢNH CHỤP GIÁ TRỊ (P4), không tham chiếu bảng sàn. Các khoá của lượt theo danh sách
+    (:data:`LIST_RUN_INPUT_KEYS`) VẮNG hẳn ở lượt toàn năm (hai khoá số tối đa vắng cả ở lượt chạy trước khi có chúng) — không trả
+    ``null``: phản hồi giữ đúng JSON đã ghi, và giao diện khai chúng là "có thể vắng", không phải "có thể null"."""
 
     academic_year: int
     session_version: int
@@ -316,6 +359,8 @@ class RunInputsOut(BaseModel):
     scope_kind: Optional[ScopeKind] = None
     member_count: Optional[int] = None
     member_set_sha256: Optional[str] = None
+    session_caps: Optional[List[RunSessionCapInputOut]] = None
+    session_caps_unmatched: Optional[List[RunSessionCapUnmatchedInputOut]] = None
 
     @model_serializer(mode="wrap")
     def _drop_absent_list_keys(self, handler):
@@ -442,6 +487,14 @@ class ScorePartsOut(BaseModel):
     priority_total: Optional[str] = None
 
 
+class SeatTieOut(BaseModel):
+    """S2 — em nằm trong nhóm bằng điểm ở chỗ cuối của một giới hạn: nhóm có ``tied`` em, còn ``seats`` chỗ."""
+
+    limit: SeatLimit
+    seats: int
+    tied: int
+
+
 class PerChoiceOut(BaseModel):
     choice_id: int
     display_order: int
@@ -450,6 +503,12 @@ class PerChoiceOut(BaseModel):
     reason_codes: List[str]
     review_total: Optional[str] = None
     floor_score: Optional[str] = None
+    #: S2 — ``null`` ở dòng ghi trước khi có năm khoá này, hoặc khi máy xét không biết.
+    offering_id: Optional[int] = None
+    admission_path_id: Optional[int] = None
+    tuition_major_matches: Optional[bool] = None
+    offering_inactive: Optional[bool] = None
+    major_inactive: Optional[bool] = None
 
 
 class PriorYearFindingOut(BaseModel):
@@ -483,6 +542,8 @@ class RowOut(BaseModel):
     within_seats: Optional[bool] = None
     ethnic_priority_state: Optional[str] = None
     per_choice: List[PerChoiceOut]
+    #: S2 — rỗng khi em không ở nhóm bằng điểm nào.
+    seat_ties: List[SeatTieOut]
     prior_year_findings: List[PriorYearFindingOut]
     row_hash: str
 

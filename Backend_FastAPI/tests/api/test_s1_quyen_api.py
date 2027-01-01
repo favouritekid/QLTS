@@ -174,11 +174,11 @@ async def test_hoi_mo_duoc_ho_so_khong_khong_ghi_vet_xam_nhap(client, admin_user
     assert (len(idor[0]), len(idor[1])) == (0, 1)  # vế sau: chứng minh phép bắt log nhìn thấy dòng ấy
 
 
-async def test_thu_ky_khong_co_nut_nao(client, admin_user_in_db, nen):
-    """``available_actions`` rỗng, không xem được lượt, không bỏ được em."""
+async def test_thu_ky_chi_co_nut_chon(client, admin_user_in_db, nen):
+    """Ban thư ký quyết từng em: ``available_actions`` chỉ có ``select``; không xem được lượt, không bỏ được em."""
     h = await dn(client, await _thu_ky(client, admin_user_in_db, nen, "officer"))
     than = await chi_tiet(client, h, nen["ds"])
-    assert (than["available_actions"], than["can_view_runs"]) == ([], False)
+    assert (than["available_actions"], than["can_view_runs"]) == (["select"], False)
     assert (await theo_ho_so(client, h, nen["ds"]))[nen["em"]]["can_remove"] is False
 
 
@@ -189,10 +189,10 @@ async def test_thu_ky_chi_nhan_cau_neu_su_that_khi_ket_qua_da_cu(client, admin_u
     assert "Cần kiểm lại" in (await bang(client, h, nen["ds"]))["notice"]  # đối chứng: cùng bảng ấy, Admin
     h = await dn(client, await _thu_ky(client, admin_user_in_db, nen, "officer"))
     than = await bang(client, h, nen["ds"])
-    assert than["notice"] == "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm."
+    assert than["notice"] == "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi sau lần kiểm."
     r = await client.get(f"{P}/{nen['ds']}/members/export", headers=h)
     assert loi(r, 409, "REVIEW_EXPORT_NOT_READY")["detail"] == than["export_blocked_text"] == (
-        "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm nên chưa tải được."
+        "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi sau lần kiểm nên chưa tải được."
     )
 
 

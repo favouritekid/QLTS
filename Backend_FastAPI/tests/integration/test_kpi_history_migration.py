@@ -2,7 +2,8 @@
 """Migration ``kpihist20261227`` trên PostgreSQL THẬT (CSDL dùng một lần), nâng và hạ qua ĐÚNG ``alembic`` (tiến trình con, nên đúng
 ``env.py`` AUTOCOMMIT). Khuôn: ``test_s1_migration.py``.
 
-CSDL trước nâng cấp = ``create_all()`` của model hiện tại rồi gỡ đúng phần của migration này (``GO_KPIHIST``).
+CSDL trước nâng cấp = ``create_all()`` của model hiện tại rồi gỡ phần nối sau (``GO_S2_LOCK``) và đúng phần của migration này
+(``GO_KPIHIST``).
 """
 import asyncio
 import importlib.util
@@ -16,7 +17,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.models.base import Base
-from tests.integration.test_gd2a_migration import GO_KPIHIST, GOC, _create_all, _phien_ban, _tao_db, _url, _xoa_db
+from tests.integration.test_gd2a_migration import GO_KPIHIST, GO_S2_LOCK, GOC, _create_all, _phien_ban, _tao_db, _url, _xoa_db
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -86,13 +87,13 @@ async def _con_gi(k):
 
 @pytest_asyncio.fixture
 async def csdl_truoc_so():
-    """CSDL ở phiên bản ``s1list20261223``: lược đồ model hiện tại trừ đúng phần của migration này."""
+    """CSDL ở phiên bản ``s1list20261223``: lược đồ model hiện tại trừ phần nối sau và đúng phần của migration này."""
     ten = await _tao_db()
     try:
         await _create_all(ten)
         k = await asyncpg.connect(_url(ten, "postgresql"))
         try:
-            for s in GO_KPIHIST:
+            for s in (*GO_S2_LOCK, *GO_KPIHIST):
                 await k.execute(s)
             await k.execute(
                 "CREATE TABLE alembic_version (version_num varchar(32) NOT NULL, "

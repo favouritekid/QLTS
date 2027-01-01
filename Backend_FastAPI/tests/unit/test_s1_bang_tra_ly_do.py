@@ -53,7 +53,10 @@ VANG_6_1 = (
     ("tuition_not_cleared", "Học phí học kỳ 1 chưa đủ", "accountant", "Đối chiếu khoản học phí và chứng từ."),
     ("thieu_hoc_phi_hk1", "Chưa có khoản học phí học kỳ 1", "accountant", "Đối chiếu ngành xét và lập khoản học phí."),
     ("hoc_phi_chua_gan_nganh", "Khoản học phí học kỳ 1 chưa gắn ngành", "accountant", "Gắn ngành cho khoản học phí."),
-    ("tuition_major_mismatch", "Học phí ghi khác ngành đang xét", "accountant", "Đối chiếu học phí theo nguyện vọng đang xét."),
+    (
+        "tuition_major_mismatch", "Học phí ghi khác ngành đang xét", "profile_officer",
+        "Soát lại ngành ở nguyện vọng và ở khoản học phí, rồi báo Quản lý hoặc Admin.",
+    ),
     ("application_fee_not_cleared", "Chưa đóng hoặc miễn lệ phí xét tuyển", "accountant", "Đối chiếu lệ phí với chứng từ."),
     ("mandatory_document_missing", "Thiếu giấy bắt buộc", "profile_officer",
      "Nhắc em nộp, hoặc nộp lại giấy bị từ chối, rồi tải lên hồ sơ."),
@@ -65,6 +68,10 @@ VANG_6_1 = (
         "Đối chiếu Quyết định ấy; nếu đúng thì bỏ em khỏi danh sách.",
     ),
     ("cho_admin_quyet", "Quyết định trước của em đã bị huỷ, chờ cho phép xét lại", "admin", "Quyết có cho xét lại hay không."),
+    (
+        "reserved_in_other_session", "Đang giữ chỗ ở lần xét khác đã khoá", "admin",
+        "Bỏ em khỏi danh sách này. Muốn xét lại em ở đây thì mở khoá lần xét kia trước.",
+    ),
 )
 VANG_6_2 = (
     (
@@ -136,6 +143,11 @@ VANG_6_2 = (
     ("over_major_quota", "Vượt chỉ tiêu ngành", "secretary", "Quyết em nào được nhận vào chỗ còn lại."),
     ("tie_at_last_seat", "Bằng điểm ở chỗ cuối", "secretary", "Đối chiếu kết quả xếp chỗ."),
     (
+        "over_session_cap", "Vượt số tối đa của lần xét", "secretary",
+        "Quyết em nào được nhận. Thường do có em đã đổi ngành sau Quyết định cũ.",
+    ),
+    ("tie_at_session_cap", "Bằng điểm ở chỗ cuối của số tối đa", "secretary", "Đối chiếu kết quả xếp chỗ."),
+    (
         "ethnic_priority_undetermined", "Chưa xác định được ưu tiên dân tộc", "secretary",
         "Quyết nhận không cộng điểm này, hoặc chờ em bổ sung giấy.",
     ),
@@ -203,9 +215,10 @@ def _em(pid=7, ten="Họ Giả Một", mid=1):
     )
 
 
-def _xem(dong, *, ten_giay=None, em=None, can_remove=False, noi_khac=False, con_nhap=True):
+def _xem(dong, *, ten_giay=None, em=None, can_remove=False, noi_khac=False, lan_xet="draft"):
     return V.member_view(
-        em or _em(), dong, document_names=ten_giay or {}, can_remove=can_remove, in_other_draft=noi_khac, session_open=con_nhap
+        em or _em(), dong, document_names=ten_giay or {}, can_remove=can_remove, in_other_draft=noi_khac, session_status=lan_xet,
+        outcome=None,
     )
 
 
@@ -271,18 +284,17 @@ def _ma_ly_do_cua_luat():
     }
 
 
-def test_ma_giu_cho_cua_chang_sau_chua_duoc_sinh():
-    """``reserved_in_other_session`` để dành cho bước giữ chỗ — còn chưa nơi nào dùng thì bảng tra chưa cần. Ngày nó được dùng, ca này đỏ
-    để nhắc thêm câu vào bảng."""
-    nguon = inspect.getsource(R)
-    assert nguon.count("RESERVED_IN_OTHER_SESSION") == 1
-    assert not C.is_known_reason("reserved_in_other_session")
+def test_ma_giu_cho_do_cong_dung_chung_sinh_la_ma_cua_may_xet():
+    """Mã sinh ở cổng của bộ văn bản, bảng tra và máy xét chỉ đọc ⇒ hai mô-đun phải ghi cùng một chữ."""
+    from app.services import council_set_gate_service as cong
+
+    em = SimpleNamespace(qd_hieu_luc_id=None, qd_chuoi_id=None, cho_quyet_id=None, dau_appsheet=False, held_session_id=9)
+    assert cong.decision_state_block_reason(em) == [R.RESERVED_IN_OTHER_SESSION]
 
 
 def test_bang_tra_phu_het_ma_cua_luat_may_xet():
     ma = _ma_ly_do_cua_luat()
     assert len(ma) >= 25, "tiền đề: đọc được khối hằng (không so tập rỗng)"
-    ma.pop("RESERVED_IN_OTHER_SESSION")
     assert [v for v in ma.values() if v not in C.REASON_BY_CODE] == []
 
 
@@ -413,8 +425,12 @@ def test_em_chua_kiem_thi_khong_canh_bao_du_dang_xep_noi_khac():
     assert (muc["result"], muc["warnings"]) == ("not_checked", [])
 
 
-# ── lần xét không còn nháp ⇒ không chỉ việc nào (bổ sung 5 §5) ──
-DA_HUY = "Lần xét đã huỷ, không còn việc phải làm ở đây."
+# ── lần xét không còn nháp ⇒ không chỉ việc nào của bảng tra (bổ sung 5 §5); mỗi trạng thái MỘT câu chung, gõ TAY ──
+CAU_NGOAI_NHAP = {
+    "cancelled": "Lần xét đã huỷ, không còn việc phải làm ở đây.",
+    "locked": "Lần xét đã khoá. Muốn sửa thì Admin mở khoá lần xét trước.",
+}
+NGOAI_NHAP = pytest.mark.parametrize("lan_xet", sorted(CAU_NGOAI_NHAP))
 
 
 def _moi_ma_moi_co():
@@ -425,30 +441,32 @@ def _moi_ma_moi_co():
     return dong
 
 
-def test_lan_xet_da_huy_thi_khong_muc_nao_chi_viec():
+@NGOAI_NHAP
+def test_lan_xet_khong_con_nhap_thi_khong_muc_nao_chi_viec(lan_xet):
     so_muc = 0
     for dong in _moi_ma_moi_co():
         for trang_thai in ("submitted", "withdrawal_pending", "enrolled", "approved"):
             dong.profile_status = trang_thai
-            muc = _muc(dong, noi_khac=True, con_nhap=False)
+            muc = _muc(dong, noi_khac=True, lan_xet=lan_xet)
             cac = [*muc["issues"], *muc["warnings"]]
-            assert {m["next_step"] for m in cac} == {DA_HUY}, dong
+            assert {m["next_step"] for m in cac} == {CAU_NGOAI_NHAP[lan_xet]}, dong
             so_muc += len(cac)
     assert so_muc > 100  # tiền đề: thật sự có mục để so
 
 
-def test_lan_xet_da_huy_van_giu_ly_do_va_nhom_xu_ly():
+@NGOAI_NHAP
+def test_lan_xet_khong_con_nhap_van_giu_ly_do_va_nhom_xu_ly(lan_xet):
     dong = _dong("needs_decision", ["quota_not_configured", "floor_missing"], flags=["major_inactive"])
-    nhap, huy = _muc(dong), _muc(dong, con_nhap=False)
+    nhap, sau = _muc(dong), _muc(dong, lan_xet=lan_xet)
     bo = lambda muc: [{k: v for k, v in m.items() if k != "next_step"} for m in (*muc["issues"], *muc["warnings"])]  # noqa: E731
-    assert bo(nhap) == bo(huy) and bo(huy) and nhap["result"] == huy["result"]
+    assert bo(nhap) == bo(sau) and bo(sau) and nhap["result"] == sau["result"]
 
 
-def test_ngoai_nhap_hien_chi_co_trang_thai_da_huy():
-    """Câu trên nói "đã huỷ". Thêm trạng thái mới (khoá, ký) ⇒ phải có câu riêng trước khi dùng chung nhánh này."""
+def test_moi_trang_thai_ngoai_nhap_co_cau_rieng():
+    """Câu của "đã huỷ" nói sai ở lần xét đã khoá. Thêm trạng thái mới (ký) ⇒ phải có câu riêng trước."""
     from app.models.admission_review import REVIEW_SESSION_STATUSES
 
-    assert set(REVIEW_SESSION_STATUSES) == {"draft", "cancelled"}
+    assert set(REVIEW_SESSION_STATUSES) == {"draft", *CAU_NGOAI_NHAP}
 
 
 def test_ma_giay_kem_ten_loai_giay_khong_co_ten_thi_hien_ma():

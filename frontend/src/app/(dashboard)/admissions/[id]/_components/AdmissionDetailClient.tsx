@@ -63,6 +63,7 @@ import { AdmissionActions } from "./AdmissionActions"
 import { StatusBanner } from "@/components/ui/StatusBanner"
 import { MajorChangeRecallBanner } from "./MajorChangeRecallBanner"
 import { CouncilDecisionCard } from "./CouncilDecisionCard"
+import { HeldSeatNotice } from "./HeldSeatNotice"
 
 // Tabs
 import { PersonalInfoTab } from "./tabs/PersonalInfoTab"
@@ -596,6 +597,8 @@ export function AdmissionDetailClient({
           }
           candidateName={profile.lead?.full_name}
         />
+
+        <HeldSeatNotice heldBy={profile.held_by_review_session} />
 
         {/* Vòng giao diện GĐ1 (đặc tả 5.8): "Quyết định trúng tuyển" — ⏳ máy chủ chưa trả ⇒ thẻ tự ẩn. */}
         <CouncilDecisionCard value={profile.quyet_dinh_trung_tuyen} />

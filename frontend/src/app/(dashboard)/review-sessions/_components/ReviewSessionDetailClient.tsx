@@ -11,13 +11,17 @@ import { Button } from "@/components/ui/button"
 import { NavGatedLink } from "@/components/common/NavGatedLink"
 import { formatDateTimeVN } from "@/lib/document-review/messages"
 import { useReviewRunTracker } from "@/lib/hooks/use-review-run-tracker"
-import { useReviewSession } from "@/lib/hooks/use-review-sessions"
-import { EMPTY_FLOOR_DRAFT, type FloorDraft } from "@/lib/review-sessions/floor-draft"
+import { useReloadReviewSession, useReviewSession, useReviewWritesPending } from "@/lib/hooks/use-review-sessions"
+import type { CapDraft } from "@/lib/review-sessions/cap-draft"
+import { newDraftId } from "@/lib/review-sessions/draft-id"
+import { newFloorDraft, type FloorDraft } from "@/lib/review-sessions/floor-draft"
 import { RUN_RULE_OUTDATED_FACT, RUN_RULE_OUTDATED_MESSAGE } from "@/lib/review-selections/messages"
 import {
   CANCELLED_FLOORS_NOTE,
+  CANCELLED_NOTE,
   CONFIG_CHANGED_BANNER,
   CONFIG_CHANGED_FACT,
+  LOCKED_BANNER,
   NO_DONE_RUN,
   RELOADING,
   REVIEW_DRAFT_NOTE,
@@ -25,29 +29,43 @@ import {
   canStartRun,
   configChangedNotice,
   describeReviewSessionError,
+  isAccessLost,
   knownSessionActions,
   latestDoneRunLink,
+  lockedByText,
   quotaTableDraftBanner,
   quotaTableHref,
   quotaTableLinkLabel,
   quotaTableStatusLabel,
   sessionStatusLabel,
+  unlockedByText,
   userRef,
+  type SessionAction,
 } from "@/lib/review-sessions/messages"
-import { OLD_DECISION_NONE, SCOPE_LABEL, oldDecisionLabel } from "@/lib/review-sessions/member-messages"
+import {
+  OLD_DECISION_NONE,
+  SCOPE_LABEL,
+  detachedWriteErrorMessage,
+  oldDecisionLabel,
+  type WriteError,
+} from "@/lib/review-sessions/member-messages"
 import { isBusyPhase } from "@/lib/review-sessions/run-tracking"
 import { REVIEW_SESSIONS_ROUTE, reviewRunHref } from "@/lib/review-sessions/url"
 
-import { CancelReviewSessionDialog } from "./CancelReviewSessionDialog"
+import { CancelReviewSessionDialog, type CancelDraft } from "./CancelReviewSessionDialog"
+import { ClosedDraftError } from "./ClosedDraftError"
 import { LatestRunSummary } from "./LatestRunSummary"
-import { MemberDetailSheet, type RemoveDraft } from "./MemberDetailSheet"
+import { MemberDetailSheet, memberDraftErrors, type MemberDraft } from "./MemberDetailSheet"
 import { EMPTY_MEMBER_FILTERS, MemberListSection, type MemberFilters } from "./MemberListSection"
-import { MemberPasteDialog } from "./MemberPasteDialog"
-import { OldDecisionDialog } from "./OldDecisionDialog"
+import { MemberPasteDialog, newPasteDraft, type PasteDraft } from "./MemberPasteDialog"
+import { OldDecisionDialog, newOldDecisionDraft, type OldDecisionDraft } from "./OldDecisionDialog"
+import type { MarkDraft } from "./RemovedMembersBlock"
 import { ReviewErrorAlert } from "./ReviewErrorAlert"
 import { ReviewFloorsSection } from "./ReviewFloorsSection"
 import { ReviewRunTrackerBand } from "./ReviewRunTrackerBand"
 import { ReviewRunsSection } from "./ReviewRunsSection"
+import { ReviewSessionCapsSection } from "./ReviewSessionCapsSection"
+import { ReviewSessionOutcomeSection } from "./ReviewSessionOutcomeSection"
 
 function Banner({ testId, children }: { testId: string; children: string }) {
   return (
@@ -70,36 +88,58 @@ function Banner({ testId, children }: { testId: string; children: string }) {
  * F3 — việc theo dõi lượt kiểm (pha + hẹn hỏi lại) cũng nằm Ở ĐÂY, TRƯỚC mọi nhánh dữ liệu / lỗi (khuôn F01-4): E6 xong ⇒ E3 tải
  * lại; nếu E3 lỗi (vd 429) thì nhánh lỗi vẫn vẽ băng theo dõi và việc theo dõi KHÔNG dừng. Lượt của lần bấm này `done` ⇒ mở M5.
  *
- * Rà F01-4 (CHẶN): bản soạn lý do huỷ và cờ "đang huỷ" nằm Ở ĐÂY — TRƯỚC mọi nhánh dữ liệu / lỗi — nên sống qua lúc E3 tải lại lỗi
- * (nhánh lỗi tháo hộp huỷ). Tải lại thành công ⇒ hộp hiện lại (nếu máy chủ còn trả `cancel`) với NGUYÊN lý do đã gõ và `version` mới.
- * MỘT nguồn: hộp không giữ bản sao. Trang dựng thành phần này với `key` = id lần xét ⇒ bản soạn không mang sang lần xét khác.
- * F2 dùng CÙNG khuôn cho bản soạn điểm sàn (`floorDraft`) và cờ "đang soạn" (`floorEditing`): E4 409 ⇒ E3 tải lại lỗi ⇒ nhánh lỗi
- * tháo bộ soạn, bản soạn vẫn còn; tải lại thành công ⇒ bộ soạn hiện lại (nếu máy chủ còn trả `edit_floors`) với nguyên các ô đã gõ.
+ * Rà F01-4 (CHẶN): MỌI bản soạn (`null` = đang đóng) cùng câu từ chối gần nhất của nó nằm Ở ĐÂY — TRƯỚC mọi nhánh dữ liệu / lỗi — nên
+ * sống qua lúc E3 tải lại lỗi (nhánh lỗi tháo hộp, ô soạn). Tải lại thành công ⇒ hộp hiện lại (nếu máy chủ còn cho thao tác) với NGUYÊN
+ * chữ đã gõ và câu từ chối. MỘT nguồn: hộp không giữ bản sao. Trang dựng thành phần này với `key` = id lần xét ⇒ bản soạn không mang
+ * sang lần xét khác.
+ *  - Hộp hay ô soạn không được vẽ (trang tải lỗi, máy chủ thôi cho thao tác) ⇒ câu từ chối hiện ngay trên trang, không để mất im lặng.
+ *  - Còn lệnh ghi đang gửi ⇒ khoá mọi nút ghi và nút mở bản soạn mới của lần xét (`useReviewWritesPending`).
  *
  * S1 — lần xét `scope_kind = "list"` thêm bảng kiểm theo danh sách (`MemberListSection`), khung chi tiết, "Dán danh sách", "Sửa Quyết
- * định cũ"; `year` giữ nguyên màn cũ. Bản soạn danh sách dán, lý do bỏ em, bộ lọc bảng CÙNG khuôn F01-4 (nằm ở đây). Đóng hộp dán ⇒
- * xoá danh sách (số CCCD chỉ ở bộ nhớ). `can_view_runs = false` ⇒ không liên kết kết quả lượt, không danh sách lượt (E7).
+ * định cũ"; `year` giữ nguyên màn cũ. Đóng hộp dán ⇒ xoá danh sách (số CCCD chỉ ở bộ nhớ). `can_view_runs = false` ⇒ không liên kết
+ * kết quả lượt, không danh sách lượt (E7).
  */
 export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) {
   const q = useReviewSession(sessionId)
-  const [cancelOpen, setCancelOpen] = useState(false)
-  const [cancelReason, setCancelReason] = useState("")
-  const [floorEditing, setFloorEditing] = useState(false)
-  const [floorDraft, setFloorDraft] = useState<FloorDraft>(EMPTY_FLOOR_DRAFT)
-  const [pasteOpen, setPasteOpen] = useState(false)
-  const [pasteText, setPasteText] = useState("")
-  const [decisionOpen, setDecisionOpen] = useState(false)
+  const reload = useReloadReviewSession(sessionId)
+  const pending = useReviewWritesPending(sessionId)
+  const [cancelDraft, setCancelDraft] = useState<CancelDraft | null>(null)
+  const [floorDraft, setFloorDraft] = useState<FloorDraft | null>(null)
+  const [capDraft, setCapDraft] = useState<CapDraft | null>(null)
+  const [markDraft, setMarkDraft] = useState<MarkDraft | null>(null)
+  const [pasteDraft, setPasteDraft] = useState<PasteDraft | null>(null)
+  const [decisionDraft, setDecisionDraft] = useState<OldDecisionDraft | null>(null)
   const [memberFilters, setMemberFilters] = useState<MemberFilters>(EMPTY_MEMBER_FILTERS)
   const [openMemberId, setOpenMemberId] = useState<number | null>(null)
-  const [removeDraft, setRemoveDraft] = useState<RemoveDraft | null>(null)
-  const changePasteOpen = (open: boolean) => {
-    setPasteOpen(open)
-    if (!open) setPasteText("")
+  const [memberDraft, setMemberDraft] = useState<MemberDraft | null>(null)
+
+  // Máy chủ thôi cho thao tác (vd lần xét vừa bị huỷ) ⇒ hộp biến mất, bản soạn bỏ đi; lệnh của nó còn đang gửi hoặc còn câu từ chối thì giữ.
+  const disallowed = (action: SessionAction): boolean => q.data !== undefined && !q.data.available_actions.includes(action)
+  const withdrawn = (draft: { draftId: number } | null, action: SessionAction): boolean =>
+    draft !== null && disallowed(action) && !pending.includes(draft.draftId)
+  if (withdrawn(cancelDraft, "cancel") && (!cancelDraft?.error || q.data?.status === "cancelled")) setCancelDraft(null)
+  if (withdrawn(floorDraft, "edit_floors") && !floorDraft?.writeError) setFloorDraft(null)
+  if (withdrawn(decisionDraft, "edit_old_decision") && !decisionDraft?.error) setDecisionDraft(null)
+  // Danh sách đã dán là số CCCD ⇒ hết quyền thêm em, kể cả khi trang bị từ chối đọc, thì xoá ngay, không chờ lệnh thêm em đang gửi (lệnh ấy
+  // chỉ mang id hồ sơ); phần còn lại giữ như trên. Trang tải lỗi vì lý do khác (mạng, 429, 5xx, phiên chưa gia hạn được) ⇒ còn quyền ⇒ còn
+  // danh sách.
+  const accessLost = q.isError && isAccessLost(describeReviewSessionError(q.error, "read"))
+  if (pasteDraft !== null && (accessLost || disallowed("edit_members"))) {
+    if (pasteDraft.error === null && !pending.includes(pasteDraft.draftId)) setPasteDraft(null)
+    else if (pasteDraft.text !== "") setPasteDraft({ ...pasteDraft, text: "" })
   }
-  // Máy chủ thôi cho `edit_members` (vd lần xét vừa bị huỷ) ⇒ hộp biến mất: xoá luôn danh sách đã dán.
-  if (q.data && !q.data.available_actions.includes("edit_members") && (pasteOpen || pasteText !== "")) {
-    changePasteOpen(false)
-  }
+  const allows = (action: SessionAction) => q.data?.available_actions.includes(action) === true
+  // `can_view_runs` và `GET …/caps` cùng một cổng ở máy chủ ⇒ người khác không gọi.
+  const showCaps = q.data?.scope_kind === "list" && q.data.can_view_runs
+  /** `drawn` = hộp hoặc ô soạn đang được vẽ, tự nó hiện câu từ chối */
+  const refusals: { testId: string; drawn: boolean; error: WriteError | null | undefined; close: () => void }[] = [
+    { testId: "huy-loi", drawn: allows("cancel"), error: cancelDraft?.error, close: () => setCancelDraft(null) },
+    { testId: "san-loi", drawn: allows("edit_floors"), error: floorDraft?.writeError, close: () => setFloorDraft(null) },
+    { testId: "dan-loi", drawn: allows("edit_members"), error: pasteDraft?.error, close: () => setPasteDraft(null) },
+    { testId: "qd-loi", drawn: allows("edit_old_decision"), error: decisionDraft?.error, close: () => setDecisionDraft(null) },
+    { testId: "so-em-loi", drawn: showCaps, error: capDraft?.writeError, close: () => setCapDraft(null) },
+    { testId: "dau-loi", drawn: showCaps, error: markDraft?.error, close: () => setMarkDraft(null) },
+  ]
   const router = useRouter()
   // `year`: kiểm xong ⇒ mở trang lượt (như trước S1). `list`: ở lại — bảng danh sách tải lại tại chỗ (phác thảo owner), băng "đã
   // xong" vẫn có liên kết sang trang lượt.
@@ -108,8 +148,10 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
     if (!stayOnDone) router.push(reviewRunHref(sessionId, runId))
   })
   const busy = q.isFetching
-  // Nút chạy kiểm khoá tạm: E3 đang tải lại, hoặc đang gửi / theo dõi lượt (không bấm lại — HĐ4 E6).
-  const runLocked = busy || isBusyPhase(tracker.phase)
+  // Lệnh ghi trước chưa xong ⇒ chưa có `version` mới cho lệnh sau.
+  const locked = busy || pending.length > 0
+  // Nút chạy kiểm khoá tạm: như trên, hoặc đang gửi / theo dõi lượt (không bấm lại — HĐ4 E6).
+  const runLocked = locked || isBusyPhase(tracker.phase)
   // Bấm được nút chạy kiểm NGAY LÚC NÀY — MỘT chỗ cho nút, băng theo dõi và hai băng "đã cũ": không câu nào bảo bấm một nút đang khoá.
   const canPressRun = !q.isError && !runLocked && canStartRun(q.data)
   const runLabel = stayOnDone && q.data?.latest_run !== null ? "Kiểm lại" : SESSION_ACTION_LABEL.run_evaluate
@@ -123,9 +165,18 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
   )
 
   if (q.isError) {
+    const held: [testId: string, error: WriteError | null | undefined][] = [
+      ...refusals.map((r): [string, WriteError | null | undefined] => [r.testId, r.error]),
+      ...memberDraftErrors(memberDraft),
+    ]
     return (
       <div className="space-y-3">
         <ReviewErrorAlert testId="lan-xet-loi" message={describeReviewSessionError(q.error, "read").message} />
+        {held.map(([testId, error]) =>
+          error ? (
+            <ReviewErrorAlert key={testId} testId={testId} message={detachedWriteErrorMessage(error.view, "failed")} />
+          ) : null,
+        )}
         {trackerBand}
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={() => void q.refetch()} disabled={q.isFetching} data-testid="lan-xet-tai-lai">
@@ -160,6 +211,91 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
     ? null
     : configChangedNotice(s, s.latest_run?.config_changed_since_run, runLocked)
   const ruleNotice = configChangedNotice(s, s.latest_run?.rule_outdated, runLocked)
+  // Ghi lựa chọn không tăng `version` ⇒ trang có thể chưa biết lần xét vừa có lựa chọn: mở chỗ thêm hoặc bỏ em thì đọc lại E3.
+  const refreshSession = () => void q.refetch()
+
+  // Mỗi thao tác một nhánh: thao tác khai thêm mà quên nhánh là lỗi kiểu, không rơi thành nút của thao tác khác.
+  const actionButton = (a: SessionAction) => {
+    switch (a) {
+      case "cancel":
+        return (
+          <Button
+            key={a}
+            variant="destructive"
+            disabled={locked}
+            onClick={() =>
+              setCancelDraft({
+                draftId: newDraftId(),
+                open: true,
+                reason: cancelDraft?.reason ?? "",
+                baseVersion: s.version,
+                error: null,
+              })
+            }
+            data-testid="nut-cancel"
+          >
+            {SESSION_ACTION_LABEL[a]}
+          </Button>
+        )
+      case "edit_floors":
+        return (
+          <Button
+            key={a}
+            variant="outline"
+            disabled={locked || floorDraft !== null}
+            onClick={() => setFloorDraft(newFloorDraft())}
+            data-testid="nut-edit_floors"
+          >
+            {SESSION_ACTION_LABEL[a]}
+          </Button>
+        )
+      case "edit_members":
+        return (
+          <Button
+            key={a}
+            variant="outline"
+            disabled={locked}
+            onClick={() => {
+              setPasteDraft(newPasteDraft())
+              refreshSession()
+            }}
+            data-testid="nut-edit_members"
+          >
+            {SESSION_ACTION_LABEL[a]}
+          </Button>
+        )
+      case "edit_old_decision":
+        return (
+          <Button
+            key={a}
+            variant="outline"
+            disabled={locked}
+            onClick={() => setDecisionDraft(newOldDecisionDraft(s.old_decision))}
+            data-testid="nut-edit_old_decision"
+          >
+            {SESSION_ACTION_LABEL[a]}
+          </Button>
+        )
+      case "run_evaluate":
+        // "Kiểm hồ sơ": gửi `version` của E3 đang xem + mốc `latest_run.id` (tra E7 khi mất kết nối). Khoá theo `canPressRun`.
+        // Lượt kết thúc / lỗi ⇒ mở lại; máy chủ là chốt (409 / 503).
+        return (
+          <Button
+            key={a}
+            variant="outline"
+            disabled={!canPressRun}
+            onClick={() => tracker.start(s.version, s.latest_run?.id ?? null)}
+            data-testid={`nut-${a}`}
+          >
+            {runLabel}
+          </Button>
+        )
+      default: {
+        const missing: never = a
+        return missing
+      }
+    }
+  }
 
   return (
     <div className="space-y-4">
@@ -199,58 +335,30 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
             {s.cancel_reason !== null ? ` — Lý do: ${s.cancel_reason}` : null}
           </p>
         ) : null}
-        <p className="text-sm text-muted-foreground">{REVIEW_DRAFT_NOTE}</p>
+        {s.status === "locked" ? (
+          <p className="text-sm" data-testid="lan-xet-khoa">
+            {lockedByText(userRef(s.locked_by_user_id, s.locked_by_full_name), formatDateTimeVN(s.locked_at))}
+          </p>
+        ) : null}
+        {s.unlocked_at !== null ? (
+          <p className="text-sm" data-testid="lan-xet-mo-khoa">
+            {unlockedByText(
+              userRef(s.unlocked_by_user_id, s.unlocked_by_full_name),
+              formatDateTimeVN(s.unlocked_at),
+              s.unlock_reason,
+            )}
+          </p>
+        ) : null}
+        {s.status === "locked" ? null : <p className="text-sm text-muted-foreground">{REVIEW_DRAFT_NOTE}</p>}
       </header>
 
       <div className="flex flex-wrap items-center gap-2">
         {actions.length ? (
           <div className="flex flex-wrap gap-2" data-testid="thanh-nut">
-            {actions.map((a) =>
-              a === "cancel" ? (
-                <Button key={a} variant="destructive" disabled={busy} onClick={() => setCancelOpen(true)} data-testid="nut-cancel">
-                  {SESSION_ACTION_LABEL[a]}
-                </Button>
-              ) : a === "edit_floors" ? (
-                <Button
-                  key={a}
-                  variant="outline"
-                  disabled={busy || floorEditing}
-                  onClick={() => setFloorEditing(true)}
-                  data-testid="nut-edit_floors"
-                >
-                  {SESSION_ACTION_LABEL[a]}
-                </Button>
-              ) : a === "edit_members" ? (
-                <Button key={a} variant="outline" disabled={busy} onClick={() => setPasteOpen(true)} data-testid="nut-edit_members">
-                  {SESSION_ACTION_LABEL[a]}
-                </Button>
-              ) : a === "edit_old_decision" ? (
-                <Button
-                  key={a}
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => setDecisionOpen(true)}
-                  data-testid="nut-edit_old_decision"
-                >
-                  {SESSION_ACTION_LABEL[a]}
-                </Button>
-              ) : (
-                // "Kiểm hồ sơ": gửi `version` của E3 đang xem + mốc `latest_run.id` (tra E7 khi mất kết nối). Khoá theo `canPressRun`.
-                // Lượt kết thúc / lỗi ⇒ mở lại; máy chủ là chốt (409 / 503).
-                <Button
-                  key={a}
-                  variant="outline"
-                  disabled={!canPressRun}
-                  onClick={() => tracker.start(s.version, s.latest_run?.id ?? null)}
-                  data-testid={`nut-${a}`}
-                >
-                  {runLabel}
-                </Button>
-              ),
-            )}
+            {actions.map(actionButton)}
           </div>
         ) : null}
-        <Button variant="ghost" onClick={() => void q.refetch()} disabled={busy} data-testid="lan-xet-tai-lai">
+        <Button variant="ghost" onClick={reload} disabled={busy} data-testid="lan-xet-tai-lai">
           <RefreshCw className="mr-1 h-4 w-4" />
           Tải lại
         </Button>
@@ -261,6 +369,16 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
         ) : null}
       </div>
       {trackerBand}
+      {refusals.map((r) =>
+        r.error && !r.drawn ? (
+          <ClosedDraftError
+            key={r.testId}
+            testId={r.testId}
+            message={detachedWriteErrorMessage(r.error.view, "loaded")}
+            onClose={r.close}
+          />
+        ) : null,
+      )}
 
       {configNotice ? (
         <Banner testId="bang-cau-hinh-doi">{configNotice === "act" ? CONFIG_CHANGED_BANNER : CONFIG_CHANGED_FACT}</Banner>
@@ -273,7 +391,10 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
       {s.quota_table.status === "draft" ? (
         <Banner testId="bang-chi-tieu-nhap">{quotaTableDraftBanner(s.academic_year)}</Banner>
       ) : null}
-      {s.status === "cancelled" ? <Banner testId="bang-da-huy">{CANCELLED_FLOORS_NOTE}</Banner> : null}
+      {s.status === "cancelled" ? (
+        <Banner testId="bang-da-huy">{s.can_view_runs ? CANCELLED_FLOORS_NOTE : CANCELLED_NOTE}</Banner>
+      ) : null}
+      {s.status === "locked" ? <Banner testId="bang-da-khoa">{LOCKED_BANNER}</Banner> : null}
 
       <section className="space-y-2 rounded-md border p-4 text-sm" data-testid="lan-xet-tom-tat">
         <div>
@@ -297,62 +418,80 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
       <ReviewFloorsSection
         sessionId={s.id}
         floors={s.floors}
-        editing={floorEditing && actions.includes("edit_floors")}
+        canEdit={actions.includes("edit_floors")}
         busy={busy}
         draft={floorDraft}
         onDraftChange={setFloorDraft}
-        onCloseEditor={() => setFloorEditing(false)}
       />
+
+      {showCaps ? (
+        <ReviewSessionCapsSection
+          sessionId={s.id}
+          busy={busy}
+          draft={capDraft}
+          onDraftChange={setCapDraft}
+          markDraft={markDraft}
+          onMarkDraftChange={setMarkDraft}
+        />
+      ) : null}
 
       {s.can_view_runs ? <ReviewRunsSection sessionId={s.id} session={s} /> : null}
 
       {isList ? (
         <>
+          {s.status === "cancelled" ? null : <ReviewSessionOutcomeSection sessionId={s.id} canRecheck={canPressRun} />}
           <MemberListSection
             sessionId={s.id}
             filters={memberFilters}
             onFiltersChange={setMemberFilters}
             canAdd={actions.includes("edit_members")}
-            busy={busy}
-            onOpenMember={setOpenMemberId}
+            busy={locked}
+            onOpenMember={(memberId) => {
+              setMemberDraft(null)
+              setOpenMemberId(memberId)
+            }}
           />
           <MemberDetailSheet
             sessionId={s.id}
             memberId={openMemberId}
             version={s.version}
+            hasSelections={s.has_selections}
+            sessionReadAt={q.dataUpdatedAt}
+            onReloadSession={reload}
+            onRefreshSession={refreshSession}
+            canRecheck={canPressRun}
             busy={busy}
-            draft={removeDraft}
-            onDraftChange={setRemoveDraft}
+            draft={memberDraft}
+            onDraftChange={setMemberDraft}
             onClose={() => setOpenMemberId(null)}
           />
           <MemberPasteDialog
-            open={pasteOpen && actions.includes("edit_members")}
-            onOpenChange={changePasteOpen}
             sessionId={s.id}
             busy={busy}
-            text={pasteText}
-            onTextChange={setPasteText}
+            hasSelections={s.has_selections}
+            draft={actions.includes("edit_members") ? pasteDraft : null}
+            onDraftChange={setPasteDraft}
           />
           <OldDecisionDialog
-            open={decisionOpen && actions.includes("edit_old_decision")}
-            onOpenChange={setDecisionOpen}
             sessionId={s.id}
             current={s.old_decision}
             busy={busy}
+            sessionReadAt={q.dataUpdatedAt}
+            onReloadSession={reload}
+            draft={actions.includes("edit_old_decision") ? decisionDraft : null}
+            onDraftChange={setDecisionDraft}
           />
         </>
       ) : null}
 
       <CancelReviewSessionDialog
-        open={cancelOpen && actions.includes("cancel")}
-        onOpenChange={setCancelOpen}
         sessionId={s.id}
         version={s.version}
         seqNo={s.seq_no}
         academicYear={s.academic_year}
         busy={busy}
-        reason={cancelReason}
-        onReasonChange={setCancelReason}
+        draft={actions.includes("cancel") ? cancelDraft : null}
+        onDraftChange={setCancelDraft}
       />
     </div>
   )

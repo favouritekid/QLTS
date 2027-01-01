@@ -17,15 +17,15 @@ from __future__ import annotations
 
 import json
 from decimal import Decimal
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
-from sqlalchemy import case, delete, func, insert, select, text, update
+from sqlalchemy import case, delete, func, insert, or_, select, text, update
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from app import models
-from app.models.admission_review import REVIEW_RUN_DONE, REVIEW_SCOPE_YEAR, REVIEW_TABS
+from app.models.admission_review import REVIEW_RUN_DONE, REVIEW_RUN_KIND_EVALUATE, REVIEW_SCOPE_YEAR, REVIEW_TABS
 from app.models.admission_review_member_ddl import SCOPE_AWARE_SETTING
 
 Executor = Union[AsyncSession, AsyncConnection]
@@ -33,6 +33,7 @@ Executor = Union[AsyncSession, AsyncConnection]
 S = models.AdmissionReviewSession
 M = models.AdmissionReviewSessionMember
 F = models.AdmissionReviewFloor
+C = models.AdmissionReviewSessionCap
 R = models.AdmissionReviewRun
 W = models.AdmissionReviewRow
 
@@ -257,6 +258,75 @@ async def sessions_with_floor_for_academic_info(db: Executor, academic_info_id: 
 
 
 # ---------------------------------------------------------------------------------------------------------------------
+# Số tối đa: số em của từng ngành trên Quyết định cũ (S2)
+# ---------------------------------------------------------------------------------------------------------------------
+class SessionCaps(NamedTuple):
+    """Số trên Quyết định cũ của MỘT lần xét. ``by_academic_info``: {học vụ: số}, dùng để xếp hạng. ``by_label``: (tên, số) của ngành trên
+    giấy không còn học vụ, chỉ để cộng tổng."""
+
+    by_academic_info: Dict[int, int]
+    by_label: Tuple[Tuple[str, int], ...]
+
+
+NO_SESSION_CAPS = SessionCaps({}, ())
+
+
+async def caps_by_session(db: Executor, session_ids: Sequence[int]) -> Dict[int, SessionCaps]:
+    """Số tối đa đang lưu của từng lần xét, cả hai dạng; MỘT câu cho mọi lần xét. Lần xét không có số nào không có khoá. Dùng cho cả bộ nạp
+    (trong ảnh chụp) lẫn các đường đọc."""
+    ids = sorted({int(i) for i in session_ids})
+    if not ids:
+        return {}
+    out: Dict[int, Tuple[Dict[int, int], List[Tuple[str, int]]]] = {}
+    for sid, ai_id, label, n in (
+        await db.execute(
+            select(C.session_id, C.offering_academic_info_id, C.major_label, C.max_admissions)
+            .where(C.session_id.in_(ids))
+            .order_by(C.session_id, C.id)
+        )
+    ).all():
+        by_academic_info, by_label = out.setdefault(int(sid), ({}, []))
+        if ai_id is not None:
+            by_academic_info[int(ai_id)] = int(n)
+        else:
+            by_label.append((label, int(n)))
+    return {sid: SessionCaps(by_ai, tuple(by_label)) for sid, (by_ai, by_label) in out.items()}
+
+
+async def delete_caps(db: Executor, session_id: int) -> None:
+    """Xoá MỌI dòng số trên giấy của lần xét. Trigger chặn nếu lần xét không ``draft``."""
+    await db.execute(delete(C).where(C.session_id == session_id))
+
+
+async def insert_caps(
+    db: Executor,
+    *,
+    session_id: int,
+    by_academic_info: Sequence[Tuple[int, int]],
+    by_label: Sequence[Tuple[str, int]],
+    updated_by_user_id: int,
+) -> None:
+    """Chèn số theo học vụ ``(id học vụ, số)`` rồi số theo tên ``(tên trên giấy, số)``, giữ đúng thứ tự đưa vào. Không kiểm gì: trùng / số
+    âm / lần xét không nháp do UNIQUE / CHECK / trigger chặn; dịch vụ kiểm trước để báo lỗi nghiệp vụ."""
+    rows = [(int(ai), None, int(n)) for ai, n in by_academic_info] + [(None, label, int(n)) for label, n in by_label]
+    if not rows:
+        return
+    await db.execute(
+        insert(C),
+        [
+            {
+                "session_id": int(session_id),
+                "offering_academic_info_id": ai,
+                "major_label": label,
+                "max_admissions": n,
+                "updated_by_user_id": int(updated_by_user_id),
+            }
+            for ai, label, n in rows
+        ],
+    )
+
+
+# ---------------------------------------------------------------------------------------------------------------------
 # Lượt chạy
 # ---------------------------------------------------------------------------------------------------------------------
 async def insert_run(
@@ -295,7 +365,7 @@ async def update_run(db: Executor, run_id: int, values: Mapping[str, Any]) -> No
 
 
 async def get_run(db: AsyncSession, session_id: int, run_id: int) -> Optional[models.AdmissionReviewRun]:
-    """Một lượt THUỘC lần xét ``session_id`` (không thuộc ⇒ ``None`` — cùng kết quả với "không có")."""
+    """Một lượt THUỘC lần xét ``session_id`` (không thuộc ⇒ ``None`` — cùng kết quả với "không có"). Mọi loại: nơi gọi tự hỏi ``kind``."""
     return (
         await db.execute(select(R).where(R.id == run_id, R.session_id == session_id))
     ).scalar_one_or_none()
@@ -304,24 +374,22 @@ async def get_run(db: AsyncSession, session_id: int, run_id: int) -> Optional[mo
 async def list_runs(
     db: AsyncSession, session_id: int, *, offset: int = 0, limit: int = 20
 ) -> Tuple[List[models.AdmissionReviewRun], int]:
-    """Trang lượt chạy của một lần xét, sắp ``id`` GIẢM (hợp đồng §2 E7) + tổng."""
-    total = int((await db.execute(select(func.count()).select_from(R).where(R.session_id == session_id))).scalar_one())
-    items = list(
-        (
-            await db.execute(select(R).where(R.session_id == session_id).order_by(R.id.desc()).offset(offset).limit(limit))
-        ).scalars()
-    )
+    """Trang lượt KIỂM của một lần xét, sắp ``id`` GIẢM (hợp đồng §2 E7) + tổng. Lượt đề xuất và lượt khoá không phải kết quả kiểm: lượt đề
+    xuất không có dòng nào, lượt khoá mở ở đường riêng."""
+    dk = (R.session_id == session_id, R.kind == REVIEW_RUN_KIND_EVALUATE)
+    total = int((await db.execute(select(func.count()).select_from(R).where(*dk))).scalar_one())
+    items = list((await db.execute(select(R).where(*dk).order_by(R.id.desc()).offset(offset).limit(limit))).scalars())
     return items, total
 
 
 async def latest_runs(db: AsyncSession, session_ids: Sequence[int]) -> Dict[int, models.AdmissionReviewRun]:
-    """Lượt MỚI NHẤT (``id`` lớn nhất, mọi trạng thái) của từng lần xét — ``latest_run`` của E2 / E3."""
+    """Lượt KIỂM mới nhất (``id`` lớn nhất, mọi trạng thái) của từng lần xét — ``latest_run`` của E2 / E3."""
     if not session_ids:
         return {}
     rows = (
         await db.execute(
             select(R)
-            .where(R.session_id.in_(list(session_ids)))
+            .where(R.session_id.in_(list(session_ids)), R.kind == REVIEW_RUN_KIND_EVALUATE)
             .distinct(R.session_id)
             .order_by(R.session_id, R.id.desc())
         )
@@ -330,13 +398,15 @@ async def latest_runs(db: AsyncSession, session_ids: Sequence[int]) -> Dict[int,
 
 
 async def latest_done_run_ids(db: Executor, session_ids: Sequence[int]) -> Dict[int, int]:
-    """``id`` của lượt ``done`` mới nhất từng lần xét — ``latest_done_run_id`` của E3. Lần xét chưa có lượt xong không có khoá."""
+    """``id`` của lượt KIỂM ``done`` mới nhất từng lần xét — ``latest_done_run_id`` của E3. Lần xét chưa có lượt xong không có khoá."""
     if not session_ids:
         return {}
     rows = (
         await db.execute(
             select(R.session_id, func.max(R.id))
-            .where(R.session_id.in_(list(session_ids)), R.status == REVIEW_RUN_DONE)
+            .where(
+                R.session_id.in_(list(session_ids)), R.status == REVIEW_RUN_DONE, R.kind == REVIEW_RUN_KIND_EVALUATE
+            )
             .group_by(R.session_id)
         )
     ).all()
@@ -346,9 +416,25 @@ async def latest_done_run_ids(db: Executor, session_ids: Sequence[int]) -> Dict[
 # ---------------------------------------------------------------------------------------------------------------------
 # Dòng kết quả
 # ---------------------------------------------------------------------------------------------------------------------
-#: Cột chèn của ``admission_review_row`` (mọi cột trừ ``id`` / ``run_id``) — MỌI dòng đưa vào :func:`insert_rows` phải có ĐÚNG tập
-#: khoá này (= ``admission_review_rules.ReviewRow.column_values``; test khoá bằng nhau).
-ROW_INSERT_COLUMNS: Tuple[str, ...] = tuple(c.name for c in W.__table__.columns if c.name not in ("id", "run_id"))
+#: Tám cột kết quả cuối của bảng dòng: lượt kiểm KHÔNG ghi, để NULL (trigger chỉ cho dòng của lượt ``lock`` có). Thiếu danh sách này thì
+#: mọi lượt kiểm dừng ở :class:`RowColumnsMismatch`, vì dòng của máy xét không có chúng.
+ROW_COLUMNS_NOT_EVALUATED = frozenset(
+    {
+        "outcome",
+        "decision_source",
+        "selection_ids",
+        "final_choice_id",
+        "final_offering_academic_info_id",
+        "final_offering_id",
+        "final_admission_path_id",
+        "final_review_total",
+    }
+)
+#: Cột chèn của ``admission_review_row`` (mọi cột trừ ``id`` / ``run_id`` và :data:`ROW_COLUMNS_NOT_EVALUATED`) — MỌI dòng đưa vào
+#: :func:`insert_rows` phải có ĐÚNG tập khoá này (= ``admission_review_rules.ReviewRow.column_values``; test khoá bằng nhau).
+ROW_INSERT_COLUMNS: Tuple[str, ...] = tuple(
+    c.name for c in W.__table__.columns if c.name not in ("id", "run_id") and c.name not in ROW_COLUMNS_NOT_EVALUATED
+)
 
 
 class RowColumnsMismatch(ValueError):
@@ -523,6 +609,56 @@ async def read_academic_info_years(db: Executor, academic_info_ids: Sequence[int
     oai = models.OfferingAcademicInfo
     return list(
         (await db.execute(select(oai.id, oai.academic_year, oai.is_deleted).where(oai.id.in_(ids)).order_by(oai.id))).all()
+    )
+
+
+async def read_major_rows(
+    db: Executor, academic_info_ids: Iterable[int], *, academic_year: Optional[int] = None
+) -> List[Row]:
+    """Các học vụ theo id, thêm MỌI học vụ của ``academic_year`` nếu đưa vào (kể cả đã xoá mềm), kèm tên HIỆN TẠI của ngành. Mỗi ``Row``:
+    ``id``, ``academic_year``, ``is_deleted``, ``annual_admission_quota``, ``major_code``, ``major_name``, ``degree_level``,
+    ``offering_type``; nối trái: học vụ thiếu loại hình / ngành vẫn có hàng. Id không có trong CSDL ⇒ không có hàng."""
+    oai, po, mp = models.OfferingAcademicInfo, models.ProgramOffering, models.MajorProgram
+    wanted = oai.id.in_(sorted({int(i) for i in academic_info_ids}))
+    if academic_year is not None:
+        wanted = or_(oai.academic_year == int(academic_year), wanted)
+    return list(
+        (
+            await db.execute(
+                select(
+                    oai.id,
+                    oai.academic_year,
+                    oai.is_deleted,
+                    oai.annual_admission_quota,
+                    mp.code.label("major_code"),
+                    mp.name.label("major_name"),
+                    mp.degree_level.label("degree_level"),
+                    po.offering_type.label("offering_type"),
+                )
+                .select_from(oai)
+                .outerjoin(po, po.id == oai.offering_id)
+                .outerjoin(mp, mp.id == po.program_id)
+                .where(wanted)
+                .order_by(oai.id)
+            )
+        ).all()
+    )
+
+
+async def read_paths(db: Executor, path_ids: Iterable[int]) -> List[Row]:
+    """Tên, chỉ tiêu và học vụ của các đường xét: ``id``, ``display_name`` (có thể trống), ``admit_quota``, ``academic_info_id``."""
+    ids = sorted({int(i) for i in path_ids})
+    if not ids:
+        return []
+    path = models.AdmissionPath
+    return list(
+        (
+            await db.execute(
+                select(path.id, path.display_name, path.admit_quota, path.academic_info_id)
+                .where(path.id.in_(ids))
+                .order_by(path.id)
+            )
+        ).all()
     )
 
 

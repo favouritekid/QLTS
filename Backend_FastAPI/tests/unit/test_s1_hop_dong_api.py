@@ -1,7 +1,7 @@
 # tests/unit/test_s1_hop_dong_api.py
-"""S1 "lần xét theo danh sách" — phần hợp đồng API kiểm được KHÔNG cần CSDL (``HOP-DONG-API-S1`` §1–§5 + bổ sung 1, 3): bảy route M1–M7
-và route tìm trên bảng route THẬT của ``app.main``, cổng từng route, tên trường request / phản hồi, thứ tự khai, ghim "kiểm phản hồi trước commit",
-đóng băng, 422 không lặp lại CCCD, khuôn ``inputs`` của lượt.
+"""S1 "lần xét theo danh sách" — phần hợp đồng API kiểm được KHÔNG cần CSDL (``HOP-DONG-API-S1`` §1–§5 + bổ sung 1, 3): bảy route M1–M7,
+route tìm và route sửa dấu "đưa nhầm" (S2) trên bảng route THẬT của ``app.main``, cổng từng route, tên trường request / phản hồi, thứ tự khai,
+ghim "kiểm phản hồi trước commit", đóng băng, 422 không lặp lại CCCD, khuôn ``inputs`` của lượt.
 
 Bảng kỳ vọng gõ TAY theo hợp đồng — đổi tên một trường ⇒ đỏ. Mỗi ca kiểm MỘT bất biến. Hành vi qua request thật:
 ``tests/api/test_s1_danh_sach_api.py``, ``tests/api/test_s1_quyen_api.py``.
@@ -25,8 +25,9 @@ M1, M3, M2 = ("GET", P + "/{session_id}/members"), ("GET", P + "/{session_id}/me
 M4, M5 = ("POST", P + "/{session_id}/members/preview"), ("POST", P + "/{session_id}/members")
 M6, M7 = ("POST", P + "/{session_id}/members/{member_id}/remove"), ("PUT", P + "/{session_id}/old-decision")
 TIM = ("POST", P + "/{session_id}/members/search")  # bổ sung 3 §2 — POST CHỈ ĐỌC: chữ tìm đi trong thân
+SUA_DAU = ("POST", P + "/{session_id}/members/{member_id}/removal-mark")  # S2 — sửa dấu "đưa nhầm" của em đã bỏ
 CHI_DOC = (M1, M2, M3, TIM)
-ROUTE_GHI = (M4, M5, M6, M7)  # M4 không ghi CSDL nhưng là POST ⇒ cùng cổng + cùng cần gạt đóng băng
+ROUTE_GHI = (M4, M5, M6, M7, SUA_DAU)  # M4 không ghi CSDL nhưng là POST ⇒ cùng cổng + cùng cần gạt đóng băng
 
 
 def _bang_route():
@@ -53,9 +54,9 @@ def _truong(model) -> set:
 
 
 # ═══════════════════════════════════════════ route + cổng ═══════════════════════════════════════════
-def test_dung_tam_route_deu_tra_200():
+def test_dung_chin_route_deu_tra_200():
     bang = dict(_bang_route())
-    assert set(bang) == {M1, M2, M3, M4, M5, M6, M7, TIM} and len(_bang_route()) == 8
+    assert set(bang) == {M1, M2, M3, M4, M5, M6, M7, TIM, SUA_DAU} and len(_bang_route()) == 9
     assert {r.status_code or 200 for r in bang.values()} == {200}
 
 
@@ -109,7 +110,7 @@ def test_moi_route_doc_lay_mot_anh_chup_sau_cong_quyen():
     from app.core import deps
 
     bang = _route_doc_lan_xet()
-    assert set(DOC_KHONG_QUA_PHIEN_ANH_CHUP) < set(bang) and len(bang) == 12
+    assert set(DOC_KHONG_QUA_PHIEN_ANH_CHUP) < set(bang) and len(bang) == 14
     for k, r in bang.items():
         goi = [d.call for d in r.dependant.dependencies]
         if k in DOC_KHONG_QUA_PHIEN_ANH_CHUP:
@@ -140,7 +141,7 @@ def test_cong_xem_co_trong_bo_do_menu():
     assert deps.require_review_viewer in deps.NAV_GATE_EVALUATORS
 
 
-def test_bon_route_ghi_va_route_tim_khai_dong_bang():
+def test_moi_route_ghi_va_route_tim_khai_dong_bang():
     from app.middleware.admission_freeze import ADMISSION_ROUTER_MODULES, ADMISSION_WRITE_ROUTES
 
     assert {*ROUTE_GHI, TIM} <= set(ADMISSION_WRITE_ROUTES)
@@ -155,7 +156,8 @@ def test_ten_truong_than_request_va_cam_khoa_la():
         (s.MemberPreviewIn, {"codes"}),
         (s.MemberSearchIn, {"q", "result", "owner_group", "page", "page_size"}),
         (s.MembersAddIn, {"profile_ids", "version"}),
-        (s.MemberRemoveIn, {"reason", "version"}),
+        (s.MemberRemoveIn, {"reason", "as_mistake", "version"}),
+        (s.MemberRemovalMarkIn, {"as_mistake", "reason", "version"}),
         (s.OldDecisionPutIn, {"number", "signed_on", "expected_number", "expected_signed_on"}),
     ):
         assert _truong(model) == ten, model.__name__
@@ -273,9 +275,10 @@ def test_ten_truong_phan_hoi():
         s.MemberItemOut: {
             "member_id", "profile_id", "profile_code", "full_name", "added_at", "added_by_full_name", "result", "result_label",
             "issues", "warnings", "can_remove",
+            "outcome", "outcome_label", "decision_source",  # S2
         },
         s.MemberIssueOut: {"code", "text", "detail", "owner_group", "owner_group_label", "next_step"},
-        s.MemberDetailOut: {"item", "run", "input_outdated", "row", "can_open_profile"},
+        s.MemberDetailOut: {"item", "run", "input_outdated", "row", "can_open_profile", "decision"},  # S2 thêm khoá cuối
         s.MemberPreviewOut: {
             "session_version", "member_count", "member_limit", "ok_count", "error_count", "can_confirm", "rows",
         },
@@ -290,11 +293,11 @@ def test_moi_route_ghi_danh_sach_tra_khuon_lan_xet():
     from app.schemas.admission_review import SessionOut
 
     bang = dict(_bang_route())
-    assert [bang[k].response_model for k in (M5, M6, M7)] == [SessionOut] * 3
+    assert [bang[k].response_model for k in (M5, M6, M7, SUA_DAU)] == [SessionOut] * 4
 
 
 def test_khong_khuon_nao_mang_du_lieu_dinh_danh():
-    """Không trường nào của tám route (vào hoặc ra) tên là CCCD / điện thoại / ngày sinh / địa chỉ. Số CCCD chỉ đi trong mảng
+    """Không trường nào của các route (vào hoặc ra) tên là CCCD / điện thoại / ngày sinh / địa chỉ. Số CCCD chỉ đi trong mảng
     ``codes`` của M4 — tên trường ấy cố ý không nói là gì."""
     from pydantic import BaseModel
 
@@ -314,7 +317,7 @@ def _dau_vao_luot(**them):
     }
 
 
-def test_dau_vao_luot_toan_nam_vang_han_ba_khoa_moi():
+def test_dau_vao_luot_toan_nam_vang_han_cac_khoa_cua_danh_sach():
     """Mục 1 §5.9: phản hồi của lượt toàn năm giữ đúng JSON cũ — vắng khoá, không phải ``null``."""
     from app.schemas.admission_review import RunInputsOut
 
@@ -322,12 +325,17 @@ def test_dau_vao_luot_toan_nam_vang_han_ba_khoa_moi():
     assert set(ra) == {"academic_year", "session_version", "floors", "quota_table", "fee_gate_mode", "snapshot_at"}
 
 
-def test_dau_vao_luot_danh_sach_du_ba_khoa():
+def test_dau_vao_luot_danh_sach_du_nam_khoa_luot_truoc_khi_co_so_toi_da_van_doc_duoc():
     from app.schemas.admission_review import RunInputsOut
 
     ba = {"scope_kind": "list", "member_count": 0, "member_set_sha256": "a" * 64}
-    ra = RunInputsOut.model_validate(_dau_vao_luot(**ba)).model_dump(mode="json")
-    assert {k: ra[k] for k in ba} == ba
+    nam = {
+        **ba, "session_caps": [{"offering_academic_info_id": 41, "max_admissions": 0}],
+        "session_caps_unmatched": [{"major_label": "Ngành giả", "max_admissions": 2}],
+    }
+    ra, cu = (RunInputsOut.model_validate(_dau_vao_luot(**x)).model_dump(mode="json") for x in (nam, ba))
+    assert {k: ra[k] for k in nam} == nam
+    assert {k: cu[k] for k in ba} == ba and not set(cu) & (set(nam) - set(ba))
 
 
 # ═══════════════════════════════════════════ mã lỗi ═══════════════════════════════════════════
@@ -344,7 +352,7 @@ def test_ma_loi_http_error_code_reason_code_dung_bang():
         (e.review_scope_not_list(), 409, "REVIEW_SCOPE_NOT_LIST", "review_scope_not_list"),
         (e.review_member_limit(1000, 998), 409, "REVIEW_MEMBER_LIMIT", "review_member_limit"),
         (e.review_list_empty(), 409, "REVIEW_LIST_EMPTY", "review_list_empty"),
-        (e.review_member_year_changed(2), 409, "REVIEW_MEMBER_YEAR_CHANGED", "review_member_year_changed"),
+        (e.review_member_year_changed(["HS-2026-00001"]), 409, "REVIEW_MEMBER_YEAR_CHANGED", "review_member_year_changed"),
         (e.review_old_decision_changed(), 409, "REVIEW_OLD_DECISION_CHANGED", "review_old_decision_changed"),
         (e.review_export_not_ready("Câu"), 409, "REVIEW_EXPORT_NOT_READY", "review_export_not_ready"),
         (e.run_input_outdated(), 409, "RUN_INPUT_OUTDATED", "run_input_outdated"),
@@ -359,17 +367,56 @@ def test_loi_kem_dung_so_lieu():
     assert e.review_member_limit(1000, 998).public_payload == {
         "reason_code": "review_member_limit", "limit": 1000, "member_count": 998,
     }
-    assert e.review_member_year_changed(2).public_payload == {"reason_code": "review_member_year_changed", "count": 2}
+    assert e.review_member_year_changed(["HS-2026-00001", "HS-2026-00002"]).public_payload == {
+        "reason_code": "review_member_year_changed", "count": 2, "profile_codes": ["HS-2026-00001", "HS-2026-00002"],
+    }
 
 
-# ═══════════════════════════════════════════ 422 không lặp lại CCCD ═══════════════════════════════════════════
-def test_hai_route_co_the_mang_cccd_giau_gia_tri_o_loi_422():
-    """Khoá khai tay phải trỏ route CÓ THẬT (đổi đường dẫn mà quên khoá ⇒ CCCD quay lại trong phản hồi lỗi)."""
-    from app.middleware.exception_handlers import NO_ECHO_422_ROUTES, route_hides_422_input
+def test_em_doi_nam_neu_ma_ho_so_trong_cau_nhieu_thi_noi_so_con_lai():
+    """Người bấm phải tìm ra đúng em mà bỏ ⇒ câu nêu mã hồ sơ, không họ tên; danh sách dài thì câu không dài theo."""
+    from app.services import admission_review_errors as e
 
-    bang = dict(_bang_route())
-    assert NO_ECHO_422_ROUTES == {"%s %s" % M4, "%s %s" % TIM}
-    assert {k for k, r in bang.items() if route_hides_422_input(r)} == {M4, TIM}
+    ma = ["HS-2026-%05d" % i for i in range(1, 61)]
+    assert "(HS-2026-00001, HS-2026-00002)" in e.review_member_year_changed(ma[:2]).detail
+    nhieu = e.review_member_year_changed(ma)
+    assert "HS-2026-00010 và 50 em khác" in nhieu.detail and "HS-2026-00011" not in nhieu.detail
+    assert (nhieu.public_payload["count"], len(nhieu.public_payload["profile_codes"])) == (60, 50)
+
+
+# ═══════════════════════════════════════════ 422 không lặp lại dữ liệu của một em ═══════════════════════════════════════════
+def _moi_route_cua_phan_mem():
+    from app.main import fastapi_app
+
+    return {(m, r.path): r for r in fastapi_app.routes if isinstance(r, APIRoute) for m in r.methods or ()}
+
+
+def test_moi_route_nhan_than_cua_lan_xet_giau_gia_tri_o_loi_422():
+    """Không chỉ route có ô lý do: gửi thừa lý do tới route không có ô ấy thì chữ đã gõ cũng quay lại trong lỗi "khoá lạ"."""
+    from app.middleware.exception_handlers import route_hides_422_input
+
+    nhan_than = {k: r for k, r in _moi_route_cua_phan_mem().items() if k[1].startswith(P) and r.body_field is not None}
+    assert {M4, M5, M6, M7, TIM, SUA_DAU} < set(nhan_than)
+    assert [k for k, r in nhan_than.items() if not route_hides_422_input(r)] == []
+
+
+@pytest.mark.parametrize("duong, o, truong", [("floors", "floors", "floor_score"), ("caps", "paper_only", "major_label")])
+def test_loi_422_giau_gia_tri_nhung_van_chi_dung_dong_sai(duong, o, truong):
+    """Màn nhập điểm sàn tô đỏ dòng theo vị trí trong lỗi: giấu luôn vị trí thì người nhập không biết sửa dòng nào."""
+    from app.middleware.exception_handlers import _declared_names_of_route, normalize_422_errors
+
+    ten = _declared_names_of_route(_moi_route_cua_phan_mem()["PUT", P + "/{session_id}/" + duong])
+    (loi,) = normalize_422_errors([{"type": "value_error", "loc": ("body", o, 3, truong), "msg": "thô", "input": "chữ đã gõ"}], ten)
+    assert loi["loc"] == ["body", o, 3, truong] and set(loi) == {"type", "loc", "msg"} and "thô" not in loi["msg"]
+
+
+def test_giau_gia_tri_o_loi_422_khong_lan_sang_route_khac():
+    """Màn khác còn đọc câu lỗi thật của từng ô: tiền tố rộng hơn cần thiết là các màn ấy mất câu lỗi."""
+    from app.middleware.exception_handlers import NO_ECHO_422_PREFIXES, route_hides_422_input, route_receives_password
+
+    assert NO_ECHO_422_PREFIXES == (P,)
+    ngoai = {k: r for k, r in _moi_route_cua_phan_mem().items() if not (k[1] + "/").startswith(P + "/")}
+    assert len(ngoai) > 100
+    assert [k for k, r in ngoai.items() if route_hides_422_input(r) != route_receives_password(r)] == []
 
 
 # ═══════════════════════════════════════════ kiểm phản hồi TRƯỚC commit ═══════════════════════════════════════════
@@ -387,7 +434,7 @@ def _vi_tri(nut, ten):
     ]
 
 
-@pytest.mark.parametrize("k", (M5, M6, M7), ids=lambda k: k[1].rsplit("/", 1)[-1])
+@pytest.mark.parametrize("k", (M5, M6, M7, SUA_DAU), ids=lambda k: k[1].rsplit("/", 1)[-1])
 def test_route_ghi_kiem_phan_hoi_truoc_commit(k):
     nut = _nut_ham()[dict(_bang_route())[k].endpoint.__name__]
     kiem, commit = _vi_tri(nut, "response_checked_before_commit"), _vi_tri(nut, "commit")

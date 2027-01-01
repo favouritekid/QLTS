@@ -7,7 +7,7 @@ the record-level evidence matches the headline numbers as closely as possible.
 from datetime import date as date_type, datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -82,8 +82,9 @@ def _build_metadata(
     page: int,
     page_size: int,
     total_count: int,
+    visible_to: Optional[ColumnElement[bool]],
 ) -> Dict[str, Any]:
-    return {
+    metadata = {
         "metric_key": metric_key,
         "exactness": "exact",
         "effective_scope": _effective_scope_payload(ctx),
@@ -95,6 +96,11 @@ def _build_metadata(
         "page_size": page_size,
         "total_count": total_count,
     }
+    if visible_to is not None:
+        # Con số vừa bấm đếm mọi lead của cán bộ, danh sách thì bỏ lead ngoài quyền
+        # xem; trang danh sách dựa vào khoá này để nói rõ vì sao có thể ít hơn.
+        metadata["visible_only"] = True
+    return metadata
 
 
 def _normalize_outcome_value(value: Any) -> Optional[str]:
@@ -169,6 +175,7 @@ async def get_consultations_drilldown(
     loss_reason_code: str = None,
     consultation_kind: str = None,
     response_breach_only: bool = False,
+    visible_to: Optional[ColumnElement[bool]] = None,
 ) -> Dict[str, Any]:
     _, _, start_dt, end_exclusive = _date_bounds(start_date, end_date)
     officer_alias = aliased(models.User)
@@ -182,6 +189,8 @@ async def get_consultations_drilldown(
         models.Lead.deleted_at.is_(None),
     ]
     conditions.append(_officer_scope_condition(models.Consultation.officer_id, ctx))
+    if visible_to is not None:
+        conditions.append(visible_to)
 
     _apply_datetime_bounds(conditions, models.Consultation.consultation_date, start_dt, end_exclusive)
 
@@ -251,7 +260,9 @@ async def get_consultations_drilldown(
     ]
 
     return {
-        "metadata": _build_metadata(ctx, metric_key, start_date, end_date, page, page_size, total_count),
+        "metadata": _build_metadata(
+            ctx, metric_key, start_date, end_date, page, page_size, total_count, visible_to
+        ),
         "rows": rows,
     }
 
@@ -270,6 +281,7 @@ async def get_transitions_drilldown(
     outcome: str = None,
     final_only: bool = False,
     consulted_only: bool = False,
+    visible_to: Optional[ColumnElement[bool]] = None,
 ) -> Dict[str, Any]:
     _, _, start_dt, end_exclusive = _date_bounds(start_date, end_date)
 
@@ -315,6 +327,8 @@ async def get_transitions_drilldown(
 
     common_conditions = [models.Lead.deleted_at.is_(None)]
     common_conditions.append(_officer_scope_condition(models.Lead.assigned_officer_id, ctx))
+    if visible_to is not None:
+        common_conditions.append(visible_to)
     if stage_id:
         common_conditions.append(
             or_(
@@ -456,7 +470,9 @@ async def get_transitions_drilldown(
         })
 
     return {
-        "metadata": _build_metadata(ctx, metric_key, start_date, end_date, page, page_size, total_count),
+        "metadata": _build_metadata(
+            ctx, metric_key, start_date, end_date, page, page_size, total_count, visible_to
+        ),
         "rows": rows,
     }
 
@@ -472,6 +488,7 @@ async def get_cohorts_drilldown(
     sort_by: str = "created_at",
     order: str = "desc",
     cohort_result: str = None,
+    visible_to: Optional[ColumnElement[bool]] = None,
 ) -> Dict[str, Any]:
     _, _, start_dt, end_exclusive = _date_bounds(start_date, end_date)
 
@@ -480,6 +497,8 @@ async def get_cohorts_drilldown(
 
     conditions = [models.Lead.deleted_at.is_(None)]
     conditions.append(_officer_scope_condition(models.Lead.assigned_officer_id, ctx))
+    if visible_to is not None:
+        conditions.append(visible_to)
     _apply_datetime_bounds(conditions, models.Lead.created_at, start_dt, end_exclusive)
 
     if cohort_result == "converted":
@@ -546,6 +565,8 @@ async def get_cohorts_drilldown(
         })
 
     return {
-        "metadata": _build_metadata(ctx, metric_key, start_date, end_date, page, page_size, total_count),
+        "metadata": _build_metadata(
+            ctx, metric_key, start_date, end_date, page, page_size, total_count, visible_to
+        ),
         "rows": rows,
     }

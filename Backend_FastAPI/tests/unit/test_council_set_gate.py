@@ -219,6 +219,19 @@ def _ds(*trang_thai):
     ]
 
 
+@pytest.mark.parametrize("chuoi", [None, 77])
+def test_dang_giu_cho_o_lan_xet_da_khoa_thi_chan_ca_bo_dieu_chinh(chuoi):
+    """Bộ điều chỉnh chỉ được nới cho Quyết định của chính chuỗi ấy, không nới cho chỗ đang giữ."""
+    kq = cong.evaluate([_sach(), _sach(stt=2, held_session_id=9)], allowed_decision_chain=chuoi)
+    assert kq.blocks == (("reserved_in_other_session", None, (2,)),)
+
+
+def test_moi_ma_tinh_trang_quyet_dinh_deu_khai_va_co_cau():
+    """Mã không có trong ``BLOCK_REASONS`` thì cổng nổ lúc xếp thứ tự, không phải lúc viết mã."""
+    ma = cong.decision_state_block_reason(_sach(qd_hieu_luc_id=1, cho_quyet_id=2, dau_appsheet=True, held_session_id=3))
+    assert tuple(ma) == cong.DECISION_STATE_CODES and set(ma) <= set(cong.BLOCK_REASONS)
+
+
 def test_danh_gia_gom_theo_ly_do_va_trang_thai_so_dong_tang_dan():
     kq = cong.evaluate(
         _ds("approved", "draft", "submitted", "withdrawn", "submitted", "draft", "lạ")

@@ -599,6 +599,24 @@ describe("bị từ chối nghiệp vụ", () => {
     expect(ds.textContent).toContain("Dòng 3: dau_appsheet")
   })
 
+  it("409 dòng bị chặn mang mã của cổng Quyết định ⇒ chữ tiếng Việt, không in mã", async () => {
+    const ma = ["da_co_quyet_dinh", "cho_admin_quyet", "dau_trung_tuyen_appsheet", "reserved_in_other_session"]
+    dung({
+      gui: () =>
+        HttpResponse.json(
+          { detail: "4 hồ sơ không ghi nhận được.", error_code: "CONFLICT", dong_bi_chan: ma.map((ly_do, i) => ({ dong: i + 1, ly_do })) },
+          { status: 409 },
+        ),
+    })
+    ve()
+    await dien()
+    fireEvent.click(nutGhi())
+    const ds = await screen.findByTestId("dong-bi-chan")
+    expect(ds.textContent).toContain("Dòng 1: đã có tên trong một Quyết định đang hiệu lực")
+    expect(ds.textContent).toContain("Dòng 4: đang giữ chỗ ở một lần xét đã khoá")
+    for (const m of ma) expect(ds.textContent).not.toContain(m)
+  })
+
   it("không mở được lượt ⇒ báo 'chưa gửi gì', thử lại an toàn", async () => {
     dung({ mo: () => HttpResponse.error() })
     ve()

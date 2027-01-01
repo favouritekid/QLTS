@@ -656,21 +656,21 @@ def _route_keys(route, path_prefix: str = "") -> tuple:
     return tuple(sorted(f"{m} {path_prefix}{route.path}" for m in (route.methods or ())))
 
 
-#: S1 — route mà thân yêu cầu mang số CCCD (danh sách dán) hoặc có thể mang số CCCD dán nhầm (ô tìm của bảng kiểm): phản hồi 422
-#: không lặp lại giá trị gửi lên (``input`` / ``ctx`` / ``msg`` thô của Pydantic) — cùng cách chuẩn hoá với route nhận mật khẩu. Khoá ``"<METHOD> <path>"``. Nhật ký 422 của MỌI
-#: route vốn đã bỏ giá trị.
-NO_ECHO_422_ROUTES: frozenset = frozenset(
-    {
-        "POST /api/admission-config/review-sessions/{session_id}/members/preview",
-        "POST /api/admission-config/review-sessions/{session_id}/members/search",
-    }
-)
+#: Nhóm route mà thân yêu cầu có thể mang dữ liệu của một học sinh cụ thể: phản hồi 422 không lặp lại giá trị gửi lên (``input`` / ``ctx`` /
+#: ``msg`` thô của Pydantic) — cùng cách chuẩn hoá với route nhận mật khẩu. Nhật ký 422 của MỌI route vốn đã bỏ giá trị.
+#:
+#: Lần xét: số CCCD ở danh sách dán và ô tìm; lý do tự gõ về một em, có thể ghi cả họ tên, ở lựa chọn, điều chỉnh, bỏ em, huỷ lần xét…
+#: Khai theo TIỀN TỐ chứ không theo từng route: gửi thừa một ô lý do tới route KHÔNG có ô ấy (bỏ lựa chọn) thì Pydantic cũng chép nguyên
+#: chữ vào ``input``, nên route nào nhận thân cũng phải che, kể cả route thêm sau này.
+NO_ECHO_422_PREFIXES: tuple = ("/api/admission-config/review-sessions",)
 
 
 def route_hides_422_input(route) -> bool:
-    """Phản hồi 422 của route có phải bỏ giá trị gửi lên không: route nhận mật khẩu (theo mô hình) hoặc khai ở
-    :data:`NO_ECHO_422_ROUTES`."""
-    return route_receives_password(route) or any(k in NO_ECHO_422_ROUTES for k in _route_keys(route))
+    """Phản hồi 422 của route có phải bỏ giá trị gửi lên không: route nhận mật khẩu (theo mô hình) hoặc nằm dưới
+    :data:`NO_ECHO_422_PREFIXES`."""
+    if route_receives_password(route):  # gồm cả "không có route"
+        return True
+    return any(route.path == p or route.path.startswith(p + "/") for p in NO_ECHO_422_PREFIXES)
 
 
 @dataclasses.dataclass(frozen=True)

@@ -38,6 +38,11 @@ class ReasonEntry:
     next_step: str
 
 
+#: Khoản học phí ghi khác ngành đang xét: câu ở danh sách em và tệp Excel; thẻ "Chốt lần xét" nối thêm lối ra (``admission_review_outcome.BLOCKERS``).
+#: Cán bộ hồ sơ xử lý: kế toán không có nút đổi ngành. Câu hiện cả khi em đã bị loại khỏi lần này, mà đường sửa thì tuỳ hồ sơ (đã đóng dư, được
+#: miễn hết, còn khoản chờ xác minh, tính năng đổi ngành đang tắt) ⇒ không dặn bấm nút nào, không liệt kê bước.
+TUITION_MAJOR_MISMATCH_NEXT_STEP = "Soát lại ngành ở nguyện vọng và ở khoản học phí, rồi báo Quản lý hoặc Admin."
+
 #: Hợp đồng §6.1 — trạng thái, tiền, giấy.
 _STATUS_FEE_DOCUMENT: Tuple[ReasonEntry, ...] = (
     ReasonEntry("profile_draft", "Hồ sơ còn là bản nháp, chưa nộp", GROUP_PROFILE_OFFICER, "Hoàn thiện rồi nộp hồ sơ."),
@@ -79,8 +84,7 @@ _STATUS_FEE_DOCUMENT: Tuple[ReasonEntry, ...] = (
         "Gắn ngành cho khoản học phí.",
     ),
     ReasonEntry(
-        "tuition_major_mismatch", "Học phí ghi khác ngành đang xét", GROUP_ACCOUNTANT,
-        "Đối chiếu học phí theo nguyện vọng đang xét.",
+        "tuition_major_mismatch", "Học phí ghi khác ngành đang xét", GROUP_PROFILE_OFFICER, TUITION_MAJOR_MISMATCH_NEXT_STEP,
     ),
     ReasonEntry(
         "application_fee_not_cleared", "Chưa đóng hoặc miễn lệ phí xét tuyển", GROUP_ACCOUNTANT,
@@ -109,6 +113,10 @@ _STATUS_FEE_DOCUMENT: Tuple[ReasonEntry, ...] = (
     ReasonEntry(
         "cho_admin_quyet", "Quyết định trước của em đã bị huỷ, chờ cho phép xét lại", GROUP_ADMIN,
         "Quyết có cho xét lại hay không.",
+    ),
+    ReasonEntry(
+        "reserved_in_other_session", "Đang giữ chỗ ở lần xét khác đã khoá", GROUP_ADMIN,
+        "Bỏ em khỏi danh sách này. Muốn xét lại em ở đây thì mở khoá lần xét kia trước.",
     ),
 )
 
@@ -219,6 +227,11 @@ _CHOICE_SCORE_CONFIG: Tuple[ReasonEntry, ...] = (
     ReasonEntry("over_major_quota", "Vượt chỉ tiêu ngành", GROUP_SECRETARY, "Quyết em nào được nhận vào chỗ còn lại."),
     ReasonEntry("tie_at_last_seat", "Bằng điểm ở chỗ cuối", GROUP_SECRETARY, "Đối chiếu kết quả xếp chỗ."),
     ReasonEntry(
+        "over_session_cap", "Vượt số tối đa của lần xét", GROUP_SECRETARY,
+        "Quyết em nào được nhận. Thường do có em đã đổi ngành sau Quyết định cũ.",
+    ),
+    ReasonEntry("tie_at_session_cap", "Bằng điểm ở chỗ cuối của số tối đa", GROUP_SECRETARY, "Đối chiếu kết quả xếp chỗ."),
+    ReasonEntry(
         "ethnic_priority_undetermined", "Chưa xác định được ưu tiên dân tộc", GROUP_SECRETARY,
         "Quyết nhận không cộng điểm này, hoặc chờ em bổ sung giấy.",
     ),
@@ -307,8 +320,10 @@ PAPER_BLOCKED_BY_STATUS = (
     GROUP_ADMIN, "Hồ sơ đang ở bước không nhận thêm giấy. Đưa hồ sơ về bước bổ sung trước, rồi nhắc em nộp giấy.",
 )
 
-#: Lần xét không còn nháp (đã huỷ): lý do vẫn hiện để tra lại, nhưng không còn việc nào làm được ở lần xét này (bổ sung 5 §5).
+#: Lần xét ĐÃ HUỶ: lý do vẫn hiện để tra lại, nhưng không còn việc nào làm được ở lần xét này (bổ sung 5 §5).
 SESSION_CLOSED_NEXT_STEP = "Lần xét đã huỷ, không còn việc phải làm ở đây."
+#: Lần xét ĐANG KHOÁ: cũng không bước nào của bảng tra làm được ngay, nhưng còn đường quay lại — mở khoá.
+SESSION_LOCKED_NEXT_STEP = "Lần xét đã khoá. Muốn sửa thì Admin mở khoá lần xét trước."
 
 _REASONS: Tuple[ReasonEntry, ...] = (*_STATUS_FEE_DOCUMENT, *_CHOICE_SCORE_CONFIG, *_PER_CHOICE, _ALL_CHOICES_FAILED)
 REASON_BY_CODE: Mapping[str, ReasonEntry] = {e.code: e for e in _REASONS}

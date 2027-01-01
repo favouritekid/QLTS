@@ -26,6 +26,7 @@ import { Button } from "@/components/ui/button"
 import { FileUpload } from "@/components/common/upload/FileUpload"
 import { API_BASE_URL } from "@/lib/api/client"
 import { useUploadPriorityEvidence } from "@/lib/hooks/use-priority-evidence"
+import { priorityEvidenceFallbackText } from "@/lib/priority-evidence/messages"
 import {
   findEvidenceDocument,
   getDisplayFilename,
@@ -58,7 +59,10 @@ export function PriorityEvidenceUploadCell({
   // từ updated response. FileUpload uses return value to mark item
   // status='success' + display url.
   const handleUpload = async (file: File): Promise<string> => {
-    const updated = await uploadMutation.mutateAsync({ file })
+    // Ô tải tệp in `message` của lỗi ⇒ đưa câu của máy chủ ra trước (hồ sơ lệch phiên bản / đang giữ chỗ ở lần xét đã khoá).
+    const updated = await uploadMutation.mutateAsync({ file }).catch((error: unknown) => {
+      throw error instanceof Error ? new Error(priorityEvidenceFallbackText(error)) : error
+    })
     const updatedDoc = (updated.priority_evidence_documents ?? []).find(
       (item) => item.sub_code === subCode,
     )

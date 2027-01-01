@@ -17,7 +17,8 @@ Lỗi mang SQLSTATE :data:`SQLSTATE_QUOTA_TABLE_LOCKED`; ``app/middleware/except
 GĐ2-F1 (luật B + luật C, owner 19-11): trigger trên ``offering_academic_info`` mở rộng — thêm nhánh ``INSERT`` (tạo học vụ CÓ
 chỉ tiêu cho năm đã khoá), theo dõi thêm ``academic_year`` (chuyển học vụ có chỉ tiêu vào / ra năm đã khoá) và ``is_deleted``
 (xoá mềm / khôi phục học vụ có chỉ tiêu ở năm đã khoá); xem :data:`STATEMENTS_F1`. Học vụ chỉ tiêu TRỐNG vẫn tạo / chuyển /
-xoá / khôi phục được (cấu hình học phí sớm).
+xoá / khôi phục được (cấu hình học phí sớm). Xoá HẲN học vụ có chỉ tiêu do trigger ``trg_offering_academic_info_quota_lock_guard`` ở
+``admission_review_lock_ddl`` canh, dùng lại hàm :data:`SQL_FN_GROUP_ROWS`.
 
 Bản này cho ``create_all()`` (CSDL test không chạy Alembic — khuôn ``council_config_lock_ddl``). Bản thật: migration
 ``gd2a20261118`` (:data:`STATEMENTS_GD2A`) rồi ``gd2f20261119`` (:data:`STATEMENTS_F1`) chép NGUYÊN câu;

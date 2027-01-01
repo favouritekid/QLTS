@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react"
 import { Loader2 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -16,9 +16,16 @@ import {
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { previewReviewMembers } from "@/lib/api/review-sessions"
-import { useAddReviewMembers } from "@/lib/hooks/use-review-sessions"
-import { ADD_DONE, PREVIEW_STALE, memberWriteErrorMessage } from "@/lib/review-sessions/member-messages"
-import { describeReviewSessionError } from "@/lib/review-sessions/messages"
+import { useAddReviewMembers, useReloadReviewSession, useReviewWritesPending } from "@/lib/hooks/use-review-sessions"
+import { newDraftId, onlyDraft } from "@/lib/review-sessions/draft-id"
+import {
+  ADD_DONE,
+  PREVIEW_STALE,
+  RESELECT_ALL_NOTE,
+  writeError,
+  type WriteError,
+} from "@/lib/review-sessions/member-messages"
+import { describeReviewSessionError, isAccessLost, type ReviewErrorView } from "@/lib/review-sessions/messages"
 import { MEMBER_CODES_MAX, type ReviewMemberPreview } from "@/lib/zod/review-sessions"
 
 import { ReviewErrorAlert } from "./ReviewErrorAlert"
@@ -46,18 +53,50 @@ function readAddRowErrors(data: Record<string, unknown> | undefined): AddRowErro
   })
 }
 
+/** S2 — báo trước khi thêm hoặc bỏ em: lần xét đã có lựa chọn (cờ máy chủ `has_selections`) thì Ban thư ký phải chọn lại. */
+export function ReselectNotice({ show }: { show: boolean }) {
+  if (!show) return null
+  return (
+    <p role="note" className="text-sm text-warning-700 dark:text-warning-400" data-testid="bao-chon-lai">
+      {RESELECT_ALL_NOTE}
+    </p>
+  )
+}
+
+/**
+ * Bản soạn của hộp — do màn cha GIỮ trong bộ nhớ (sống qua lúc trang tải lại lỗi), `null` = hộp đóng: đóng là xoá danh sách đã dán. `text`
+ * là số CCCD: KHÔNG đưa vào URL, `localStorage`, bộ đệm React Query hay `console`, chỉ đi trong thân M4.
+ */
+export interface PasteDraft {
+  draftId: number
+  text: string
+  error: PasteError | null
+}
+
+/** Máy chủ thôi cho thêm em ⇒ không còn việc gì cho danh sách đã dán. Cùng luật với lúc trang bị từ chối đọc (màn cha). */
+function endsPaste(view: ReviewErrorView): boolean {
+  return view.errorCode === "REVIEW_SESSION_NOT_DRAFT" || isAccessLost(view)
+}
+
+const PREVIEW_BUTTON = "Xem trước"
+
+/** Chỉ giữ CÂU và mã lỗi — đối tượng lỗi mang thân yêu cầu (số CCCD). */
+interface PasteError extends WriteError {
+  rows: AddRowError[]
+}
+
+export function newPasteDraft(): PasteDraft {
+  return { draftId: newDraftId(), text: "", error: null }
+}
+
 interface Props {
-  open: boolean
-  onOpenChange: (open: boolean) => void
   sessionId: number
   /** E3 đang tải lại ⇒ khoá nút xác nhận */
   busy: boolean
-  /**
-   * Danh sách đã dán — do màn cha GIỮ trong bộ nhớ (sống qua lúc trang tải lại lỗi); đóng hộp ⇒ cha xoá. KHÔNG đưa vào URL,
-   * `localStorage`, bộ đệm React Query hay `console`: chỉ đi trong thân M4.
-   */
-  text: string
-  onTextChange: (text: string) => void
+  /** `has_selections` của E3 */
+  hasSelections: boolean
+  draft: PasteDraft | null
+  onDraftChange: Dispatch<SetStateAction<PasteDraft | null>>
 }
 
 /**
@@ -65,43 +104,75 @@ interface Props {
  * trước). Còn dòng lỗi ⇒ máy chủ trả `can_confirm = false` ⇒ sửa rồi xem trước lại. Sửa ô dán ⇒ bản xem trước cũ hết hiệu lực.
  */
 export function MemberPasteDialog(props: Props) {
+  const { sessionId, draft, onDraftChange } = props
+  const pending = useReviewWritesPending(sessionId)
+  const sending = draft !== null && pending.includes(draft.draftId)
+  const close = () => {
+    if (!sending) onDraftChange(null)
+  }
   return (
-    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
+    <Dialog open={draft !== null} onOpenChange={(open) => (open ? undefined : close())}>
       <DialogContent data-testid="hop-dan-danh-sach" className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Dán danh sách hồ sơ</DialogTitle>
           <DialogDescription>Dán cột số CCCD từ bảng tính, mỗi dòng một số. Xem trước không ghi gì.</DialogDescription>
         </DialogHeader>
-        {props.open ? <PasteForm {...props} /> : null}
+        {draft !== null ? (
+          <PasteForm {...props} draft={draft} sending={sending} writing={pending.length > 0} onClose={close} />
+        ) : null}
       </DialogContent>
     </Dialog>
   )
 }
 
-function PasteForm({ onOpenChange, sessionId, busy, text, onTextChange }: Props) {
+interface FormProps extends Props {
+  draft: PasteDraft
+  /** đang gửi chính bản soạn này */
+  sending: boolean
+  /** lần xét còn lệnh ghi đang gửi */
+  writing: boolean
+  onClose: () => void
+}
+
+function PasteForm({ sessionId, busy, hasSelections, draft, onDraftChange, sending, writing, onClose }: FormProps) {
   const [preview, setPreview] = useState<{ forText: string; data: ReviewMemberPreview } | null>(null)
   const [previewing, setPreviewing] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [rowErrors, setRowErrors] = useState<AddRowError[]>([])
   const controller = useRef<AbortController | null>(null)
-  const add = useAddReviewMembers(sessionId)
+  const { draftId, text, error } = draft
+  const reload = useReloadReviewSession(sessionId)
+  const setError = (id: number, next: PasteError | null) => onDraftChange(onlyDraft<PasteDraft>(id, (d) => ({ ...d, error: next })))
+  /** đóng hộp là xoá danh sách đã dán */
+  const endPaste = (id: number, view: ReviewErrorView) => {
+    onDraftChange(onlyDraft<PasteDraft>(id, () => null))
+    toast.error(view.message)
+  }
+  const add = useAddReviewMembers(sessionId, {
+    onSuccess: (id) => {
+      onDraftChange(onlyDraft<PasteDraft>(id, () => null))
+      toast.success(ADD_DONE)
+    },
+    onError: (e, id) => {
+      const { view, at } = writeError(e)
+      if (endsPaste(view)) {
+        endPaste(id, view)
+        return
+      }
+      if (view.errorCode === "REVIEW_SESSION_STALE" || view.reasonCode === "review_members_invalid") setPreview(null)
+      setError(id, { view: { ...view, data: undefined }, at, rows: readAddRowErrors(view.data) })
+    },
+  })
 
   useEffect(() => () => controller.current?.abort(), [])
 
   const codes = splitCodes(text)
   const tooMany = codes.length > MEMBER_CODES_MAX
   const current = preview !== null && preview.forText === text ? preview.data : null
-  const canPreview = codes.length > 0 && !tooMany && !previewing && !add.isPending
-  const canConfirm = current !== null && current.can_confirm && !add.isPending && !previewing && !busy
-
-  const clearResult = () => {
-    setPreview(null)
-    setError(null)
-    setRowErrors([])
-  }
+  const canPreview = codes.length > 0 && !tooMany && !previewing && !sending
+  const canConfirm = current !== null && current.can_confirm && !writing && !previewing && !busy
 
   const runPreview = async () => {
-    clearResult()
+    setPreview(null)
+    setError(draftId, null)
     setPreviewing(true)
     const abort = new AbortController()
     controller.current = abort
@@ -109,37 +180,36 @@ function PasteForm({ onOpenChange, sessionId, busy, text, onTextChange }: Props)
       const data = await previewReviewMembers(sessionId, { codes }, abort.signal)
       if (!abort.signal.aborted) setPreview({ forText: text, data })
     } catch (e) {
-      // Chỉ giữ CÂU lỗi — đối tượng lỗi mang thân yêu cầu (số CCCD).
-      if (!abort.signal.aborted) setError(describeReviewSessionError(e, "read").message)
+      if (abort.signal.aborted) return
+      const view = describeReviewSessionError(e, "read", PREVIEW_BUTTON)
+      if (endsPaste(view)) {
+        endPaste(draftId, view)
+        // Lượt xem trước không ghi gì nên không tự làm mới trang.
+        reload()
+        return
+      }
+      const { kind, message, fact } = view
+      setError(draftId, { view: { kind, message, fact, validation: [] }, at: Date.now(), rows: [] })
     } finally {
       if (!abort.signal.aborted) setPreviewing(false)
     }
   }
 
   const confirm = () => {
-    if (current === null) return
+    if (current === null || !canConfirm) return
     const profileIds = current.rows.flatMap((r) => (r.status !== "error" && r.profile ? [r.profile.profile_id] : []))
     if (profileIds.length === 0) return
-    setError(null)
-    add.mutate(
-      { profile_ids: profileIds, version: current.session_version },
-      {
-        onSuccess: () => {
-          toast.success(ADD_DONE)
-          onOpenChange(false)
-        },
-        onError: (e) => {
-          const v = describeReviewSessionError(e, "write")
-          setRowErrors(readAddRowErrors(v.data))
-          if (v.errorCode === "REVIEW_SESSION_STALE" || v.reasonCode === "review_members_invalid") setPreview(null)
-          setError(v.errorCode === "REVIEW_SESSION_STALE" ? PREVIEW_STALE : memberWriteErrorMessage(v))
-        },
-      },
-    )
+    setError(draftId, null)
+    add.mutate({
+      draftId,
+      noticeShown: hasSelections,
+      body: { profile_ids: profileIds, version: current.session_version },
+    })
   }
 
   return (
     <div className="space-y-4">
+      <ReselectNotice show={hasSelections} />
       <div className="space-y-1">
         <Label htmlFor="dan-ma">Số CCCD (mỗi dòng một số)</Label>
         <Textarea
@@ -147,12 +217,12 @@ function PasteForm({ onOpenChange, sessionId, busy, text, onTextChange }: Props)
           data-testid="dan-ma"
           rows={8}
           value={text}
-          disabled={add.isPending}
+          disabled={sending}
           spellCheck={false}
           autoComplete="off"
           onChange={(e) => {
-            onTextChange(e.target.value)
-            clearResult()
+            setPreview(null)
+            onDraftChange({ draftId, text: e.target.value, error: null })
           }}
         />
         <p className="text-xs text-muted-foreground" data-testid="dan-ma-dem">
@@ -164,10 +234,13 @@ function PasteForm({ onOpenChange, sessionId, busy, text, onTextChange }: Props)
         <ReviewErrorAlert testId="dan-qua-nhieu" message={`Mỗi lần dán tối đa ${MEMBER_CODES_MAX} dòng.`} />
       ) : null}
       {error !== null ? (
-        <ReviewErrorAlert testId="dan-loi" message={error}>
-          {rowErrors.length ? (
+        <ReviewErrorAlert
+          testId="dan-loi"
+          message={error.view.errorCode === "REVIEW_SESSION_STALE" ? PREVIEW_STALE : error.view.message}
+        >
+          {error.rows.length ? (
             <ul className="list-disc pl-5">
-              {rowErrors.map((r) => (
+              {error.rows.map((r) => (
                 <li key={r.line_no}>
                   Hồ sơ thứ {r.line_no}: {r.text}
                 </li>
@@ -204,15 +277,15 @@ function PasteForm({ onOpenChange, sessionId, busy, text, onTextChange }: Props)
       ) : null}
 
       <DialogFooter>
-        <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={add.isPending}>
+        <Button type="button" variant="outline" onClick={onClose} disabled={sending}>
           Đóng
         </Button>
         <Button type="button" variant="outline" onClick={() => void runPreview()} disabled={!canPreview} data-testid="dan-xem-truoc-nut">
           {previewing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-          Xem trước
+          {PREVIEW_BUTTON}
         </Button>
         <Button type="button" onClick={confirm} disabled={!canConfirm} data-testid="dan-xac-nhan">
-          {add.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+          {sending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
           Xác nhận thêm
         </Button>
       </DialogFooter>

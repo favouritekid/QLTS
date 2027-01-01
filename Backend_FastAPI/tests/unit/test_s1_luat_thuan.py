@@ -38,27 +38,28 @@ def _cho_rut(status="paid", da_dong="5000000", *, da_hoan=False, **kw):
 
 # ═══════════════════════════════════════════ nhãn bộ luật ═══════════════════════════════════════════
 def test_nhan_bo_luat_toan_nam():
-    assert R.RULE_VERSION == "gd2b-3" == R.current_rule_version("year")
-    assert R.rule_outdated("gd2b-3", "year") is False
+    assert R.RULE_VERSION == "gd2b-4" == R.current_rule_version("year")
+    assert R.rule_outdated("gd2b-4", "year") is False
 
 
 def test_nhan_bo_luat_danh_sach_rieng():
-    assert R.current_rule_version("list") == "gd2c-list-2"
-    assert R.rule_outdated("gd2c-list-2", "list") is False
+    assert R.current_rule_version("list") == "gd2c-list-3"
+    assert R.rule_outdated("gd2c-list-3", "list") is False
 
 
-@pytest.mark.parametrize("nhan, pham_vi", [("gd2b-3", "list"), ("gd2c-list-2", "year"), (None, "list")])
+@pytest.mark.parametrize("nhan, pham_vi", [("gd2b-4", "list"), ("gd2c-list-3", "year"), (None, "list")])
 def test_nhan_cua_pham_vi_khac_la_luat_cu(nhan, pham_vi):
     assert R.rule_outdated(nhan, pham_vi) is True
 
 
-@pytest.mark.parametrize("nhan, pham_vi", [("gd2b-2", "year"), ("gd2c-list-1", "list")])
-def test_luot_tinh_theo_so_lon_hon_cua_hai_cach_dem_la_luat_cu(nhan, pham_vi):
-    """Lượt chạy trước khi "đã dùng" đổi sang số em khác nhau có thể thừa chỗ ⇒ phải kiểm lại, ở CẢ HAI phạm vi."""
+@pytest.mark.parametrize("nhan, pham_vi", [("gd2b-2", "year"), ("gd2c-list-1", "list"), ("gd2b-3", "year"), ("gd2c-list-2", "list")])
+def test_luot_tinh_khi_da_dung_con_dem_cach_khac_la_luat_cu(nhan, pham_vi):
+    """Hai bộ luật đầu lấy số lớn hơn của hai cách đếm; hai bộ luật sau chưa kể chỗ đang giữ ở lần xét đã khoá ⇒ có thể thừa chỗ, phải kiểm
+    lại, ở CẢ HAI phạm vi."""
     assert R.rule_outdated(nhan, pham_vi) is True
 
 
-@pytest.mark.parametrize("ham", [R.current_rule_version, R.pool_statuses, lambda k: R.rule_outdated("gd2b-3", k)])
+@pytest.mark.parametrize("ham", [R.current_rule_version, R.pool_statuses, lambda k: R.rule_outdated("gd2b-4", k)])
 def test_pham_vi_la_thi_loi_khong_doan(ham):
     with pytest.raises(R.ReviewInputError):
         ham("month")
@@ -221,17 +222,20 @@ def test_pool_total_cua_danh_sach_dem_ca_em_cho_rut():
 # ═══════════════════════════════════════════ dấu tập em + "đầu vào đã đổi" ═══════════════════════════════════════════
 SAN = ({"offering_academic_info_id": 41, "floor_score": "15.00"},)
 BANG_CT = {"status": "draft", "version": 3, "quota_fingerprint": "f" * 64}
+TOI_DA = ({"offering_academic_info_id": 41, "max_admissions": 2},)
 
 
-def _dau_vao(ids, floors=SAN):
+def _dau_vao(ids, floors=SAN, caps=()):
     return {
         "member_set_sha256": R.member_set_sha256(ids), "member_count": len(ids), "floors": [dict(f) for f in floors],
-        "quota_table": dict(BANG_CT),
+        "quota_table": dict(BANG_CT), "session_caps": [dict(c) for c in caps],
     }
 
 
-def _hien_tai(ids, floors=SAN, bang=BANG_CT):
-    return R.SessionInputs(scope_kind="list", member_ids=tuple(ids), floors=tuple(floors), quota_table=bang)
+def _hien_tai(ids, floors=SAN, bang=BANG_CT, caps=()):
+    return R.SessionInputs(
+        scope_kind="list", member_ids=tuple(ids), floors=tuple(floors), quota_table=bang, session_caps=tuple(caps)
+    )
 
 
 def test_dau_tap_em_la_sha256_cua_id_sap_tang_noi_phay():
@@ -262,6 +266,17 @@ def test_doi_diem_san_thi_cu():
     assert R.input_outdated(_dau_vao([1, 2]), _hien_tai([1, 2], san_moi)) is True
 
 
+@pytest.mark.parametrize(
+    "caps", [(), ({"offering_academic_info_id": 41, "max_admissions": 1},), ({"offering_academic_info_id": 42, "max_admissions": 2},),
+             (*TOI_DA, {"offering_academic_info_id": 42, "max_admissions": 0})],
+    ids=["go_so", "doi_so", "doi_nganh", "them_nganh"],
+)
+def test_doi_so_toi_da_thi_cu(caps):
+    """Số trên Quyết định cũ quyết ai còn chỗ ⇒ đổi số thì thứ hạng đã tính không còn đúng."""
+    assert R.input_outdated(_dau_vao([1, 2], caps=TOI_DA), _hien_tai([1, 2], caps=TOI_DA)) is False  # đối chứng: số y nguyên
+    assert R.input_outdated(_dau_vao([1, 2], caps=TOI_DA), _hien_tai([1, 2], caps=caps)) is True
+
+
 @pytest.mark.parametrize("khoa, gia", [("status", "locked"), ("version", 4), ("quota_fingerprint", "e" * 64)])
 def test_doi_bang_chi_tieu_thi_cu(khoa, gia):
     """Bổ sung 3 §1: danh sách, điểm sàn y nguyên mà chỉ tiêu đổi ⇒ thứ hạng và số chỗ của lượt không còn đúng. ``version`` phải tự nó
@@ -280,7 +295,7 @@ def test_san_da_giai_phong_khi_huy_thi_luon_cu():
     assert R.input_outdated(_dau_vao([1, 2], ()), da_huy) is True
 
 
-@pytest.mark.parametrize("khoa", ["member_set_sha256", "floors", "quota_table"])
+@pytest.mark.parametrize("khoa", ["member_set_sha256", "floors", "quota_table", "session_caps"])
 def test_luot_thieu_khoa_dau_vao_thi_coi_la_cu(khoa):
     vao = _dau_vao([1, 2])
     del vao[khoa]
@@ -324,8 +339,9 @@ def test_toan_nam_van_so_bang_chi_tieu_nhu_truoc():
 
 
 # ═══════════════════════════════════════════ hậu kiểm + ``inputs`` của lượt ═══════════════════════════════════════════
-def _nap(ids, pham_vi="list"):
-    return SimpleNamespace(scope_kind=pham_vi, member_ids=tuple(ids))
+def _nap(ids, pham_vi="list", toi_da=None, nganh_khac=()):
+    run = SimpleNamespace(session_caps=toi_da or {}, session_caps_unmatched=tuple(nganh_khac))
+    return SimpleNamespace(scope_kind=pham_vi, member_ids=tuple(ids), run=run)
 
 
 def _cac_dong(*ids):
@@ -361,21 +377,33 @@ def test_inputs_cua_luot_toan_nam_khong_them_khoa_nao():
     assert list_run_inputs(_nap((), "year")) == {}
 
 
-def test_inputs_cua_luot_danh_sach_them_dung_ba_khoa():
+def test_inputs_cua_luot_danh_sach_them_dung_nam_khoa():
+    """Hai khoá số tối đa LUÔN có mặt, chưa nhập số nào thì là mảng rỗng: vắng khoá là lần xét không bao giờ khoá được."""
     from app.services.admission_review_run_service import list_run_inputs
 
-    assert list_run_inputs(_nap([5, 6])) == {
-        "scope_kind": "list", "member_count": 2, "member_set_sha256": R.member_set_sha256([5, 6]),
+    chung = {"scope_kind": "list", "member_count": 2, "member_set_sha256": R.member_set_sha256([5, 6])}
+    assert list_run_inputs(_nap([5, 6])) == {**chung, "session_caps": [], "session_caps_unmatched": []}
+    co_so = _nap([5, 6], toi_da={42: 3, 41: 0}, nganh_khac=[("Đông y", 2), ("a", 1), ("Z", 4)])
+    assert list_run_inputs(co_so) == {
+        **chung,
+        "session_caps": [
+            {"offering_academic_info_id": 41, "max_admissions": 0}, {"offering_academic_info_id": 42, "max_admissions": 3},
+        ],
+        "session_caps_unmatched": [
+            {"major_label": "Z", "max_admissions": 4}, {"major_label": "a", "max_admissions": 1},
+            {"major_label": "Đông y", "max_admissions": 2},
+        ],
     }
 
 
 # ═══════════════════════════════════════════ câu "kết quả đã cũ" ═══════════════════════════════════════════
-def _bang_cu(*, dau_vao, luat, kiem_lai_duoc):
+def _bang_cu(*, dau_vao, luat, kiem_lai_duoc, lan_xet="draft"):
     from types import SimpleNamespace
 
-    return SimpleNamespace(
-        session=SimpleNamespace(status="draft"), items=(1,), run=object(), input_outdated=dau_vao, rule_outdated=luat,
-        can_recheck=kiem_lai_duoc,
+    from app.services.admission_review_member_service import MemberBoard, RunState
+
+    return MemberBoard(
+        session=SimpleNamespace(status=lan_xet), state=RunState(object(), dau_vao, luat), items=(1,), can_recheck=kiem_lai_duoc
     )
 
 
@@ -396,17 +424,32 @@ def test_ket_qua_con_dung_thi_khong_cau_nao(kiem_lai_duoc):
     assert (svc.board_notice(con_dung), svc.export_blocked_text(con_dung)) == (None, None)
 
 
+@pytest.mark.parametrize("dau_vao, luat", [(True, False), (False, True), (True, True)])
+@pytest.mark.parametrize("lan_xet, tai", [("locked", None), ("cancelled", "Lần xét đã huỷ, không tải được bảng kiểm.")])
+def test_lan_xet_khong_con_nhap_thi_khong_bao_cu_va_chi_da_huy_moi_khong_tai_duoc(lan_xet, tai, dau_vao, luat):
+    """Đang khoá: kết quả đã đứng yên, đòi kiểm lại là đòi việc không làm được; bảng kiểm vẫn cần để lập văn bản."""
+    from app.services import admission_review_member_service as svc
+
+    bang = _bang_cu(dau_vao=dau_vao, luat=luat, kiem_lai_duoc=True, lan_xet=lan_xet)
+    assert (svc.board_notice(bang), svc.export_blocked_text(bang)) == (None, tai)
+
+
 # ═══════════════════════════════════════════ lựa chọn cũ theo đầu vào ═══════════════════════════════════════════
 BAM = "a" * 64
 
 
-def test_dau_vao_da_doi_thi_co_dang_ngung_coi_nhu_chua_xu_ly():
-    """Phép kiểm cờ "đang ngừng" phải thấy ``input_outdated`` — nếu không, lựa chọn cũ vẫn mở được bước khoá sau này."""
-    from app.services.admission_review_selection_service import PROBLEM_STALE, classify_inactive_row
+def test_dau_vao_da_doi_thi_cau_tra_loi_mang_ly_do_ay():
+    """Mã băm dòng và bộ luật đều khớp, chỉ danh sách đã đổi: câu trả lời phải thành cũ — nếu không, lựa chọn cũ vẫn mở được bước khoá."""
+    from app.services import admission_review_answers as A
+    from app.services.admission_review_rules import RULE_VERSION_LIST
+    from app.services.admission_review_selection_service import SessionStaleness
 
-    assert classify_inactive_row(
-        row_hash=BAM, selection_kind="exclude_this_session", selection_row_hash=BAM, rule_outdated=False, input_outdated=True
-    ) == PROBLEM_STALE
+    dong = A.SelectionLine(1, "exclude_this_session", None, 7, BAM, RULE_VERSION_LIST, None)
+    can_cu = SessionStaleness(_hien_tai([1, 3]), {7: _dau_vao([1, 2])})
+    chuoi = A.read_answers(
+        [dong], scope_kind="list", current_row_hash=BAM, latest_run_rule_version=RULE_VERSION_LIST, input_reason_of=can_cu.input_reason
+    )
+    assert chuoi.answers["exclude"].stale_reasons == ("input_outdated",)
 
 
 @pytest.mark.parametrize(
@@ -419,7 +462,7 @@ def test_dau_vao_da_doi_thi_co_dang_ngung_coi_nhu_chua_xu_ly():
     ],
 )
 def test_ly_do_cu_day_du_dung_thu_tu(bam_nay, luat, vao, mong):
-    from app.services.admission_review_selection_service import selection_stale_reasons
+    from app.services.admission_review_answers import selection_stale_reasons
 
     assert selection_stale_reasons(bam_nay, BAM, rule_outdated=luat, input_reason=vao) == mong
 
@@ -458,23 +501,30 @@ def test_toan_nam_khong_co_ly_do_theo_dau_vao():
 def test_thao_tac_lan_xet_theo_danh_sach_con_nhap():
     from app.services.admission_review_service import session_actions
 
-    assert session_actions("draft", scope_kind="list", can_manage=True) == [
-        "edit_members", "edit_old_decision", "edit_floors", "run_evaluate", "cancel",
+    assert session_actions("draft", scope_kind="list", can_manage=True, is_secretary=True) == [
+        "edit_members", "edit_old_decision", "edit_floors", "run_evaluate", "cancel", "edit_caps", "adjust", "select",
     ]
 
 
 @pytest.mark.parametrize("pham_vi", ["year", "list"])
-def test_nguoi_chi_xem_khong_co_thao_tac_nao(pham_vi):
+def test_ban_thu_ky_chi_co_thao_tac_chon(pham_vi):
     from app.services.admission_review_service import session_actions
 
-    assert session_actions("draft", scope_kind=pham_vi, can_manage=False) == []
+    assert session_actions("draft", scope_kind=pham_vi, can_manage=False, is_secretary=True) == ["select"]
+
+
+@pytest.mark.parametrize("pham_vi", ["year", "list"])
+def test_nguoi_khong_vai_nao_khong_co_thao_tac_nao(pham_vi):
+    from app.services.admission_review_service import session_actions
+
+    assert session_actions("draft", scope_kind=pham_vi, can_manage=False, is_secretary=False) == []
 
 
 @pytest.mark.parametrize("trang_thai, pham_vi", [("cancelled", "list"), ("locked", "list"), ("draft", "month")])
 def test_trang_thai_hay_pham_vi_la_thi_khong_thao_tac(trang_thai, pham_vi):
     from app.services.admission_review_service import session_actions
 
-    assert session_actions(trang_thai, scope_kind=pham_vi, can_manage=True) == []
+    assert session_actions(trang_thai, scope_kind=pham_vi, can_manage=True, is_secretary=True) == []
 
 
 def _dong_sai(ids, *, nam=None, da_co=()):

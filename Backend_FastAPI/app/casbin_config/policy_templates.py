@@ -161,6 +161,17 @@ S1_REVIEW_VIEWER_OBJECTS = (
     ("/api/admission-config/review-sessions/{session_id}/members/search", "POST"),
 )
 
+# S2 "Ban thư ký quyết, Admin điều chỉnh, rồi khoá" — ba route mở cho Ban thư ký: xem kết quả cuối của lần xét, đề xuất khoá, bỏ một câu
+# trả lời. Cùng khuôn GĐ2-C C2: Cán bộ ALLOW; Quản lý / Kế toán kế thừa; Admin wildcard; lớp QUYỀN THẬT là cổng ở ``deps.py`` (404 cho
+# người chưa được gán). Route của Admin (điều chỉnh, số trên giấy, khoá, mở khoá) KHÔNG có ở đây ⇒ Casbin chặn 403. MỘT nguồn cho
+# template; migration ``s2lock20261229`` chép cứng cùng dòng, ``tests/unit/test_s2_khoa_ddl_lockin.py`` khoá hai bên bằng nhau. Dòng
+# được cài một lần cho cả ba, kể cả khi route tương ứng chưa mở: dòng thừa không mở được gì, route chưa có vẫn trả 404.
+GD2C_S2_SECRETARY_OBJECTS = (
+    ("/api/admission-config/review-sessions/{session_id}/outcome", "GET"),
+    ("/api/admission-config/review-sessions/{session_id}/proposals", "POST"),
+    ("/api/admission-config/review-sessions/{session_id}/selections/{profile_id}/clear", "POST"),
+)
+
 
 # =============================================================================
 # CORE ROLE TEMPLATES (Based on system defaults)
@@ -315,6 +326,8 @@ OFFICER_TEMPLATE: PolicyTemplate = {
         *({"subject": "{role}", "object": o, "action": a} for o, a in GD2C_REVIEW_SECRETARY_OBJECTS),
         # S1: xem lần xét theo danh sách + bảng kiểm — xem ``S1_REVIEW_VIEWER_OBJECTS``.
         *({"subject": "{role}", "object": o, "action": a} for o, a in S1_REVIEW_VIEWER_OBJECTS),
+        # S2: kết quả cuối, đề xuất khoá, bỏ câu trả lời — xem ``GD2C_S2_SECRETARY_OBJECTS``.
+        *({"subject": "{role}", "object": o, "action": a} for o, a in GD2C_S2_SECRETARY_OBJECTS),
         # Wave 1 read endpoints — KV preview + UT catalog. Used by candidate
         # (BASIC_USER_TEMPLATE also has these) AND officer/manager/admin via
         # this template. Accountant DENY block below.

@@ -38,6 +38,9 @@ SQLSTATE riêng (5 ký tự, lớp tự đặt; ``QLC01``–``QLC04``, ``QLC10``
 Bản cho ``create_all()`` (khuôn ``admission_review_ddl``). Bản thật: migration ``s1list20261223`` chép NGUYÊN :data:`STATEMENTS`
 (``tests/unit/test_s1_ddl_lockin.py`` so từng câu). KHÔNG dùng ``%`` (``DDL()`` nội suy bằng ``%``) và ``::`` (``text()`` hiểu
 ``:tên`` là tham số).
+
+Chữ ĐANG CHẠY của hàm ``admission_review_session_member_guard`` nằm ở ``admission_review_lock_ddl.py`` (S2 thay chữ, migration
+``s2lock20261229``); chữ ở đây khoá với migration ``s1list20261223`` và là chữ mà hạ cấp S2 trả lại, nên KHÔNG sửa.
 """
 from sqlalchemy import DDL, event
 

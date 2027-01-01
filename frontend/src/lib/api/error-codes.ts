@@ -162,14 +162,36 @@ export function userFacingUnavailableDetail(
  */
 export const PROFILE_VERSION_CONFLICT_ERROR_CODE = "PROFILE_VERSION_CONFLICT";
 
-/** `detail` của 409 `PROFILE_VERSION_CONFLICT`, hoặc null với mọi phản hồi khác. */
-export function profileVersionConflictDetail(
+/**
+ * Hồ sơ đang GIỮ CHỖ ở một lần xét đã khoá nên thao tác bị từ chối — 409.
+ * Backend: `ProfileHeldByReviewSession` (`app/utils/exceptions.py`). `detail` nêu số
+ * của mọi lần xét đang giữ chỗ và việc phải làm trước — giao diện hiện NGUYÊN câu.
+ * KHÔNG phải lệch phiên bản: tải lại trang rồi bấm lại không gỡ được.
+ */
+export const PROFILE_HELD_BY_REVIEW_SESSION_ERROR_CODE = "PROFILE_HELD_BY_REVIEW_SESSION";
+
+function conflictDetail(
   response: { status?: number; data?: unknown } | undefined,
+  expectedCode: string,
 ): string | null {
   if (response?.status !== 409) return null;
   const data = response.data;
   if (typeof data !== "object" || data === null) return null;
   const { error_code: code, detail } = data as { error_code?: unknown; detail?: unknown };
-  if (code !== PROFILE_VERSION_CONFLICT_ERROR_CODE) return null;
+  if (code !== expectedCode) return null;
   return typeof detail === "string" && detail ? detail : null;
+}
+
+/** `detail` của 409 `PROFILE_VERSION_CONFLICT`, hoặc null với mọi phản hồi khác. */
+export function profileVersionConflictDetail(
+  response: { status?: number; data?: unknown } | undefined,
+): string | null {
+  return conflictDetail(response, PROFILE_VERSION_CONFLICT_ERROR_CODE);
+}
+
+/** `detail` của 409 `PROFILE_HELD_BY_REVIEW_SESSION`, hoặc null với mọi phản hồi khác. */
+export function profileHeldByReviewSessionDetail(
+  response: { status?: number; data?: unknown } | undefined,
+): string | null {
+  return conflictDetail(response, PROFILE_HELD_BY_REVIEW_SESSION_ERROR_CODE);
 }

@@ -19,6 +19,7 @@ import { useCreateReviewSession, useReviewRounds } from "@/lib/hooks/use-review-
 import {
   CREATE_NOTE,
   CREATE_UNCERTAIN,
+  RELOAD_BUTTON,
   describeReviewSessionError,
   quotaTableHref,
   quotaTableLinkLabel,
@@ -172,7 +173,18 @@ function CreateReviewSessionForm({
       <div className="space-y-1">
         <Label htmlFor="tao-dot">Đợt</Label>
         {rounds.isError ? (
-          <ReviewErrorAlert testId="tao-dot-loi" message={describeReviewSessionError(rounds.error, "read").message} />
+          <ReviewErrorAlert testId="tao-dot-loi" message={describeReviewSessionError(rounds.error, "read").message}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void rounds.refetch()}
+              disabled={rounds.isFetching}
+              data-testid="tao-dot-tai-lai"
+            >
+              {RELOAD_BUTTON}
+            </Button>
+          </ReviewErrorAlert>
         ) : !rounds.data ? (
           <p className="flex items-center gap-2 text-sm text-muted-foreground" data-testid="tao-dot-dang-tai">
             <Loader2 className="h-4 w-4 animate-spin" /> Đang tải danh sách đợt…
