@@ -166,13 +166,11 @@ def test_moi_ma_503_cua_lan_xet_mot_ma_may():
 
 
 # ═══════════════════════════════════════════ tên nút trong câu của máy chủ ════════════════════
-LAN_XET, HO_SO = "app/(dashboard)/review-sessions/_components/", "app/(dashboard)/admissions/[id]/_components/"
+LAN_XET = "app/(dashboard)/review-sessions/_components/"
 CHU_THE = "lib/review-sessions/outcome-messages.ts"
 #: Tên trong ngoặc kép ở câu của máy chủ ⇒ chỗ giao diện viết tên ấy.
 TEN_TREN_MAN = {
     "Kiểm lại": (LAN_XET + "ReviewSessionDetailClient.tsx", r'latest_run !== null \? "Kiểm lại"'),
-    "Yêu cầu sửa": (HO_SO + "tabs/finalize/DecisionActionsPanel.tsx", r"\n\s*Yêu cầu sửa\s*</Button>"),
-    "Cho phép đổi ngành": ("components/admissions/AuditReasonDialog/AuditReasonDialog.tsx", r">Cho phép đổi ngành</span>"),
     "Số em theo Quyết định": (CHU_THE, r'hasOldDecision \? "Số em theo Quyết định"'),
     "Đưa nhầm": (CHU_THE, r'MISTAKE_LABEL = "Đưa nhầm"'),
     "Còn phải xử lý": (CHU_THE, r'BLOCKERS_TITLE = "Còn phải xử lý"'),

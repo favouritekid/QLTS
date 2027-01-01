@@ -38,6 +38,11 @@ class ReasonEntry:
     next_step: str
 
 
+#: Khoản học phí ghi khác ngành đang xét: câu ở danh sách em và tệp Excel; thẻ "Chốt lần xét" nối thêm lối ra (``admission_review_outcome.BLOCKERS``).
+#: Cán bộ hồ sơ xử lý: kế toán không có nút đổi ngành. Câu hiện cả khi em đã bị loại khỏi lần này, mà đường sửa thì tuỳ hồ sơ (đã đóng dư, được
+#: miễn hết, còn khoản chờ xác minh, tính năng đổi ngành đang tắt) ⇒ không dặn bấm nút nào, không liệt kê bước.
+TUITION_MAJOR_MISMATCH_NEXT_STEP = "Soát lại ngành ở nguyện vọng và ở khoản học phí, rồi báo Quản lý hoặc Admin."
+
 #: Hợp đồng §6.1 — trạng thái, tiền, giấy.
 _STATUS_FEE_DOCUMENT: Tuple[ReasonEntry, ...] = (
     ReasonEntry("profile_draft", "Hồ sơ còn là bản nháp, chưa nộp", GROUP_PROFILE_OFFICER, "Hoàn thiện rồi nộp hồ sơ."),
@@ -78,11 +83,8 @@ _STATUS_FEE_DOCUMENT: Tuple[ReasonEntry, ...] = (
         "hoc_phi_chua_gan_nganh", "Khoản học phí học kỳ 1 chưa gắn ngành", GROUP_ACCOUNTANT,
         "Gắn ngành cho khoản học phí.",
     ),
-    # Cán bộ hồ sơ như ở thẻ "Chốt lần xét" (``admission_review_outcome.BLOCKERS``, nơi ghi từng bước gỡ): kế toán không có nút đổi ngành.
-    # Câu này ra cả tệp Excel, và hiện cả khi em đã bị loại khỏi lần này ⇒ không dặn bấm nút nào.
     ReasonEntry(
-        "tuition_major_mismatch", "Học phí ghi khác ngành đang xét", GROUP_PROFILE_OFFICER,
-        "Soát lại ngành ở nguyện vọng và ở khoản học phí, rồi báo Quản lý hoặc Admin.",
+        "tuition_major_mismatch", "Học phí ghi khác ngành đang xét", GROUP_PROFILE_OFFICER, TUITION_MAJOR_MISMATCH_NEXT_STEP,
     ),
     ReasonEntry(
         "application_fee_not_cleared", "Chưa đóng hoặc miễn lệ phí xét tuyển", GROUP_ACCOUNTANT,

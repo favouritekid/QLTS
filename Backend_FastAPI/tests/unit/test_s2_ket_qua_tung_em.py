@@ -656,7 +656,7 @@ def test_dan_kiem_lai_thi_noi_ro_admin_kiem():
 
 @pytest.mark.parametrize("ma,ai_lam", [
     ("next_choice_unavailable", "Quản lý hoặc Admin yêu cầu sửa hồ sơ"),
-    ("tuition_major_mismatch", "Quản lý hoặc Admin mở hồ sơ"),
+    ("tuition_major_mismatch", "báo Quản lý hoặc Admin"),
     ("occupants_major_unclear", "Admin trả hồ sơ về nháp"),
 ])
 def test_viec_can_nguoi_khac_bam_thi_noi_ro_ai_bam(ma, ai_lam):
@@ -665,17 +665,12 @@ def test_viec_can_nguoi_khac_bam_thi_noi_ro_ai_bam(ma, ai_lam):
     assert muc.owner_group != "admin" and ai_lam in muc.next_step
 
 
-def test_hoc_phi_khac_nganh_ma_ho_so_thieu_nut_hoac_thieu_o_thi_cau_dan_van_co_loi_ra():
-    """Nút "Yêu cầu sửa" chỉ có khi hồ sơ đã nộp hoặc đã nộp lại. Có nút mà ô "Cho phép đổi ngành" vẫn ẩn: tính năng đổi ngành đang tắt, hoặc
-    lần đổi trước còn chờ kế toán xác nhận."""
-    cau = O.BLOCKER_BY_CODE["tuition_major_mismatch"].next_step
-    assert 'bấm "Yêu cầu sửa", tích "Cho phép đổi ngành"' in cau
-    assert 'Không thấy nút hoặc ô ấy, hoặc không sửa, thì Ban thư ký chọn "Loại khỏi lần này"' in cau
-
-
-def test_hoc_phi_khac_nganh_thi_danh_sach_em_va_the_chot_giao_cung_nguoi():
-    """Cùng một em mà hai màn giao cho hai người thì hai bên chờ nhau."""
-    assert C.REASON_BY_CODE["tuition_major_mismatch"].owner_group == O.BLOCKER_BY_CODE["tuition_major_mismatch"].owner_group
+def test_hoc_phi_khac_nganh_thi_the_chot_giao_cung_nguoi_dan_cung_viec_va_chi_them_loi_ra():
+    """Cùng một em mà hai màn giao cho hai người thì hai bên chờ nhau. Thẻ chốt không được liệt kê bước sửa: làm theo thì có hồ sơ kẹt ở bước nộp
+    lại (em đã đóng dư, được miễn hết, còn khoản chờ xác minh)."""
+    o_danh_sach, o_the_chot = C.REASON_BY_CODE["tuition_major_mismatch"], O.BLOCKER_BY_CODE["tuition_major_mismatch"]
+    assert o_the_chot.owner_group == o_danh_sach.owner_group
+    assert o_the_chot.next_step == o_danh_sach.next_step + ' Không sửa, hoặc chưa sửa kịp, thì Ban thư ký chọn "Loại khỏi lần này".'
 
 
 def test_cau_dan_o_danh_sach_em_khong_bao_gio_dan_loai_em():
