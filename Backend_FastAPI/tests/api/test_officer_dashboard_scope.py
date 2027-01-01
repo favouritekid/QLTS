@@ -15,13 +15,17 @@ import logging
 import uuid
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient
+from sqlalchemy import select
 
+from app.core.deps import get_lead_visibility
 from app.database import AsyncSessionLocal
 from app import models
+from app.routers.officer import router as officer_router
 from app.security import get_password_hash
 
 log = logging.getLogger(__name__)
@@ -1418,3 +1422,228 @@ class TestDistributionPanelProdFlags:
         for e in resp.json()["entries"]:
             if e["user_id"] != officer_user_in_db["id"]:
                 assert "bạn" not in e["diagnosis"].lower(), e["diagnosis"]
+
+
+# ===========================================================================
+# === Cán bộ đã chuyển đơn vị, lead ở đơn vị cũ chưa giao lại ===
+# ===========================================================================
+#
+# Phạm vi của trang tính theo cán bộ, còn quyền mở lead tính theo đơn vị của lead. Lead
+# chưa giao lại vẫn đứng tên người đã chuyển, nên trang của người ấy không được đưa chúng
+# cho quản lý đơn vị mới. Lead ở đơn vị cũ luôn mới hơn: lọc sau khi cắt thì lộ hoặc thiếu.
+
+GIO_HEN = datetime(2026, 3, 10, 3, 0, tzinfo=timezone.utc)
+THANG_HEN = {"month": 3, "year": 2026}
+MOT_TRANG = {"page": 1, "page_size": 100}
+DANH_SACH = [
+    ("consultations", "consultations_today"),
+    ("transitions", "bottleneck"),
+    ("transitions", "win_rate"),
+    ("transitions", "consultation_effectiveness"),
+    ("transitions", "enrollments_monthly"),
+    ("cohorts", "new_lead_conversion"),
+]
+
+
+@pytest_asyncio.fixture
+async def moved_officer(
+    client, child_unit, unrelated_unit, officer_user_in_db, officer2_in_unit1,
+    manager_user_in_db, officer_token_headers, manager_token_headers, admin_token_headers,
+):
+    """
+    X nay ở UNIT_1. Nhóm ``kin``: lead ở đơn vị cũ. Nhóm ``thay``: lead ở UNIT_1 và đơn vị
+    con. Nhóm ``da_giao``: X từng tư vấn, nay đồng nghiệp phụ trách. Lead nào cũng có một
+    lượt tư vấn và một lần chuyển trạng thái do X ghi.
+    """
+    x, quan_ly = officer_user_in_db["id"], manager_user_in_db["id"]
+    dan_y = (
+        [("kin", unrelated_unit, x, False)] * 12
+        + [("kin", unrelated_unit, x, True)] * 2
+        + [("kin", unrelated_unit, quan_ly, False)]
+        + [("thay", unit, x, xong) for unit in (1, child_unit) for xong in (False, True)]
+        + [("da_giao", 1, officer2_in_unit1["id"], False)]
+    )
+    leads = []
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            session.add(models.ConsultationStatus(
+                id="nhap_hoc_thu", name="Nhập học thử", color_code="#00AA00",
+                stage_id="stg06", is_final=True, counts_for_funnel=True,
+                outcome_type="positive",
+            ))
+            await session.flush()
+            for so, (nhom, unit_id, officer_id, xong) in enumerate(dan_y):
+                luc = GIO_HEN - timedelta(hours=0 if nhom == "kin" else 2)
+                lead = models.Lead(
+                    full_name=f"{nhom} ten {so:02d}", phone=f"09771{so:05d}",
+                    email=f"{nhom}{so:02d}@example.com", source="website",
+                    status="assigned", unit_id=unit_id, assigned_officer_id=officer_id,
+                    pipeline_stage_id="stg06" if xong else "STAGE_A",
+                    consultation_status_id="nhap_hoc_thu" if xong else "status_a1",
+                    next_activity_at=None if xong else luc, last_consultation_at=luc,
+                    created_at=luc, updated_at=luc, assigned_at=luc,
+                )
+                session.add(lead)
+                await session.flush()
+                session.add_all([
+                    models.Consultation(
+                        lead_id=lead.id, officer_id=x, method="phone",
+                        consultation_date=luc, loss_reason_code="PRICE_HIGH",
+                        loss_reason_note=f"{nhom} ghi chu {so:02d}",
+                    ),
+                    models.LeadStatusHistory(
+                        lead_id=lead.id, changed_by_user_id=x, changed_at=luc,
+                        old_status="assigned", new_status="enrolled",
+                        old_pipeline_stage_id="STAGE_A", new_pipeline_stage_id="stg06",
+                        old_consultation_status_id="status_a1",
+                        new_consultation_status_id="nhap_hoc_thu",
+                    ),
+                ])
+                leads.append(SimpleNamespace(
+                    id=lead.id, nhom=nhom, officer_id=officer_id, xong=xong,
+                    dau_vet=(lead.full_name, lead.phone, lead.email, f"{nhom} ghi chu {so:02d}"),
+                ))
+
+    def chon(*nhom, metric=None, con_mo=False, moi_nguoi=False):
+        """Id các lead phải có mặt: thuộc ``nhom``, đúng bộ lọc của chỗ đang xem."""
+        return {
+            lead.id for lead in leads
+            if lead.nhom in nhom
+            and (moi_nguoi or metric == "consultations_today" or lead.officer_id == x)
+            and (lead.xong or metric != "enrollments_monthly")
+            and not (con_mo and lead.xong)
+        }
+
+    # Máy chủ đọc cookie trước ``Authorization``: còn cookie thì mọi lượt gọi đều đứng
+    # tên người đăng nhập sau cùng.
+    client.cookies.clear()
+    return SimpleNamespace(
+        x=x, leads=leads, chon=chon,
+        quan_ly=(manager_token_headers, {"scope": "unit", "officer_id": x}),
+        can_bo=(officer_token_headers, {}),
+        quan_tri=(admin_token_headers, {"scope": "organization", "officer_id": x}),
+    )
+
+
+async def _get_ok(client, nguoi_xem, duong: str, **loc) -> dict:
+    headers, pham_vi = nguoi_xem
+    resp = await client.get(f"/api/officer/{duong}", headers=headers, params={**pham_vi, **loc})
+    assert resp.status_code == 200, f"{duong}: {resp.text}"
+    return resp.json()
+
+
+def _ids(rows) -> list[int]:
+    return [row["lead_id"] for row in rows]
+
+
+class TestLeadLeftInFormerUnit:
+
+    async def test_viec_uu_tien_chi_co_lead_mo_duoc(self, client, moved_officer):
+        trang = await _get_ok(client, moved_officer.quan_ly, "dashboard")
+        assert sorted(_ids(trang["priority_actions"])) == sorted(
+            moved_officer.chon("thay", con_mo=True)
+        )
+
+    @pytest.mark.parametrize("xem_doi", [False, True])
+    async def test_lich_hen_chi_co_lead_mo_duoc(self, client, moved_officer, xem_doi):
+        headers, pham_vi = moved_officer.quan_ly
+        if xem_doi:
+            pham_vi = {"scope": "unit"}
+        lich = await _get_ok(client, (headers, pham_vi), "upcoming-activities", **THANG_HEN)
+        nhom = ("thay", "da_giao") if xem_doi else ("thay",)
+        assert sorted(_ids(lich["activities"])) == sorted(
+            moved_officer.chon(*nhom, con_mo=True, moi_nguoi=xem_doi)
+        )
+
+    @pytest.mark.parametrize("danh_sach, metric", DANH_SACH)
+    async def test_danh_sach_loc_truoc_khi_dem_va_cat_trang(
+        self, client, moved_officer, danh_sach, metric
+    ):
+        """Mỗi trang một dòng: tổng, số trang và trang đầu đều không có lead đơn vị cũ."""
+        mong_doi = moved_officer.chon("thay", "da_giao", metric=metric)
+        thay = []
+        for trang in range(1, len(mong_doi) + 2):
+            kq = await _get_ok(
+                client, moved_officer.quan_ly, f"drilldowns/{danh_sach}",
+                metric_key=metric, page=trang, page_size=1,
+            )
+            assert kq["metadata"]["total_count"] == len(mong_doi)
+            assert kq["metadata"]["visible_only"] is True
+            thay += _ids(kq["rows"])
+        assert sorted(thay) == sorted(mong_doi)
+
+    @pytest.mark.parametrize("vai", ["can_bo", "quan_tri"])
+    async def test_can_bo_va_quan_tri_van_thay_du(self, client, moved_officer, vai):
+        nguoi_xem, chon = getattr(moved_officer, vai), moved_officer.chon
+        trang = await _get_ok(client, nguoi_xem, "dashboard")
+        uu_tien = set(_ids(trang["priority_actions"]))
+        assert len(uu_tien) == 10 and uu_tien <= chon("kin", con_mo=True)
+
+        lich = await _get_ok(client, nguoi_xem, "upcoming-activities", **THANG_HEN)
+        assert set(_ids(lich["activities"])) == chon("kin", "thay", con_mo=True)
+
+        for danh_sach, metric in DANH_SACH:
+            kq = await _get_ok(
+                client, nguoi_xem, f"drilldowns/{danh_sach}", metric_key=metric, **MOT_TRANG
+            )
+            assert set(_ids(kq["rows"])) == chon("kin", "thay", "da_giao", metric=metric)
+            assert "visible_only" not in kq["metadata"]
+
+    async def test_khong_duong_doc_nao_tra_lead_don_vi_cu(self, client, moved_officer):
+        """Duyệt mọi đường GET của router; thêm đường mới mà chưa khai ở đây thì đỏ."""
+        bang = {"metric_key": "consultations_today", **MOT_TRANG}
+        tham_so = {
+            "stats": {}, "dashboard": {}, "leaderboard": {}, "distribution-panel": {},
+            "team-stats": {}, "my-kpi-plan": {}, "recommendations": {},
+            "upcoming-activities": THANG_HEN,
+            "drilldowns/consultations": bang, "drilldowns/transitions": bang,
+            "drilldowns/cohorts": bang,
+        }
+        duong_doc = {
+            route.path.removeprefix("/officer/")
+            for route in officer_router.routes if "GET" in route.methods
+        }
+        assert duong_doc == set(tham_so)
+
+        dau_vet = [v for lead in moved_officer.leads if lead.nhom == "kin" for v in lead.dau_vet]
+        headers, mot_nguoi = moved_officer.quan_ly
+        for duong, loc in tham_so.items():
+            for pham_vi in (mot_nguoi, {"scope": "unit"}):
+                resp = await client.get(
+                    f"/api/officer/{duong}", headers=headers, params={**pham_vi, **loc}
+                )
+                # Hai đường đòi chọn một người nên xem cả đội thì 400.
+                assert resp.status_code == 200 or (
+                    pham_vi is not mot_nguoi and resp.status_code == 400
+                ), f"{duong}: {resp.text}"
+                lo = [v for v in dau_vet if v in resp.text]
+                assert not lo, f"{duong} {pham_vi} để lộ {lo}"
+
+    async def test_danh_sach_trung_voi_cua_mo_lead(self, client, moved_officer):
+        """Điều kiện SQL và ``get_lead_for_user`` là hai bản của một luật."""
+        kq = await _get_ok(
+            client, moved_officer.quan_ly, "drilldowns/consultations",
+            metric_key="consultations_today", **MOT_TRANG,
+        )
+        mo_duoc = set()
+        for lead in moved_officer.leads:
+            resp = await client.get(f"/api/leads/{lead.id}", headers=moved_officer.quan_ly[0])
+            assert resp.status_code in (200, 404), resp.text
+            if resp.status_code == 200:
+                mo_duoc.add(lead.id)
+        assert mo_duoc and set(_ids(kq["rows"])) == mo_duoc
+
+    @pytest.mark.parametrize(
+        "role, unit_id",
+        [("manager", None), ("accountant", 1), ("collaborator", 1), ("user", 1)],
+    )
+    async def test_vai_khong_mo_duoc_lead_thi_khong_thay_lead_nao(
+        self, moved_officer, role, unit_id
+    ):
+        async with AsyncSessionLocal() as session:
+            dieu_kien = await get_lead_visibility(
+                db=session, current_user=SimpleNamespace(role=role, unit_id=unit_id)
+            )
+            assert dieu_kien is not None
+            con = (await session.scalars(select(models.Lead.id).where(dieu_kien))).all()
+        assert con == []

@@ -31,6 +31,8 @@ export interface DrillDownMetadata {
   page: number;
   page_size: number;
   total_count: number;
+  /** Danh sách đã bỏ em ngoài quyền xem nên có thể ít hơn con số vừa bấm. */
+  visible_only?: boolean;
 }
 
 export interface DrillDownResponse<T = Record<string, unknown>> {

@@ -120,6 +120,15 @@ filters: FilterParams = Depends(get_lead_list_filter)
 
 Use for: List endpoints with role-dependent visibility.
 
+When the scope is a set of **officers** but the rows are leads, the officer scope is not
+enough: a lead stays assigned to an officer who moved to another unit. Pass the SQL
+condition of `get_lead_visibility` (same rule as `get_lead_for_user`) into the query that
+picks the leads, before counting, `limit` and paging:
+
+```python
+visible_to: LeadVisibility   # None = nothing more to filter
+```
+
 ---
 
 ## 6. STANDARD COMPOSITIONS
@@ -214,6 +223,7 @@ from app.core.deps import (
     get_notification_template_for_admin,
     get_notification_rule_for_admin,
     get_officer_dashboard_scope,
+    LeadVisibility,
 )
 ```
 
