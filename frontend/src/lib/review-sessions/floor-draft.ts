@@ -13,6 +13,8 @@
  * chép từ lần xét trước, owner G10). Bản soạn do màn cha giữ (khuôn F01-4) ⇒ sống qua lúc E3 / E10 tải lại lỗi; chỉ xoá khi lưu thành
  * công hoặc người dùng bấm "Bỏ thay đổi" / "Dùng bản mới".
  */
+import { newDraftId } from "@/lib/review-sessions/draft-id"
+import type { WriteError } from "@/lib/review-sessions/member-messages"
 import type { ReviewFloor, ReviewFloorCandidate, ReviewFloorIn } from "@/lib/zod/review-sessions"
 
 // ═══════════════════════════════════════ dạng điểm ═══════════════════════════════════════
@@ -39,15 +41,25 @@ export function floorScoreDisplay(score: string): string {
 
 // ═══════════════════════════════════════ bản soạn ═══════════════════════════════════════
 export interface FloorDraft {
+  draftId: number
+  /**
+   * `session_version` của E10 lúc gõ ô đầu tiên, gửi kèm khi lưu; `null` = chưa gõ. E10 tải ngầm bản khác thì máy chủ trả 409 và người
+   * soạn thấy bảng so, thay vì đè mức vừa lưu ở nơi khác mà không hay.
+   */
+  baseVersion: number | null
   /** ô người dùng đã gõ, theo `offering_academic_info_id` — chuỗi NGUYÊN như đã gõ ("" = bỏ mức của dòng ấy) */
   overrides: Readonly<Record<number, string>>
   /** vừa gặp 409 `REVIEW_SESSION_STALE` ⇒ hiện bảng so cho tới khi người dùng chọn "Dùng bản mới" / lưu thành công */
   staleConflict: boolean
   /** id học vụ máy chủ chỉ ra (400 `review_floor_bad_member` / `review_floor_duplicate`, 422 theo `loc`) ⇒ tô đỏ */
   flaggedIds: readonly number[]
+  /** lỗi của lần lưu gần nhất; `view.message` là câu đã chọn cho màn này */
+  writeError: WriteError | null
 }
 
-export const EMPTY_FLOOR_DRAFT: FloorDraft = { overrides: {}, staleConflict: false, flaggedIds: [] }
+export function newFloorDraft(): FloorDraft {
+  return { draftId: newDraftId(), baseVersion: null, overrides: {}, staleConflict: false, flaggedIds: [], writeError: null }
+}
 
 /** Chữ của ô một dòng: người dùng đã gõ ⇒ đúng chữ ấy; chưa gõ ⇒ mức ĐANG lưu (E10) hoặc trống. */
 export function floorDraftText(item: ReviewFloorCandidate, overrides: FloorDraft["overrides"]): string {

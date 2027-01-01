@@ -94,17 +94,19 @@ async def _so_thanh_vien(sid: int) -> int:
 
 # ═══════════════════════════════════════════ E1 / E2 / E3 ═══════════════════════════════════════════
 async def test_tao_khong_gui_pham_vi_thi_ra_lan_xet_toan_nam(client, admin_token_headers, nen):
-    """Mục 1: giao diện cũ không gửi trường mới ⇒ đúng lần xét toàn năm, đúng ba thao tác cũ."""
+    """Mục 1: giao diện cũ không gửi trường mới ⇒ đúng lần xét toàn năm, chỉ có thao tác của lần xét toàn năm."""
     out = await tao(client, admin_token_headers, nen, scope_kind=None)
     assert (out["scope_kind"], out["old_decision"], out["member_count"]) == ("year", None, None)
-    assert out["available_actions"] == ["edit_floors", "run_evaluate", "cancel"]
+    assert out["available_actions"] == ["edit_floors", "run_evaluate", "cancel", "select"]
 
 
 async def test_tao_theo_danh_sach_kem_quyet_dinh_cu(client, admin_token_headers, nen):
     out = await tao(client, admin_token_headers, nen, **QD)
     assert (out["scope_kind"], out["member_count"], out["version"]) == ("list", 0, 1)
     assert out["old_decision"] == {"number": "15/QĐ-GIA", "signed_on": "2026-09-01"}
-    assert out["available_actions"] == ["edit_members", "edit_old_decision", "edit_floors", "run_evaluate", "cancel"]
+    assert out["available_actions"] == [
+        "edit_members", "edit_old_decision", "edit_floors", "run_evaluate", "cancel", "edit_caps", "adjust", "select",
+    ]
     assert out["can_view_runs"] is True
 
 
@@ -265,7 +267,7 @@ async def test_bo_em_giu_dong_ghi_ly_do_va_vet(client, admin_token_headers, admi
     ).one()
     assert tuple(dong) == (admin_user_in_db["id"], "Lý do giả bỏ em", True)
     (v,) = await vet(sid, "member_removed")
-    assert v["new_value"] == {"version": 3, "member_count": 1, "member_id": mid, "profile_id": hs["x"]}
+    assert v["new_value"] == {"version": 3, "member_count": 1, "member_id": mid, "profile_id": hs["x"], "as_mistake": False}
     assert (await bang(client, h, sid))["removed_count"] == 1
 
 
@@ -330,7 +332,7 @@ async def test_em_ngoai_danh_sach_khong_co_dong(client, admin_token_headers, nen
     await them_ok(client, h, sid, [hs["y"], hs["x"]], 2)
     run = await chay_ok(client, h, sid, 3)
     assert set(await dong_luot(client, h, sid, run["id"])) == {hs["x"], hs["y"]}
-    assert (run["summary"]["rows_total"], run["rule_version"]) == (2, "gd2c-list-2")
+    assert (run["summary"]["rows_total"], run["rule_version"]) == (2, "gd2c-list-3")
     assert (run["inputs"]["scope_kind"], run["inputs"]["member_count"]) == ("list", 2)
 
 
@@ -351,7 +353,7 @@ async def test_luot_toan_nam_van_bo_qua_nhap_va_giu_khuon_dau_vao(client, admin_
     run = await chay_ok(client, h, sid, 2)
     assert set(await dong_luot(client, h, sid, run["id"])) == {
         hs[k] for k in ("x", "y", "z", "lech", "duoi_san", "thieu")}
-    assert (run["rule_version"], run["input_outdated"]) == ("gd2b-3", False)
+    assert (run["rule_version"], run["input_outdated"]) == ("gd2b-4", False)
     luu = (await sql("SELECT inputs FROM admission_review_run WHERE id = :r", r=run["id"])).scalar_one()
     assert set(json_cua(luu)) == {"academic_year", "session_version", "floors", "quota_table", "fee_gate_mode", "snapshot_at"}
 
@@ -680,7 +682,7 @@ async def test_em_them_sau_luot_kiem_la_chua_kiem_va_an_so_dat(client, admin_tok
     assert than["items"][-1]["result"] == "not_checked" and than["counts"]["not_checked"] == 1
     assert (than["passed_total"], than["input_outdated"], than["can_export"]) == (None, True, False)
     assert than["notice"] == (
-        "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Cần kiểm lại để cập nhật kết quả."
+        "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Cần kiểm lại để cập nhật kết quả."
     )
 
 
@@ -693,7 +695,7 @@ async def test_bo_het_em_thi_cau_canh_bao_khong_bao_kiem_lai(client, admin_token
     await bo_ok(client, h, sid, hs["x"], 3)
     than = await bang(client, h, sid)
     assert (than["member_count"], than["input_outdated"]) == (0, True)  # tiền đề
-    assert than["notice"] == "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm."
+    assert than["notice"] == "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi sau lần kiểm."
 
 
 async def test_chua_kiem_lan_nao_thi_moi_em_chua_kiem(client, admin_token_headers, nen):
@@ -767,6 +769,15 @@ async def test_tep_theo_nhom_chi_co_muc_cua_nhom_ay(client, admin_token_headers,
     than = await bang(client, h, sid, owner_group="accountant")
     ky_vong = [i["text"] for x in than["items"] for i in x["issues"] + x["warnings"] if i["owner_group"] == "accountant"]
     assert ky_vong and [d[5] for d in dong[7:]] == ky_vong
+
+
+async def test_em_hoc_phi_khac_nganh_la_viec_cua_can_bo_ho_so_khong_phai_cua_ke_toan(client, admin_token_headers, da_kiem):
+    """Đo ở ô lọc "Ai xử lý" và ở tệp Excel: hai nơi cán bộ mở ra để lấy việc của mình."""
+    h, sid, ma = admin_token_headers, da_kiem["sid"], "HS-2026-%05d" % da_kiem["hs"]["lech"]
+    for nhom, co in (("profile_officer", True), ("accountant", False)):
+        o_loc = {x["profile_code"] for x in (await bang(client, h, sid, owner_group=nhom))["items"]}
+        trong_tep = {d[1] for d in (await _tai(client, h, sid, owner_group=nhom))[1][7:]}
+        assert (ma in o_loc, ma in trong_tep) == (co, co), nhom
 
 
 async def test_tai_tep_ghi_vet_bo_loc_va_so_dong(client, admin_token_headers, admin_user_in_db, da_kiem):

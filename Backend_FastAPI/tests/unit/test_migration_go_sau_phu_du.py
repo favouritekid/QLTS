@@ -87,7 +87,17 @@ def _danh_sach_go():
         "n13pkidx20261204": tuple(m.GO_N13_PKIDX),
         "s1list20261223": tuple(m.GO_S1),
         "kpihist20261227": tuple(m.GO_KPIHIST),
+        "s2lock20261229": tuple(m.GO_S2_LOCK),
     }
+
+
+def _cau_tra_lai():
+    """Câu KHÔNG phải câu gỡ mà danh sách gỡ được phép có, đúng thứ tự: chữ CŨ của hàm mà revision ấy thay (``CREATE OR REPLACE``). Thiếu thì
+    CSDL "trước nâng cấp" mang hàm mới, một trạng thái không máy nào từng có."""
+    from app.models.admission_review_member_ddl import SQL_FN_MEMBER_GUARD
+    from app.models.admission_review_selection_ddl import SQL_FN_SELECTION_GUARD
+
+    return {"s2lock20261229": (SQL_FN_SELECTION_GUARD, SQL_FN_MEMBER_GUARD)}
 
 
 def _ghep_sau(revision):
@@ -150,11 +160,12 @@ def test_moi_revision_sau_moc_deu_co_danh_sach_go():
 
 
 def test_moi_danh_sach_go_khong_rong_va_chi_gom_cau_go():
-    """Rỗng chỉ được phép với revision khai ở :data:`REVISION_CHI_GO`."""
+    """Rỗng chỉ được phép với revision khai ở :data:`REVISION_CHI_GO`; ngoài câu gỡ chỉ được có đúng các câu ở :func:`_cau_tra_lai`."""
+    tra_lai = _cau_tra_lai()
     sai = {
         r: ds
         for r, ds in _danh_sach_go().items()
-        if (not ds and r not in REVISION_CHI_GO) or not all(re.match(_MAU_CAU_GO, c) for c in ds)
+        if (not ds and r not in REVISION_CHI_GO) or tuple(c for c in ds if not re.match(_MAU_CAU_GO, c)) != tra_lai.get(r, ())
     }
     assert not sai, sai
 
@@ -193,6 +204,7 @@ def test_go_sau_bang_ghep_moi_revision_noi_sau(ten, revision):
         ("test_n13_chi_muc_trung_khoa_chinh_migration", "csdl_truoc_n13_khong_chi_muc", "n13pkidx20261204"),
         ("test_s1_migration", "csdl_truoc_s1", "s1list20261223"),
         ("test_kpi_history_migration", "csdl_truoc_so", "kpihist20261227"),
+        ("test_s2_khoa_migration", "csdl_truoc_s2", "s2lock20261229"),
     ],
 )
 def test_fixture_go_moi_phan_noi_sau_roi_phan_cua_revision(ten_mod, ten_ham, revision):

@@ -35,11 +35,21 @@ function tepTrongThuMuc(rel: string): string[] {
 }
 
 const TEP = [
+  "lib/zod/review-common.ts",
   "lib/zod/review-sessions.ts",
+  "lib/zod/review-selections.ts",
+  "lib/zod/review-decision.ts",
+  "lib/zod/review-outcome.ts",
   "lib/api/review-sessions.ts",
+  "lib/api/review-selections.ts",
+  "lib/api/review-outcome.ts",
   "lib/hooks/use-review-sessions.ts",
+  "lib/hooks/use-review-selections.ts",
+  "lib/hooks/use-review-outcome.ts",
   "lib/hooks/use-review-run-tracker.ts",
   ...tepTrongThuMuc("lib/review-sessions"),
+  ...tepTrongThuMuc("lib/review-selections"),
+  ...tepTrongThuMuc("components/admission-review"),
   ...tepTrongThuMuc(TRANG),
 ]
 
@@ -151,13 +161,18 @@ describe("màn lần xét — nơi đặt (ngoài /admin) và mục menu", () =>
 const TEST_MSW_LAN_XET = [
   "app/(dashboard)/quota-tables/_components/QuotaTablesPage.test.tsx",
   `${TRANG}/_components/CreateReviewSessionDialog.test.tsx`,
+  `${TRANG}/_components/MemberAdjustmentSection.test.tsx`,
+  `${TRANG}/_components/MemberDecisionSection.test.tsx`,
   `${TRANG}/_components/MemberList.test.tsx`,
   `${TRANG}/_components/ReviewFloorsSection.test.tsx`,
   `${TRANG}/_components/ReviewRunDetailClient.test.tsx`,
   `${TRANG}/_components/ReviewRunLauncher.test.tsx`,
   `${TRANG}/_components/ReviewRunResults.test.tsx`,
+  `${TRANG}/_components/ReviewSessionCapsSection.test.tsx`,
   `${TRANG}/_components/ReviewSessionDetailClient.test.tsx`,
+  `${TRANG}/_components/ReviewSessionOutcomeSection.test.tsx`,
   `${TRANG}/_components/ReviewSessionsListClient.test.tsx`,
+  `${TRANG}/_components/ReviewWritesPending.test.tsx`,
   "hooks/academic-info-review-floor-409.test.tsx",
   "lib/hooks/use-review-sessions.test.tsx",
 ]

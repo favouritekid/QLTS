@@ -1,5 +1,5 @@
 # tests/integration/test_s1_dem_cau_db.py
-"""S1 — số câu SQL KHÔNG tăng theo số em của danh sách (thiết kế bản 4 §5.9 mục 11): lượt chạy, bảng kiểm M1, lệnh thêm M5.
+"""S1, S2 — số câu SQL KHÔNG tăng theo số em của danh sách: lượt chạy, bảng kiểm M1, lệnh thêm M5, bảng tổng của lần xét, số em trên giấy.
 
 Dùng CHUNG nền, bộ gieo và bộ đếm của ca BT35 (``test_gd2b_bt35_toan_luot_db.py``): hồ sơ gieo theo chu kỳ mười một kiểu xen kẽ. Hai mẫu
 11 và 44 em ⇒ mẫu nào cũng đủ cả mười một kiểu ⇒ **cùng số nguyện vọng tối đa** (bộ nạp đọc theo từng vị trí nguyện vọng, nên hai mẫu lệch
@@ -17,7 +17,9 @@ from sqlalchemy import event, text
 import app.database as csdl
 from app.database import AsyncSessionLocal
 from app.models.admission_review import REVIEW_SCOPE_KINDS
+from app.services import admission_review_caps_service as caps_service
 from app.services import admission_review_member_service as member_service
+from app.services import admission_review_outcome_service as outcome_service
 from app.services import admission_review_run_service as run_service
 from app.services import admission_review_service as review_service
 from tests.integration.test_gd2b_bt35_toan_luot_db import KIEU, NAM, _Dem, _gieo, _nen
@@ -133,6 +135,25 @@ async def test_so_cau_cua_bang_kiem_khong_theo_so_em(hai_mau):
         assert out["total"] == len(pids)
         dem.append(len(bo.cau))
     assert dem[0] == dem[1], dem
+
+
+async def _bang_tong(db, sid: int) -> dict:
+    return await outcome_service.get_outcome(db, sid, scope_kinds=REVIEW_SCOPE_KINDS, can_manage=True)
+
+
+@pytest.mark.parametrize("doc, so_cau", [(_bang_tong, 25), (caps_service.get_caps, 5)], ids=["bang_tong", "so_tren_giay"])
+async def test_so_cau_cua_hai_the_moi_la_mot_so_co_dinh(hai_mau, doc, so_cau):
+    """Ghim đúng con số: thêm một câu đọc thì phải biết là đã thêm."""
+    d, mau = hai_mau
+    dem = []
+    for sid, pids, _ in mau:
+        await _chay(d, sid)
+        with _dem_cau() as bo:
+            async with AsyncSessionLocal() as db:
+                out = await doc(db, sid)
+        assert out["totals"]["member_count"] == len(pids)
+        dem.append(len(bo.cau))
+    assert dem == [so_cau, so_cau]
 
 
 async def test_so_cau_cua_lenh_them_khong_theo_so_em(hai_mau):

@@ -6,6 +6,9 @@
  * Nhãn câu: câu lấy từ Phụ lục A / câu máy chủ / câu có sẵn trong ứng dụng ghi nguồn ở chú thích; câu MỚI của đợt F0 / F1 / F2 ghi
  * `[ĐX]` — chờ owner duyệt cùng G8 (bàn giao từng đợt liệt kê đủ).
  */
+import { isCSRFError } from "@/lib/api/csrf"
+import { userFacingUnavailableDetail } from "@/lib/api/error-codes"
+import { isRefreshFailure, isSessionKeptAliveError } from "@/lib/api/refresh"
 import { readApiError } from "@/lib/error-handler"
 import type { ReviewRoundOption } from "@/lib/zod/review-sessions"
 
@@ -25,7 +28,7 @@ export function sessionStatusLabel(status: string): string {
   return SESSION_STATUS_LABEL[status] ?? status
 }
 
-/** Bộ lọc trạng thái của E2 — đúng hai giá trị máy chủ nhận ở GĐ2-B (giá trị khác ⇒ 422). */
+/** Bộ lọc trạng thái của E2 — đúng các giá trị máy chủ nhận (giá trị khác ⇒ 422). */
 export const SESSION_STATUS_FILTERS = ["draft", "cancelled"] as const
 export type SessionStatusFilter = (typeof SESSION_STATUS_FILTERS)[number]
 
@@ -120,9 +123,21 @@ export function userRef(userId: number | null | undefined, fullName: string | nu
 // ═══════════════════════════════════════ câu cố định ═══════════════════════════════════════
 /** Phụ lục A "Câu khác". */
 export const REVIEW_DRAFT_NOTE = "Lần xét nháp không đổi gì trên hồ sơ; mỗi lượt kiểm là một bản chụp không sửa được."
+/** Nửa đầu câu dưới, cho người không xem được lượt kiểm nào. [ĐX] */
+export const CANCELLED_NOTE = "Lần xét đã huỷ — điểm sàn đã được giải phóng."
 /** Phụ lục A "Câu khác". */
-export const CANCELLED_FLOORS_NOTE =
-  "Lần xét đã huỷ — điểm sàn đã được giải phóng. Mức sàn đã dùng của từng lượt kiểm xem ở lượt ấy."
+export const CANCELLED_FLOORS_NOTE = `${CANCELLED_NOTE} Mức sàn đã dùng của từng lượt kiểm xem ở lượt ấy.`
+/** [ĐX] */
+export const LOCKED_BANNER = "Lần xét đã khoá: em trúng đang giữ chỗ chỉ tiêu. Muốn sửa thì phải mở khoá trước."
+/** [ĐX] */
+export function lockedByText(user: string, at: string): string {
+  return `Khoá bởi ${user} lúc ${at}`
+}
+/** [ĐX] */
+export function unlockedByText(user: string, at: string, reason: string | null): string {
+  const base = `Mở khoá bởi ${user} lúc ${at}`
+  return reason === null ? base : `${base}, lý do: ${reason}`
+}
 /** Phụ lục A "Câu khác". */
 export const NO_DONE_RUN = "Chưa có lượt kiểm nào xong."
 /** Thiết kế §3.2 (M1 rỗng). */
@@ -153,6 +168,7 @@ export function canStartRun(session: RunnableSession | null | undefined): boolea
  * Mục 43 — MỘT chỗ quyết băng / nhãn "cấu hình đã đổi" cho trang lần xét, trang lượt kiểm, danh sách lần xét, danh sách lượt:
  *  - cờ máy chủ tắt ⇒ `null`;
  *  - lần xét đã huỷ ⇒ `null` (huỷ tăng `version` nên cờ luôn bật — không phải cấu hình đổi; đã có băng "Lần xét đã huỷ");
+ *  - lần xét đã khoá ⇒ `"fact"`: đã khoá không phải đã huỷ, cờ vẫn nói, nhưng không bảo bấm gì;
  *  - chưa biết lần xét (chưa tải) ⇒ `"fact"` (câu không có lời khuyên — an toàn);
  *  - bấm được nút chạy kiểm (`canStartRun`) ⇒ `"act"` (câu cũ, bảo bấm "Kiểm hồ sơ"); không ⇒ `"fact"`;
  *  - `buttonLocked`: nút ấy nằm ngay trên trang và đang khoá tạm (trang đang tải lại, lượt đang chạy) ⇒ `"fact"`.
@@ -167,10 +183,11 @@ export function configChangedNotice(
   if (!configChanged) return null
   if (!session) return "fact"
   if (session.status === "cancelled") return null
+  if (session.status === "locked") return "fact"
   return !buttonLocked && canStartRun(session) ? "act" : "fact"
 }
 /** S1 — nhãn khi máy chủ trả `input_outdated` (chỉ lần xét theo danh sách). [ĐX] */
-export const INPUT_OUTDATED_BADGE = "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi"
+export const INPUT_OUTDATED_BADGE = "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi"
 /**
  * Nhãn "đã cũ" của MỘT lượt kiểm ở danh sách lần xét / danh sách lượt — một chỗ quyết cho cả hai. Đầu vào danh sách đổi được nói
  * trước (câu "Cấu hình đã đổi" sai khi chỉ thêm / bỏ em); lần xét đã huỷ ⇒ `null` như `configChangedNotice`.
@@ -189,8 +206,8 @@ export function quotaTableDraftBanner(year: number): string {
 /** Thiết kế §3.8 — hộp huỷ. [ĐX] */
 export const CANCEL_CONFIRM_TEXT =
   "Huỷ là trạng thái cuối, không mở lại. Mọi điểm sàn của lần xét được giải phóng (dời năm ngành không còn bị chặn bởi lần xét này). Các lượt kiểm cũ vẫn xem được, giữ đúng mức sàn đã dùng."
-/** Thiết kế §3.8 — 409 `REVIEW_SESSION_STALE` ở hộp huỷ (giữ lý do đã gõ). */
-export const CANCEL_STALE = "Lần xét vừa được sửa ở nơi khác — xem lại rồi bấm Huỷ lần nữa."
+/** Lần xét đổi từ lúc mở hộp huỷ. Hộp che cả trang nên phải đóng mới xem lại được (lý do đã gõ vẫn còn). [ĐX] */
+export const CANCEL_STALE = "Lần xét vừa được sửa ở nơi khác. Bấm Đóng để xem lại trang, rồi bấm “Huỷ lần xét” lần nữa."
 /** Thiết kế §3.8 — 422 ở hộp huỷ. */
 export const CANCEL_REASON_INVALID = "Lý do không được trống / quá 1000 ký tự"
 /** [ĐX] — gợi ý dưới ô lý do huỷ. */
@@ -425,7 +442,8 @@ export function runForeign(runId: number, status: string, userKnown: boolean, bu
 /** Câu lỗi E6: 409 STALE ⇒ câu thiết kế §3.5 bước 5 (giao diện ĐÃ tự tải lại); còn lại ⇒ câu `describeReviewSessionError`. */
 export function runSubmitErrorMessage(error: ReviewErrorView, button: RunButtonLabel): string {
   if (error.errorCode === "REVIEW_SESSION_STALE") return runStale(button)
-  return button === null && error.errorCode !== "REVIEW_SESSION_NOT_DRAFT" ? RUN_NOT_STARTED : error.message
+  if (button !== null || error.errorCode === "REVIEW_SESSION_NOT_DRAFT") return error.message
+  return error.outcomeUnknown ? WRITE_UNCERTAIN_FACT : RUN_NOT_STARTED
 }
 
 /** Thiết kế §3.3 thẻ "Lượt kiểm hồ sơ". */
@@ -523,31 +541,58 @@ export const FORBIDDEN_MESSAGE = "Chỉ Admin dùng được chức năng này �
 export const SESSION_NOT_FOUND_MESSAGE = "Không tìm thấy lần xét (hoặc bạn không có quyền xem)."
 /** S1 — 404 `review_member_not_found` (M2, M6). [ĐX] */
 export const MEMBER_NOT_FOUND_MESSAGE = "Không tìm thấy em này trong lần xét (có thể đã bị bỏ)."
+/** S2 — 404 `selection_row_not_found` (ghi lựa chọn, điều chỉnh). Cùng câu máy chủ. */
+const ROW_NOT_FOUND = "Hồ sơ không có trong lượt kiểm hồ sơ mới nhất của lần xét này"
+export const ROW_NOT_FOUND_MESSAGE = `${ROW_NOT_FOUND} — tải lại kết quả.`
 /** §5 — 404 lượt kiểm. */
 export const RUN_NOT_FOUND_MESSAGE = "Không tìm thấy lượt kiểm."
 /** §5 — 422. */
 export const INVALID_MESSAGE = "Thông tin chưa đúng dạng."
 /** §5 — 429. */
-export const RATE_LIMITED_MESSAGE = "Thao tác quá nhiều trong thời gian ngắn — chờ ít phút rồi thử lại."
-/** §5 — mất kết nối / 502 / 504 ở route GHI. */
-export const WRITE_UNCERTAIN_MESSAGE = "Chưa rõ đã ghi hay chưa — đang tải lại để kiểm tra."
-/** §5 — 500 khác. */
-export const SERVER_ERROR_MESSAGE = "Máy chủ gặp lỗi. Tải lại để xem đã ghi hay chưa."
-/** [ĐX] — mất kết nối / 502 / 504 ở route ĐỌC. */
-export const READ_NETWORK_MESSAGE = "Không kết nối được máy chủ — bấm \"Tải lại\" để thử lại."
+const RATE_LIMITED = "Thao tác quá nhiều trong thời gian ngắn"
+export const RATE_LIMITED_MESSAGE = `${RATE_LIMITED} — chờ ít phút rồi thử lại.`
 /** [ĐX] — 401 lọt qua cơ chế làm mới phiên. */
-export const UNAUTHORIZED_MESSAGE = "Phiên đăng nhập đã hết hạn — đăng nhập lại rồi thử lại."
-/** [ĐX] — phản hồi 2xx sai hợp đồng (Zod) hoặc lỗi không phải HTTP. */
-export const BAD_RESPONSE_MESSAGE =
-  "Dữ liệu máy chủ trả về không đúng dạng — tải lại để xem; nếu vẫn lỗi, báo quản trị hệ thống."
+const UNAUTHORIZED = "Phiên đăng nhập đã hết hạn"
+export const UNAUTHORIZED_MESSAGE = `${UNAUTHORIZED} — đăng nhập lại rồi thử lại.`
+/** Máy chủ bận hay mạng đứt đúng lúc gia hạn phiên, ứng dụng vẫn giữ phiên: đăng nhập lại là thừa mà còn mất bản đang soạn. [ĐX] */
+const SESSION_NOT_RENEWED = "Chưa gia hạn được phiên đăng nhập"
+export const SESSION_NOT_RENEWED_MESSAGE = `${SESSION_NOT_RENEWED} — chờ ít phút rồi thử lại.`
+/** Mất kết nối / 502 / 504 · 5xx khác không có mã đã biết · phản hồi 2xx sai hợp đồng (Zod) hoặc lỗi không phải HTTP. [ĐX] */
+export const NETWORK_DOWN = "Không kết nối được máy chủ"
+export const SERVER_FAILED = "Máy chủ gặp lỗi"
+export const BAD_RESPONSE = "Dữ liệu máy chủ trả về không đúng dạng"
+/** Nút đọc lại, có ở mọi thẻ, khung, hộp tự tải số liệu. */
+export const RELOAD_BUTTON = "Tải lại"
+/**
+ * Đọc hỏng: bấm lại là an toàn. `button` = chữ trên nút đọc lại của chính chỗ ấy; `null` = nút ấy có thể đã khoá lúc câu hiện ra nên không
+ * gọi tên nút nào. [ĐX]
+ */
+export function readFailedMessage(what: string, button: string | null = RELOAD_BUTTON): string {
+  const last = what === BAD_RESPONSE ? "; nếu vẫn lỗi, báo quản trị hệ thống" : ""
+  return `${what} — ${button === null ? "thử lại sau ít phút" : `bấm "${button}" để thử lại`}${last}.`
+}
+/** Ghi hỏng mà không rõ máy chủ đã ghi hay chưa. [ĐX] */
+export const WRITE_UNCERTAIN_FACT = "Chưa rõ thao tác vừa rồi đã ghi hay chưa."
+/** Đúng cả trước lẫn sau khi trang tải lại xong (mọi lệnh ghi đều tự làm mới số liệu), và không gọi tên nút nào. [ĐX] */
+export function writeUncertainMessage(what: string): string {
+  return `${what}. ${WRITE_UNCERTAIN_FACT} Trang tự tải lại số liệu, xem lại trước khi bấm lần nữa.`
+}
 /** §5 — mã lạ. */
 export function unknownErrorMessage(code: string): string {
   return `Có lỗi (mã: ${code}).`
 }
 
+/** 404 có `reason_code` riêng; không có ở đây ⇒ câu chung về lần xét (cổng quyền cũng trả 404). */
+const NOT_FOUND_MESSAGE_BY_REASON: Record<string, string | undefined> = {
+  review_run_not_found: RUN_NOT_FOUND_MESSAGE,
+  review_member_not_found: MEMBER_NOT_FOUND_MESSAGE,
+  selection_row_not_found: ROW_NOT_FOUND_MESSAGE,
+}
+
 /**
  * Mã máy (`error_code`) của lần xét có câu `detail` là câu cho người dùng (R7) — thiết kế §5 dòng "Mã đã biết". Tiền tố
- * `REVIEW_` cũng được coi là đã biết (mã mới cùng họ).
+ * `REVIEW_` cũng được coi là đã biết (mã mới cùng họ) ⇒ mã 409 nào KHÔNG mở đầu bằng `REVIEW_` thì PHẢI khai ở đây, không thì người bấm
+ * chỉ thấy "Có lỗi (mã: …)". Ca `tests/unit/test_s2_giao_dien_ma_dong.py` ở máy chủ so hai tập dưới với mọi mã máy chủ trả.
  */
 export const REVIEW_KNOWN_ERROR_CODES: ReadonlySet<string> = new Set([
   "REVIEW_QUOTA_TABLE_MISSING",
@@ -559,6 +604,12 @@ export const REVIEW_KNOWN_ERROR_CODES: ReadonlySet<string> = new Set([
   "REVIEW_ISOLATION_UNSUPPORTED",
   "PRIORITY_RATE_NOT_CONFIGURED",
   "ACADEMIC_INFO_IN_REVIEW_FLOOR",
+  // S2
+  "MEMBER_MARK_NOT_LATEST",
+  "RUN_INPUT_OUTDATED",
+  "SELECTION_CHANGED",
+  "SELECTION_RUN_RULE_OUTDATED",
+  "SELECTION_STALE",
 ])
 
 /**
@@ -584,6 +635,15 @@ export const REVIEW_KNOWN_REASON_CODES: ReadonlySet<string> = new Set([
   "old_decision_scope_invalid",
   "review_members_invalid",
   "based_on_run_id_required",
+  // S2
+  "adjustment_hard_limit",
+  "adjustment_not_needed",
+  "admin_add_in_force",
+  "member_mark_unchanged",
+  "review_cap_bad_member",
+  "review_cap_duplicate",
+  "selection_kind_not_applicable",
+  "selection_reason_required",
 ])
 
 export type ReviewErrorKind =
@@ -603,6 +663,10 @@ export type ReviewErrorKind =
 export interface ReviewErrorView {
   kind: ReviewErrorKind
   message: string
+  /** điều đã xảy ra, không kèm lời dặn nào: phần dùng khi không còn nút để bấm. Trống = câu của máy chủ, có thể kèm lời dặn */
+  fact?: string
+  /** lệnh GHI hỏng mà không rõ máy chủ đã ghi hay chưa ⇒ không được nói "chưa được ghi" */
+  outcomeUnknown?: true
   status?: number
   errorCode?: string
   reasonCode?: string
@@ -613,38 +677,55 @@ export interface ReviewErrorView {
 }
 
 /**
+ * Máy chủ từ chối chính người đang xem: hết quyền, hoặc không còn thấy lần xét. Mạng, 429, 5xx là trục trặc lúc gọi, không tính. 401 cũng
+ * không: phiên hết thật thì ứng dụng tự chuyển sang trang đăng nhập, 401 tới được màn là phiên chưa gia hạn được lúc ấy.
+ */
+export function isAccessLost(view: ReviewErrorView): boolean {
+  return view.kind === "forbidden" || view.kind === "not_found"
+}
+
+/**
  * Thiết kế §5 — MỘT hàm đọc lỗi cho mọi màn lần xét, dựa trên `readApiError` (một bộ đọc thân lỗi, R11). Rẽ nhánh CHỈ theo
  * `error_code` / `reason_code` / `code` / mã HTTP — KHÔNG theo chữ `detail`. `op`: thao tác đọc hay ghi (mất kết nối ở route
- * ghi ⇒ "chưa rõ đã ghi hay chưa").
+ * ghi ⇒ "chưa rõ đã ghi hay chưa"). `retryButton`: chữ trên nút đọc lại của chỗ đọc, khi nó không phải "Tải lại"; `null` = câu không gọi
+ * tên nút nào.
  */
-export function describeReviewSessionError(error: unknown, op: "read" | "write" = "read"): ReviewErrorView {
+export function describeReviewSessionError(
+  error: unknown,
+  op: "read" | "write" = "read",
+  retryButton: string | null = RELOAD_BUTTON,
+): ReviewErrorView {
   const e = readApiError(error)
   const reasonCode = typeof e.data?.reason_code === "string" ? e.data.reason_code : undefined
   const base = { status: e.status, errorCode: e.errorCode, reasonCode, data: e.data, validation: e.validation }
 
-  if (!e.isAxios) return { ...base, kind: "bad_response", message: BAD_RESPONSE_MESSAGE }
-  if (e.frozen) return { ...base, kind: "frozen", message: FROZEN_MESSAGE }
+  // Câu do giao diện viết ⇒ luôn có `fact`; câu của máy chủ thì không (không biết nó dặn bấm gì).
+  const own = (kind: ReviewErrorKind, message: string, fact: string = message): ReviewErrorView => ({ ...base, kind, message, fact })
+  const broken = (kind: ReviewErrorKind, what: string): ReviewErrorView =>
+    op === "read"
+      ? own(kind, readFailedMessage(what, retryButton), `${what}.`)
+      : { ...own(kind, writeUncertainMessage(what), WRITE_UNCERTAIN_FACT), outcomeUnknown: true }
+
+  // Yêu cầu bị chặn ngay ở cửa vì phiên, chưa được xử lý. Cờ giữ phiên còn gắn lên mọi lỗi của yêu cầu thuộc phiên cũ, kể cả mất kết nối ⇒ một
+  // mình nó chưa đủ để nói "chưa được ghi".
+  if (isSessionKeptAliveError(error) && (e.status === 401 || isRefreshFailure(error))) {
+    return own("unauthorized", SESSION_NOT_RENEWED_MESSAGE, `${SESSION_NOT_RENEWED}.`)
+  }
+  if (!e.isAxios) return broken("bad_response", BAD_RESPONSE)
+  if (e.frozen) return own("frozen", FROZEN_MESSAGE)
   if (!e.hasResponse || e.status === 502 || e.status === 504) {
-    return op === "write"
-      ? { ...base, kind: "uncertain", message: WRITE_UNCERTAIN_MESSAGE }
-      : { ...base, kind: "network", message: READ_NETWORK_MESSAGE }
+    return broken(op === "write" ? "uncertain" : "network", NETWORK_DOWN)
   }
-  if (e.status === 401) return { ...base, kind: "unauthorized", message: UNAUTHORIZED_MESSAGE }
-  if (e.status === 403) return { ...base, kind: "forbidden", message: FORBIDDEN_MESSAGE }
+  if (e.status === 401) return own("unauthorized", UNAUTHORIZED_MESSAGE, `${UNAUTHORIZED}.`)
+  // Dấu chống giả mạo của phiên bị từ chối, ứng dụng đã gia hạn và gửi lại một lần mà chưa được: chuyện của phiên, không phải của quyền.
+  if (e.status === 403 && isCSRFError(e.errorCode)) return own("unauthorized", SESSION_NOT_RENEWED_MESSAGE, `${SESSION_NOT_RENEWED}.`)
+  if (e.status === 403) return own("forbidden", FORBIDDEN_MESSAGE)
   if (e.status === 404) {
-    return {
-      ...base,
-      kind: "not_found",
-      message:
-        reasonCode === "review_run_not_found"
-          ? RUN_NOT_FOUND_MESSAGE
-          : reasonCode === "review_member_not_found"
-            ? MEMBER_NOT_FOUND_MESSAGE
-            : SESSION_NOT_FOUND_MESSAGE,
-    }
+    const message = NOT_FOUND_MESSAGE_BY_REASON[reasonCode ?? ""] ?? SESSION_NOT_FOUND_MESSAGE
+    return own("not_found", message, message === ROW_NOT_FOUND_MESSAGE ? `${ROW_NOT_FOUND}.` : message)
   }
-  if (e.status === 429) return { ...base, kind: "rate_limited", message: RATE_LIMITED_MESSAGE }
-  if (e.status === 422) return { ...base, kind: "invalid", message: INVALID_MESSAGE }
+  if (e.status === 429) return own("rate_limited", RATE_LIMITED_MESSAGE, `${RATE_LIMITED}.`)
+  if (e.status === 422) return own("invalid", INVALID_MESSAGE)
 
   const knownCode =
     (e.errorCode !== undefined && (REVIEW_KNOWN_ERROR_CODES.has(e.errorCode) || e.errorCode.startsWith("REVIEW_"))) ||
@@ -656,6 +737,9 @@ export function describeReviewSessionError(error: unknown, op: "read" | "write" 
       message: e.detail ?? unknownErrorMessage(e.errorCode ?? reasonCode ?? String(e.status)),
     }
   }
-  if (e.status === 500) return { ...base, kind: "server", message: SERVER_ERROR_MESSAGE }
-  return { ...base, kind: "unknown", message: unknownErrorMessage(e.errorCode ?? `HTTP ${e.status ?? "?"}`) }
+  // 503 "từ chối cho an toàn" mà câu của máy chủ đã viết cho người dùng: một nguồn mã với toast chung của ứng dụng.
+  const unavailable = userFacingUnavailableDetail({ status: e.status, data: e.data })
+  if (unavailable !== null) return { ...base, kind: "known", message: unavailable }
+  if ((e.status ?? 0) >= 500) return broken("server", SERVER_FAILED)
+  return own("unknown", unknownErrorMessage(e.errorCode ?? `HTTP ${e.status ?? "?"}`))
 }

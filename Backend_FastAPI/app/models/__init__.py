@@ -97,6 +97,11 @@ from . import admission_review_selection_ddl  # noqa: E402,F401
 # Đăng ký SAU admission_review_ddl: hàm trigger gọi admission_review_assert_session_draft của GĐ2-B.
 from .admission_review_member import AdmissionReviewSessionMember  # noqa: E402
 from . import admission_review_member_ddl  # noqa: E402,F401
+# S2 "Ban thư ký quyết, Admin điều chỉnh, rồi khoá": số trên giấy + trigger khoá / mở khoá (bản cho create_all(); bản thật: migration
+# s2lock20261229). Đăng ký SAU bốn tệp DDL trên (bảng chỉ tiêu, lần xét, lựa chọn, danh sách): nó THAY chữ hai hàm của lựa chọn và
+# danh sách, và gọi admission_review_assert_session_draft của GĐ2-B.
+from .admission_review_session_cap import AdmissionReviewSessionCap  # noqa: E402
+from . import admission_review_lock_ddl  # noqa: E402,F401
 # KPI: sổ "lúc ấy ai phụ trách em" do trigger trên lead ghi, hàng điều khiển và các khoảng ngừng ghi (bản cho create_all(); bản
 # thật: migration kpihist20261227).
 from .kpi_history import KpiHistoryControl, KpiHistoryGap, LeadOfficerHistory  # noqa: E402
@@ -297,6 +302,7 @@ __all__ = [
     "AdmissionReviewSecretaryGrant",  # GĐ2-C C1
     "AdmissionReviewSelection",  # GĐ2-C C2
     "AdmissionReviewSessionMember",  # S1 — danh sách của lần xét
+    "AdmissionReviewSessionCap",  # S2 — số trên giấy của lần xét
     # KPI: sổ người phụ trách
     "KpiHistoryControl",
     "KpiHistoryGap",

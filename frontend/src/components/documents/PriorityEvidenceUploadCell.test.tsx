@@ -288,6 +288,18 @@ describe("PriorityEvidenceUploadCell — onUpload response contract", () => {
     )
   })
 
+  it("em đang giữ chỗ ở lần xét đã khoá (409) ⇒ ô tải tệp nhận nguyên câu của máy chủ", async () => {
+    const cau = "Hồ sơ đang giữ chỗ ở lần xét số 3 năm 2026 nên chưa làm được thao tác này. Muốn làm thì mở khoá lần xét ấy trước."
+    mutateAsyncSpy.mockRejectedValue(
+      Object.assign(new Error("Request failed with status code 409"), {
+        response: { status: 409, data: { error_code: "PROFILE_HELD_BY_REVIEW_SESSION", detail: cau } },
+      }),
+    )
+    render(wrap(<PriorityEvidenceUploadCell profile={buildEmptyProfile("07")} subCode="07" />))
+    const onUpload = fileUploadOnUploadSpy.getMockImplementation()!
+    await expect(onUpload(new File(["x"], "thu.pdf", { type: "application/pdf" }))).rejects.toThrow(cau)
+  })
+
   it("throws explicit error when response missing document_file_path for the sub_code", async () => {
     // Defensive — BE response shape regression should fail loud, not
     // silently leave the FileUpload item in pending state forever.

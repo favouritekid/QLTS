@@ -1076,6 +1076,16 @@ class AppliedRulesSchema(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
 
+class HeldByReviewSession(BaseModel):
+    """Lần xét đã khoá đang giữ chỗ cho em."""
+
+    session_id: int
+    seq_no: int
+    academic_year: int
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class AdmissionProfileResponse(BaseModel):
     """
     Schema for AdmissionProfile response (GET, CREATE, UPDATE).
@@ -1569,6 +1579,8 @@ class AdmissionProfileResponse(BaseModel):
     # đặc tả 3.9): ô "Quyết định trúng tuyển" tính qua ``council_decision_status_service.profile_decision_cell``
     # (nguồn duy nhất). Route khác ⇒ None (giao diện không hiện ô).
     quyet_dinh_trung_tuyen: Optional[Dict[str, Any]] = None
+    # COMPUTED (transient) — ``council_decision_status_service.attach_decision_state`` gán; ``None`` ⇒ em không giữ chỗ ở lần xét nào.
+    held_by_review_session: Optional[HeldByReviewSession] = None
 
     @model_validator(mode="before")
     @classmethod

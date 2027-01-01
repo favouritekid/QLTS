@@ -11,7 +11,9 @@ import {
   AUTH_STATE_UNAVAILABLE_ERROR_CODE,
   COMBINED_KEY_CHANGE_AND_REVOKE_ERROR_CODE,
   combinedKeyChangeAndRevokeDetail,
+  PROFILE_HELD_BY_REVIEW_SESSION_ERROR_CODE,
   PROFILE_VERSION_CONFLICT_ERROR_CODE,
+  profileHeldByReviewSessionDetail,
   isAuthStateUnavailable,
   profileVersionConflictDetail,
   t6PublishStopDetail,
@@ -151,5 +153,25 @@ describe("profileVersionConflictDetail", () => {
     expect(profileVersionConflictDetail({ status: 400, data: { error_code: "PROFILE_VERSION_CONFLICT", detail: "x" } })).toBeNull();
     expect(profileVersionConflictDetail({ status: 409, data: "<html>" })).toBeNull();
     expect(profileVersionConflictDetail(undefined)).toBeNull();
+  });
+});
+
+// Em đang giữ chỗ ở một lần xét đã khoá: giá trị viết NGUYÊN VĂN như backend đặt (`ProfileHeldByReviewSession.error_code`).
+describe("profileHeldByReviewSessionDetail", () => {
+  const CAU = "Hồ sơ đang giữ chỗ ở lần xét số 3 năm 2026 nên chưa làm được thao tác này. Muốn làm thì mở khoá lần xét ấy trước.";
+  const body = { error_code: "PROFILE_HELD_BY_REVIEW_SESSION", detail: CAU, sessions: [{ session_id: 71, seq_no: 3, academic_year: 2026 }] };
+
+  it("409 + đúng mã ⇒ nguyên câu của máy chủ", () => {
+    expect(PROFILE_HELD_BY_REVIEW_SESSION_ERROR_CODE).toBe("PROFILE_HELD_BY_REVIEW_SESSION");
+    expect(profileHeldByReviewSessionDetail({ status: 409, data: body })).toBe(CAU);
+  });
+
+  it("hai mã không lẫn nhau; status khác, thân lạ, câu trống ⇒ null", () => {
+    expect(profileVersionConflictDetail({ status: 409, data: body })).toBeNull();
+    expect(profileHeldByReviewSessionDetail({ status: 409, data: { error_code: "PROFILE_VERSION_CONFLICT", detail: "x" } })).toBeNull();
+    expect(profileHeldByReviewSessionDetail({ status: 400, data: body })).toBeNull();
+    expect(profileHeldByReviewSessionDetail({ status: 409, data: { ...body, detail: "" } })).toBeNull();
+    expect(profileHeldByReviewSessionDetail({ status: 409, data: "<html>" })).toBeNull();
+    expect(profileHeldByReviewSessionDetail(undefined)).toBeNull();
   });
 });

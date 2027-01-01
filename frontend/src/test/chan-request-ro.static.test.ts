@@ -79,7 +79,6 @@ const CHUA_BAT_CHAN_REQUEST_RO = [
   "app/(dashboard)/quota-tables/_components/QuotaTableEditor.test.tsx",
   "app/(dashboard)/quota-tables/_components/QuotaTableView.test.tsx",
   "app/(dashboard)/quota-tables/_components/QuotaTablesClient.test.tsx",
-  "components/admission-review/ReviewSelectionPicker.test.tsx",
   "components/document-review/DocumentHistoryDialog.test.tsx",
   "components/document-review/ResetDocumentDialog.test.tsx",
   "components/document-review/VerifyDocumentDialog.test.tsx",

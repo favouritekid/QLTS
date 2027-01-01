@@ -53,7 +53,7 @@ import {
 import { Textarea } from "@/components/ui/textarea"
 
 import { KV_BADGE } from "@/components/admissions/kv-labels"
-import { profileVersionConflictDetail } from "@/lib/api/error-codes"
+import { profileHeldByReviewSessionDetail, profileVersionConflictDetail } from "@/lib/api/error-codes"
 import { useOverridePriorityKv } from "@/lib/hooks/use-priority-override"
 import {
   KV_CODES,
@@ -152,7 +152,14 @@ export function PriorityOverrideDialog({
       handleOpenChange(false)
     } catch (err: unknown) {
       const status = (err as { response?: { status?: number } })?.response?.status
-      if (status === 409) {
+      // Em đang giữ chỗ ở một lần xét đã khoá: KHÔNG phải lệch phiên bản, mở lại hộp thoại không gỡ được ⇒ câu của máy chủ.
+      const heldDetail = profileHeldByReviewSessionDetail(
+        (err as { response?: { status?: number; data?: unknown } })?.response,
+      )
+      if (heldDetail) {
+        toast.error(heldDetail)
+        setError(heldDetail)
+      } else if (status === 409) {
         // Owner 22-11 (câu 409): có câu của máy chủ (PROFILE_VERSION_CONFLICT) thì hiện nguyên câu.
         toast.error(
           profileVersionConflictDetail(

@@ -15,6 +15,7 @@
 import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import userEvent from "@testing-library/user-event"
+import { toast } from "sonner"
 
 import { render, screen, waitFor } from "@/test/utils/test-utils"
 import { PriorityOverrideDialog } from "./PriorityOverrideDialog"
@@ -183,5 +184,23 @@ describe("PriorityOverrideDialog", () => {
     await waitFor(() => {
       expect(screen.getByTestId("override-error")).toBeInTheDocument()
     })
+  })
+
+  it("409 em đang giữ chỗ ở lần xét đã khoá ⇒ nguyên câu của máy chủ, không bảo mở lại hộp thoại", async () => {
+    const user = userEvent.setup()
+    const cau = "Hồ sơ đang giữ chỗ ở lần xét số 3 năm 2026 nên chưa làm được thao tác này. Muốn làm thì mở khoá lần xét ấy trước."
+    mutateImpl.mockRejectedValueOnce({
+      response: { status: 409, data: { error_code: "PROFILE_HELD_BY_REVIEW_SESSION", detail: cau } },
+    })
+    renderDialog({ currentKv: "KV3" })
+    await user.type(screen.getByTestId("override-reason-input"), "Lý do ấn định đủ hai mươi ký tự trở lên")
+    await user.click(screen.getByTestId("override-kv-select"))
+    await user.click(await screen.findByRole("option", { name: /KV1/ }))
+    await user.click(screen.getByTestId("override-submit"))
+
+    const loi = await screen.findByTestId("override-error")
+    expect(loi).toHaveTextContent(cau)
+    expect(loi).not.toHaveTextContent(/Phiên bản hồ sơ đã thay đổi/)
+    expect(vi.mocked(toast.error)).toHaveBeenCalledWith(cau)
   })
 })

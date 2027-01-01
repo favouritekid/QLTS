@@ -24,8 +24,9 @@ Lỗi trigger điểm sàn (SQLSTATE ``QLC02`` — ``app.models.admission_review
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Sequence
 
+from app.models.admission_review import REVIEW_SESSION_LOCKED
 from app.utils.exceptions import (
     ConflictError,
     PriorityRateNotConfigured,
@@ -43,9 +44,13 @@ __all__ = [
     "ReviewValidationError",
     "based_on_run_id_required",
     "fee_gate_mode_invalid",
+    "member_mark_not_latest",
+    "member_mark_unchanged",
     "old_decision_incomplete",
     "old_decision_scope_invalid",
     "residence_proof_doc_type_missing",
+    "review_cap_bad_member",
+    "review_cap_duplicate",
     "review_export_not_ready",
     "review_floor_bad_member",
     "review_floor_duplicate",
@@ -96,6 +101,15 @@ REVIEW_MEMBER_YEAR_CHANGED = "review_member_year_changed"
 REVIEW_OLD_DECISION_CHANGED = "review_old_decision_changed"
 REVIEW_EXPORT_NOT_READY = "review_export_not_ready"
 RUN_INPUT_OUTDATED = "run_input_outdated"
+# S2 — số em trên Quyết định cũ, và dấu "đưa nhầm" của em đã bỏ.
+REVIEW_CAP_DUPLICATE = "review_cap_duplicate"
+REVIEW_CAP_BAD_MEMBER = "review_cap_bad_member"
+MEMBER_MARK_NOT_LATEST = "member_mark_not_latest"
+MEMBER_MARK_UNCHANGED = "member_mark_unchanged"
+
+#: Số mã hồ sơ tối đa kèm theo một lỗi, và số mã nêu ngay trong câu báo (phần còn lại chỉ nói số em).
+PROFILE_CODES_MAX = 50
+PROFILE_CODES_IN_SENTENCE = 10
 
 ERROR_CODE_REVIEW_CONFIG_UNAVAILABLE = "REVIEW_CONFIG_UNAVAILABLE"
 ERROR_CODE_ACADEMIC_INFO_IN_REVIEW_FLOOR = "ACADEMIC_INFO_IN_REVIEW_FLOOR"
@@ -138,12 +152,21 @@ MESSAGES: Dict[str, str] = {
     REVIEW_MEMBER_LIMIT_EXCEEDED: "Một danh sách có tối đa {limit} em — hiện đã có {member_count} em.",
     REVIEW_LIST_EMPTY: "Danh sách chưa có em nào — thêm hồ sơ rồi mới kiểm.",
     REVIEW_MEMBER_YEAR_CHANGED: (
-        "Có {count} em trong danh sách đã chuyển sang năm tuyển sinh khác — bỏ các em ấy khỏi danh sách hoặc sửa lại năm của hồ sơ, "
-        "rồi kiểm lại."
+        "Có {count} em trong danh sách đã chuyển sang năm tuyển sinh khác ({codes}) — bỏ các em ấy khỏi danh sách hoặc sửa lại năm của "
+        "hồ sơ, rồi kiểm lại."
     ),
     REVIEW_OLD_DECISION_CHANGED: "Quyết định cũ đã được sửa ở nơi khác sau khi bạn mở — tải lại rồi sửa tiếp.",
     REVIEW_EXPORT_NOT_READY: "Chưa tải được bảng kiểm — kiểm hồ sơ lại rồi tải.",
-    RUN_INPUT_OUTDATED: "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi, chạy kiểm lại.",
+    # Ban thư ký cũng nhận câu này mà không có quyền chạy kiểm ⇒ chỉ nêu sự thật.
+    RUN_INPUT_OUTDATED: "Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi sau lần kiểm nên chưa ghi được.",
+    # S2.
+    REVIEW_CAP_DUPLICATE: "Có ngành xuất hiện nhiều lần — mỗi ngành chỉ nhập một số.",
+    # Màn nhập số tự gọi tên ngành (theo `offering_academic_info_ids`) và tự dặn bước kế.
+    REVIEW_CAP_BAD_MEMBER: "Có ngành không thuộc năm {academic_year}.",
+    MEMBER_MARK_NOT_LATEST: (
+        "Chỉ sửa được dấu ở lần bỏ gần nhất của em đang không có trong danh sách — tải lại rồi xem lại."
+    ),
+    MEMBER_MARK_UNCHANGED: "Em này đang mang đúng dấu ấy, không có gì để sửa.",
 }
 
 #: 500 riêng cho SQLSTATE ``QLC04`` (trigger ``admission_review_session_guard``: huỷ lần xét ở mức cô lập khác ``read
@@ -152,10 +175,15 @@ MESSAGES: Dict[str, str] = {
 ERROR_CODE_REVIEW_ISOLATION_UNSUPPORTED = "REVIEW_ISOLATION_UNSUPPORTED"
 MESSAGE_REVIEW_ISOLATION_UNSUPPORTED = "Lỗi hệ thống khi huỷ lần xét (mức cô lập giao dịch không đúng) — chưa ghi gì."
 
-#: Câu 409 ``ACADEMIC_INFO_IN_REVIEW_FLOOR`` — chỉ tới HAI thao tác làm được (đặc tả §4.3; hợp đồng §5).
+#: Câu 409 ``ACADEMIC_INFO_IN_REVIEW_FLOOR`` — chỉ tới thao tác làm được (đặc tả §4.3; hợp đồng §5). Lần xét đã khoá cũng giữ điểm sàn,
+#: mà sàn của nó không sửa được và nó cũng không huỷ được ⇒ câu riêng: mở khoá trước.
 MESSAGE_ACADEMIC_INFO_IN_REVIEW_FLOOR = (
     "Học vụ đang có điểm sàn ở lần xét nháp số {seq_no} năm {academic_year} — bỏ học vụ này khỏi danh sách sàn (lưu lại "
     "sàn) hoặc huỷ lần xét nháp đó, rồi làm lại."
+)
+MESSAGE_ACADEMIC_INFO_IN_LOCKED_REVIEW_FLOOR = (
+    "Học vụ đang có điểm sàn ở lần xét số {seq_no} năm {academic_year}, lần xét ấy đã khoá — mở khoá lần xét trước, bỏ học vụ này "
+    "khỏi danh sách sàn (lưu lại sàn), rồi làm lại."
 )
 
 
@@ -204,16 +232,19 @@ class ReviewConfigUnavailable(ServiceUnavailableError):
 
 
 class AcademicInfoInReviewFloor(ConflictError):
-    """409 ``ACADEMIC_INFO_IN_REVIEW_FLOOR`` (``PATCH`` học vụ có sẵn): dời năm học vụ đang có điểm sàn ở một lần xét NHÁP. Không có
-    ``reason_code`` / trường thêm (hợp đồng §5). Khuôn ``admission_quota_table_service.AcademicInfoInQuotaGroup`` (R4). Nhiều lần xét
-    nháp cùng giữ học vụ ⇒ người gọi truyền lần có ``seq_no`` NHỎ NHẤT (phụ lục kỹ thuật biên bản 21-11, điểm 5)."""
+    """409 ``ACADEMIC_INFO_IN_REVIEW_FLOOR`` (``PATCH`` học vụ có sẵn): dời năm học vụ đang có điểm sàn ở một lần xét nháp hoặc đã khoá.
+    Không có ``reason_code`` / trường thêm (hợp đồng §5). Khuôn ``admission_quota_table_service.AcademicInfoInQuotaGroup`` (R4). Nhiều lần
+    xét cùng giữ học vụ ⇒ người gọi truyền lần có ``seq_no`` NHỎ NHẤT (phụ lục kỹ thuật biên bản 21-11, điểm 5)."""
 
     error_code = ERROR_CODE_ACADEMIC_INFO_IN_REVIEW_FLOOR
 
-    def __init__(self, seq_no: int, academic_year: int):
-        super().__init__(
-            detail=MESSAGE_ACADEMIC_INFO_IN_REVIEW_FLOOR.format(seq_no=int(seq_no), academic_year=int(academic_year))
+    def __init__(self, seq_no: int, academic_year: int, status: str):
+        text = (
+            MESSAGE_ACADEMIC_INFO_IN_LOCKED_REVIEW_FLOOR
+            if status == REVIEW_SESSION_LOCKED
+            else MESSAGE_ACADEMIC_INFO_IN_REVIEW_FLOOR
         )
+        super().__init__(detail=text.format(seq_no=int(seq_no), academic_year=int(academic_year)))
 
 
 # ── Hàm dựng — MỘT chỗ cho mỗi dòng của hợp đồng §5 ────────────────────────────────────────────────────────────────────
@@ -344,12 +375,21 @@ def review_list_empty() -> ReviewConflict:
     return ReviewConflict(REVIEW_LIST_EMPTY)
 
 
-def review_member_year_changed(count: int) -> ReviewConflict:
-    """409 — E6: có em trong danh sách mà hồ sơ đã sang năm khác. Chỉ báo số em, không âm thầm bỏ em ra."""
+def profile_codes_text(codes: Sequence[str]) -> str:
+    """Các mã hồ sơ viết trong MỘT câu báo: nêu tối đa :data:`PROFILE_CODES_IN_SENTENCE` mã, còn lại chỉ nói số em."""
+    shown = ", ".join(codes[:PROFILE_CODES_IN_SENTENCE])
+    rest = len(codes) - PROFILE_CODES_IN_SENTENCE
+    return shown if rest <= 0 else "%s và %d em khác" % (shown, rest)
+
+
+def review_member_year_changed(profile_codes: Sequence[str]) -> ReviewConflict:
+    """409 — E6: có em trong danh sách mà hồ sơ đã sang năm khác. Nêu MÃ HỒ SƠ (đúng mã mà bảng kiểm đang hiện, để tìm ra em mà bỏ), không
+    họ tên; không âm thầm bỏ em ra."""
+    codes = list(profile_codes)
     return ReviewConflict(
         REVIEW_MEMBER_YEAR_CHANGED,
-        {"count": int(count)},
-        detail=MESSAGES[REVIEW_MEMBER_YEAR_CHANGED].format(count=int(count)),
+        {"count": len(codes), "profile_codes": codes[:PROFILE_CODES_MAX]},
+        detail=MESSAGES[REVIEW_MEMBER_YEAR_CHANGED].format(count=len(codes), codes=profile_codes_text(codes)),
     )
 
 
@@ -364,6 +404,36 @@ def review_export_not_ready(text: Optional[str] = None) -> ReviewConflict:
 
 
 def run_input_outdated() -> ReviewConflict:
-    """409 — ghi lựa chọn ở lần xét theo danh sách khi danh sách, điểm sàn hoặc bảng chỉ tiêu đã khác đầu vào của lượt kiểm mới
-    nhất."""
+    """409 — ghi lựa chọn ở lần xét theo danh sách khi danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã khác đầu vào của lượt kiểm
+    mới nhất."""
     return ReviewConflict(RUN_INPUT_OUTDATED)
+
+
+# ── S2 — số em trên Quyết định cũ, dấu "đưa nhầm" ───────────────────────────────────────────────────────────────────────
+def review_cap_duplicate(offering_academic_info_ids: Iterable[int], paper_only_rows: Iterable[int]) -> ReviewValidationError:
+    """400 — lưu số em: một học vụ, hoặc một tên ngành (không phân biệt hoa thường), xuất hiện nhiều lần. ``paper_only_rows``: vị trí, đếm từ
+    0, của mọi dòng ``paper_only`` có tên trùng; không trả lại chữ người dùng đã gõ."""
+    return ReviewValidationError(
+        REVIEW_CAP_DUPLICATE,
+        {"offering_academic_info_ids": _ids(offering_academic_info_ids), "paper_only_rows": sorted(paper_only_rows)},
+    )
+
+
+def review_cap_bad_member(offering_academic_info_ids: Iterable[int], academic_year: int) -> ReviewValidationError:
+    """400 — lưu số em: học vụ không có, hoặc khác năm mà lần xét cũng không đang lưu số của nó (``cap_member_accepted``). Liệt kê ĐỦ, tăng
+    dần."""
+    return ReviewValidationError(
+        REVIEW_CAP_BAD_MEMBER,
+        {"offering_academic_info_ids": _ids(offering_academic_info_ids)},
+        detail=MESSAGES[REVIEW_CAP_BAD_MEMBER].format(academic_year=int(academic_year)),
+    )
+
+
+def member_mark_not_latest() -> ReviewConflict:
+    """409 — sửa dấu "đưa nhầm": em đang có trong danh sách, hoặc dòng không phải lần bỏ gần nhất của em."""
+    return ReviewConflict(MEMBER_MARK_NOT_LATEST)
+
+
+def member_mark_unchanged() -> ReviewValidationError:
+    """400 — sửa dấu "đưa nhầm" thành đúng dấu đang có."""
+    return ReviewValidationError(MEMBER_MARK_UNCHANGED)

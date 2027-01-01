@@ -4,7 +4,9 @@
 import { describe, expect, it } from "vitest"
 import { AxiosError, AxiosHeaders } from "axios"
 
-import { describePriorityEvidenceError, priorityEvidenceBlockText } from "./messages"
+import { describePriorityEvidenceError, priorityEvidenceBlockText, priorityEvidenceFallbackText } from "./messages"
+
+const CAU_GIU_CHO = "Hồ sơ đang giữ chỗ ở lần xét số 3 năm 2026 nên chưa làm được thao tác này. Muốn làm thì mở khoá lần xét ấy trước."
 
 function loi(status: number, data: Record<string, unknown>): AxiosError {
   const config = { headers: new AxiosHeaders() }
@@ -46,6 +48,12 @@ describe("describePriorityEvidenceError", () => {
     ).toBe(cau)
   })
 
+  it.each(["verify", "reject", "paper"] as const)("409 em đang giữ chỗ ở lần xét đã khoá, thao tác %s ⇒ nguyên câu của máy chủ", (thao_tac) => {
+    expect(
+      describePriorityEvidenceError(loi(409, { error_code: "PROFILE_HELD_BY_REVIEW_SESSION", detail: CAU_GIU_CHO }), thao_tac),
+    ).toBe(CAU_GIU_CHO)
+  })
+
   it("409 mã lạ ⇒ câu chung, không lộ mã", () => {
     const cau = describePriorityEvidenceError(loi(409, { reason_code: "ma_noi_bo_la" }), "verify")
     expect(cau).not.toMatch(/ma_noi_bo_la/)
@@ -58,6 +66,20 @@ describe("describePriorityEvidenceError", () => {
 
   it("503 đóng băng tuyển sinh ⇒ câu đóng băng", () => {
     expect(describePriorityEvidenceError(loi(503, { code: "ADMISSION_FROZEN" }), "paper")).toMatch(/đóng băng/)
+  })
+})
+
+describe("priorityEvidenceFallbackText (bỏ chọn diện, tải tệp)", () => {
+  it.each([
+    ["PROFILE_HELD_BY_REVIEW_SESSION", CAU_GIU_CHO],
+    ["PROFILE_VERSION_CONFLICT", "Hồ sơ vừa được cập nhật ở nơi khác sau khi bạn mở. Thao tác CHƯA được thực hiện. Tải lại trang rồi thử lại."],
+  ])("409 %s ⇒ nguyên câu của máy chủ, không phải chữ của axios", (ma, cau) => {
+    expect(priorityEvidenceFallbackText(loi(409, { error_code: ma, detail: cau }))).toBe(cau)
+  })
+
+  it("lỗi khác ⇒ giữ message của lỗi, không in câu nội bộ của máy chủ", () => {
+    expect(priorityEvidenceFallbackText(loi(409, { error_code: "CONFLICT", detail: "Expected version 3" }))).toBe("loi")
+    expect(priorityEvidenceFallbackText(new Error("mất mạng"))).toBe("mất mạng")
   })
 })
 

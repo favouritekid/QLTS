@@ -22,6 +22,7 @@ import io
 import ssl
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from PIL import Image
@@ -107,6 +108,8 @@ async def test_bang_chung_uu_tien_ghi_dung_byte_qua_helper_that(monkeypatch, tmp
     monkeypatch.setattr(admission_service, "get_profile", _get_profile)
     # GĐ2-0: tải minh chứng khoá hồ sơ trước (``_lock_profile_for_document_write``) — trả cùng hồ sơ giả.
     monkeypatch.setattr(admission_service, "_lock_profile_for_document_write", lambda db_, pid: _get_profile(db_, pid, None))
+    # Phiên giả trả kết quả theo THỨ TỰ câu: chốt "đang giữ chỗ" có ca riêng trên CSDL thật (``test_s2_chan_du_kien_api.py``).
+    monkeypatch.setattr("app.services.council_decision_status_service.check_profile_not_held", AsyncMock())
     monkeypatch.setattr(admission_service, "_populate_response_fields", _populate)
     monkeypatch.setattr(AdmissionRepository, "get_all_documents", _all_docs)
     monkeypatch.chdir(tmp_path)

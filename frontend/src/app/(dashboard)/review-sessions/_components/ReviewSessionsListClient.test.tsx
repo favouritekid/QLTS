@@ -72,7 +72,7 @@ describe("M1 — bộ lọc trên URL ⇒ đúng tham số E2", () => {
 
   it("URL sai dạng (nam=abc, trạng thái lạ, trang=0) ⇒ không gửi năm / trạng thái, trang 1 (không để máy chủ 422)", async () => {
     const urls = mayChuE2(() => HttpResponse.json(pageGia([listItemGia()])))
-    await moTrang({ nam: "abc", "trang-thai": "locked", trang: "0" })
+    await moTrang({ nam: "abc", "trang-thai": "trang_thai_la", trang: "0" })
     await screen.findByTestId("ds-lan-xet")
     expect(Object.fromEntries(urls[0].searchParams)).toEqual({ page: "1", page_size: "20" })
   })
@@ -81,6 +81,8 @@ describe("M1 — bộ lọc trên URL ⇒ đúng tham số E2", () => {
     mayChuE2(() => HttpResponse.json(pageGia([listItemGia()], { page: 3, total: 41, total_pages: 3 })))
     await moTrang({ nam: "2026", trang: "3" })
     await screen.findByTestId("ds-lan-xet")
+    const chon = screen.getByTestId("loc-trang-thai") as HTMLSelectElement
+    expect(Array.from(chon.options, (o) => o.text)).toEqual(["Tất cả", "Nháp", "Đã huỷ"])
     fireEvent.change(screen.getByTestId("loc-trang-thai"), { target: { value: "cancelled" } })
     expect(replace).toHaveBeenLastCalledWith("/review-sessions?nam=2026&trang-thai=cancelled")
     fireEvent.change(screen.getByTestId("loc-nam"), { target: { value: "" } })
@@ -201,7 +203,7 @@ describe("M1 — dòng danh sách (hiện nguyên số / cờ máy chủ)", () =
     )
     await moTrang()
     expect(await screen.findByTestId("lan-xet-3-luot-cau-hinh-doi")).toHaveTextContent(
-      /^Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi$/,
+      /^Danh sách, điểm sàn, số tối đa hoặc bảng chỉ tiêu đã đổi$/,
     )
   })
 

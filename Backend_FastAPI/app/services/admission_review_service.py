@@ -51,6 +51,7 @@ from app import models
 from app.core.review_year_lock import lock_review_year, lock_review_years_shared
 from app.models.admission_review import (
     REVIEW_RUN_DONE,
+    REVIEW_RUN_KIND_EVALUATE,
     REVIEW_SCOPE_KINDS,
     REVIEW_SCOPE_LIST,
     REVIEW_SCOPE_YEAR,
@@ -60,10 +61,18 @@ from app.models.admission_review import (
 )
 from app.repositories import admission_review_load_repository as load_repo
 from app.repositories import admission_review_repository as review_repo
+from app.repositories import admission_review_selection_repository as selection_repo
 from app.repositories.council_candidate_repository import read_only_transaction
 from app.services import admission_review_errors as errors
 from app.services.admission_quota_table_service import quota_fingerprint_of
-from app.services.admission_review_rules import SessionInputs, floors_snapshot, format_score, quota_table_changed
+from app.services.admission_review_rules import (
+    SEAT_LIMIT_CODES,
+    SessionInputs,
+    floors_snapshot,
+    format_score,
+    quota_table_changed,
+    session_caps_snapshot,
+)
 from app.services.admission_review_rules import input_outdated as rules_input_outdated
 from app.services.admission_review_rules import rule_outdated as rules_rule_outdated
 
@@ -75,15 +84,24 @@ AUDIT_ACTION_CREATED = "created"
 AUDIT_ACTION_FLOORS_REPLACED = "floors_replaced"
 AUDIT_ACTION_CANCELLED = "cancelled"
 
-# ── available_actions (hợp đồng §4.2) — MỘT nguồn cho cờ của phản hồi VÀ cổng ghi của E4 / E5 / E6 ──────────────────────
+# ── available_actions (hợp đồng §4.2) — MỘT nguồn cho cờ của phản hồi VÀ cổng ghi của mọi route ──────────────────────
 ACTION_EDIT_FLOORS = "edit_floors"
 ACTION_RUN_EVALUATE = "run_evaluate"
 ACTION_CANCEL = "cancel"
 #: S1 — chỉ lần xét theo danh sách.
 ACTION_EDIT_MEMBERS = "edit_members"
 ACTION_EDIT_OLD_DECISION = "edit_old_decision"
-#: Thao tác trên lần xét NHÁP theo phạm vi, đúng thứ tự hợp đồng S1 §2. Phạm vi lạ ⇒ không có khoá ⇒ rỗng.
-_DRAFT_ACTIONS: Mapping[str, Tuple[str, ...]] = {
+#: S2 — chỉ lần xét theo danh sách: nhập số em trên Quyết định cũ; cho một em vào hoặc loại ra.
+ACTION_EDIT_CAPS = "edit_caps"
+ACTION_ADJUST = "adjust"
+#: S2 — việc của Ban thư ký ở cả hai phạm vi: ghi và bỏ lựa chọn.
+ACTION_SELECT = "select"
+#: Ba thao tác của bước đề xuất và khoá: có tên trong danh sách mã đóng, CHƯA trạng thái nào trả ra vì chưa có route nhận.
+ACTION_PROPOSE = "propose"
+ACTION_LOCK = "lock"
+ACTION_UNLOCK = "unlock"
+#: Thao tác của Admin trên lần xét NHÁP theo phạm vi, đúng thứ tự hợp đồng S1 §2. Phạm vi lạ ⇒ không có khoá ⇒ rỗng.
+_DRAFT_ADMIN_ACTIONS: Mapping[str, Tuple[str, ...]] = {
     REVIEW_SCOPE_YEAR: (ACTION_EDIT_FLOORS, ACTION_RUN_EVALUATE, ACTION_CANCEL),
     REVIEW_SCOPE_LIST: (
         ACTION_EDIT_MEMBERS,
@@ -91,25 +109,39 @@ _DRAFT_ACTIONS: Mapping[str, Tuple[str, ...]] = {
         ACTION_EDIT_FLOORS,
         ACTION_RUN_EVALUATE,
         ACTION_CANCEL,
+        ACTION_EDIT_CAPS,
+        ACTION_ADJUST,
     ),
+}
+#: Thao tác của Ban thư ký trên lần xét NHÁP theo phạm vi.
+_DRAFT_SECRETARY_ACTIONS: Mapping[str, Tuple[str, ...]] = {
+    REVIEW_SCOPE_YEAR: (ACTION_SELECT,),
+    REVIEW_SCOPE_LIST: (ACTION_SELECT,),
 }
 
 
-def session_actions(status: str, *, scope_kind: str, can_manage: bool) -> List[str]:
-    """Thao tác NGƯỜI GỌI làm được trên lần xét, theo trạng thái + phạm vi: nháp ⇒ :data:`_DRAFT_ACTIONS`; ``cancelled`` (cuối) hoặc
-    người gọi chỉ được xem (``can_manage`` sai — Ban thư ký) ⇒ không gì.
-    MỘT nguồn (khuôn ``admission_quota_table_service.quota_table_actions``): cờ ``available_actions`` của ``SessionOut`` VÀ cổng
-    :func:`require_session_action` của mọi route ghi — GĐ2-C thêm trạng thái (``locked``, ``signed``) thì thêm VÀO ĐÂY để nút và cổng
-    đổi cùng nhau. Trạng thái / phạm vi lạ ⇒ rỗng (fail-closed). Hai tham số KHÔNG có giá trị mặc định: quên truyền phải lỗi ngay."""
-    if status == REVIEW_SESSION_DRAFT and can_manage:
-        return list(_DRAFT_ACTIONS.get(scope_kind, ()))
-    return []
+def session_actions(status: str, *, scope_kind: str, can_manage: bool, is_secretary: bool) -> List[str]:
+    """Thao tác NGƯỜI GỌI làm được trên lần xét, theo trạng thái + phạm vi + vai: ``can_manage`` = Admin, ``is_secretary`` = Ban thư ký
+    (Admin cũng là Ban thư ký). Nháp ⇒ hai bảng ở trên; đã huỷ hoặc đã khoá ⇒ không gì.
+    MỘT nguồn (khuôn ``admission_quota_table_service.quota_table_actions``): cờ ``available_actions`` của mọi phản hồi VÀ cổng
+    :func:`require_session_action` của mọi route ghi. Thêm trạng thái hay thao tác thì thêm VÀO ĐÂY để nút và cổng đổi cùng nhau. Trạng
+    thái / phạm vi lạ ⇒ rỗng (fail-closed). Các tham số KHÔNG có giá trị mặc định: quên truyền phải lỗi ngay."""
+    if status != REVIEW_SESSION_DRAFT:
+        return []
+    return [
+        *(_DRAFT_ADMIN_ACTIONS.get(scope_kind, ()) if can_manage else ()),
+        *(_DRAFT_SECRETARY_ACTIONS.get(scope_kind, ()) if is_secretary else ()),
+    ]
+
+
+def session_action_allowed(status: str, action: str, scope_kind: str) -> bool:
+    """Lần xét ở ``status`` còn nhận ``action`` không, KHÔNG kể vai: quyền của người gọi đã kiểm ở ``deps``."""
+    return action in session_actions(status, scope_kind=scope_kind, can_manage=True, is_secretary=True)
 
 
 def require_session_action(status: str, action: str, scope_kind: str) -> None:
-    """Cổng ghi: ``action`` không có trong :func:`session_actions` của (``status``, ``scope_kind``) ⇒ 409 ``REVIEW_SESSION_NOT_DRAFT``
-    {``status``}. Quyền của người gọi đã kiểm ở ``deps`` (route ghi chỉ Admin) ⇒ ``can_manage`` đúng ở đây."""
-    if action not in session_actions(status, scope_kind=scope_kind, can_manage=True):
+    """Cổng ghi: :func:`session_action_allowed` sai ⇒ 409 ``REVIEW_SESSION_NOT_DRAFT`` {``status``}."""
+    if not session_action_allowed(status, action, scope_kind):
         raise errors.review_session_not_draft(status)
 
 
@@ -119,6 +151,13 @@ def floor_member_accepted(academic_info: Any, academic_year: int) -> bool:
     "E4 nhận được"; đính chính thiết kế giao diện 24-11 §3). Đọc ``academic_year`` + ``is_deleted`` — có ở hàng của
     ``review_repo.read_academic_info_years`` lẫn ``admission_review_rules.AcademicInfoFacts``."""
     return int(academic_info.academic_year) == int(academic_year) and not academic_info.is_deleted
+
+
+def cap_member_accepted(academic_info: Any, academic_year: int, *, saved: bool) -> bool:
+    """Số em trên giấy nhận học vụ (có hàng) ĐÚNG năm của lần xét, hoặc đang có số ở lần xét này (``saved``). Rộng hơn
+    :func:`floor_member_accepted`: giấy đã ghi ngành ấy thì số phải còn để cộng đủ tổng, dù ngành nay đã xoá hay dời năm. Dời năm mà chưa
+    từng lưu số thì từ chối: số ấy không của ngành nào trong năm."""
+    return saved or int(academic_info.academic_year) == int(academic_year)
 
 
 def round_accepts_new_session(admission_round: Any) -> bool:
@@ -213,16 +252,17 @@ async def quota_table_state(db: AsyncSession, academic_year: int) -> Dict[str, A
 async def read_session_inputs(
     db: Any, sessions: Sequence[Any], *, quota_tables: Mapping[int, Mapping[str, Any]]
 ) -> Dict[int, SessionInputs]:
-    """Đầu vào HIỆN TẠI (danh sách em + điểm sàn + bảng chỉ tiêu) của từng lần xét — MỘT nguồn cho cờ ``input_outdated`` của lượt, số
-    em, và cổng / lý do cũ của lựa chọn. ``quota_tables`` = ``{năm: quota_table_state}`` nơi gọi ĐÃ đọc; năm vắng mặt ⇒ ``None`` (phép
-    so coi là đã đổi). Lần xét toàn năm không đọc gì; có lần xét theo danh sách ⇒ ĐÚNG hai câu cho mọi lần xét (số câu không tăng theo
-    số dòng của trang). Lần xét đã huỷ ⇒ ``floors`` là ``None``: huỷ xoá mọi sàn, nên bảng sàn trống không nói lên sàn lúc huỷ là gì."""
+    """Đầu vào HIỆN TẠI (danh sách em + điểm sàn + số tối đa + bảng chỉ tiêu) của từng lần xét — MỘT nguồn cho cờ ``input_outdated`` của
+    lượt, số em, và cổng / lý do cũ của lựa chọn. ``quota_tables`` = ``{năm: quota_table_state}`` nơi gọi ĐÃ đọc; năm vắng mặt ⇒ ``None``
+    (phép so coi là đã đổi). Lần xét toàn năm không đọc gì; có lần xét theo danh sách ⇒ ĐÚNG ba câu cho mọi lần xét (số câu không tăng
+    theo số dòng của trang). Lần xét đã huỷ ⇒ ``floors`` là ``None``: huỷ xoá mọi sàn, nên bảng sàn trống không nói lên sàn lúc huỷ là gì."""
     out = {int(s.id): SessionInputs(s.scope_kind) for s in sessions}
     years = {int(s.id): int(s.academic_year) for s in sessions}
     ids = sorted(sid for sid, i in out.items() if i.scope_kind == REVIEW_SCOPE_LIST)
     if ids:
         members = await review_repo.active_member_ids(db, ids)
         floors = await review_repo.floors_by_session(db, ids)
+        caps = await review_repo.caps_by_session(db, ids)
         released = {int(s.id) for s in sessions if s.status == REVIEW_SESSION_CANCELLED}
         for sid in ids:
             out[sid] = SessionInputs(
@@ -230,6 +270,7 @@ async def read_session_inputs(
                 tuple(members.get(sid, ())),
                 None if sid in released else tuple(floors_snapshot(dict(floors.get(sid, ())))),
                 quota_tables.get(years[sid]),
+                tuple(session_caps_snapshot(caps.get(sid, review_repo.NO_SESSION_CAPS).by_academic_info)),
             )
     return out
 
@@ -401,7 +442,8 @@ async def build_session_out(
     """``SessionOut`` (hợp đồng §3.1; phạm vi: hợp đồng S1 §3.2). ``floors`` đọc THẲNG bảng sàn (không đặt ``[]`` theo trạng thái — lần
     xét đã huỷ có 0 dòng sàn do E5 xoá + trigger chặn huỷ khi còn sàn; đọc thẳng để một lỗi ở hai lớp ấy hiện ra chứ không bị che). Họ
     tên người thao tác (S3: người tạo, người huỷ, người lưu sàn, người chạy lượt mới nhất) đọc MỘT câu cho cả phản hồi.
-    ``can_manage`` = người gọi là Admin: quyết ``available_actions`` và ``can_view_runs`` (E7–E9 chỉ Admin)."""
+    ``can_manage`` = người gọi là Admin: quyết ``available_actions`` và ``can_view_runs`` (E7–E9 chỉ Admin). Ai xem được lần xét cũng là
+    Ban thư ký (``deps.require_review_viewer`` gọi thẳng cổng Ban thư ký), nên ``is_secretary`` luôn đúng ở đây."""
     sid, year = int(session.id), int(session.academic_year)
     rnd = (await review_repo.read_rounds(db, [session.admission_round_id]))[int(session.admission_round_id)]
     qt = await quota_table_state(db, year)
@@ -411,7 +453,12 @@ async def build_session_out(
     current = await session_inputs_of(db, session, quota_table=qt)
     names = await review_repo.read_user_full_names(
         db,
-        [session.created_by_user_id, session.cancelled_by_user_id]
+        [
+            session.created_by_user_id,
+            session.cancelled_by_user_id,
+            session.locked_by_user_id,
+            session.unlocked_by_user_id,
+        ]
         + [r.updated_by_user_id for r in floor_rows]
         + ([latest.requested_by_user_id] if latest is not None else []),
     )
@@ -430,6 +477,13 @@ async def build_session_out(
         "cancelled_by_full_name": actor_name(names, session.cancelled_by_user_id),
         "cancelled_at": session.cancelled_at,
         "cancel_reason": session.cancel_reason,
+        "locked_by_user_id": session.locked_by_user_id,
+        "locked_by_full_name": actor_name(names, session.locked_by_user_id),
+        "locked_at": session.locked_at,
+        "unlocked_by_user_id": session.unlocked_by_user_id,
+        "unlocked_by_full_name": actor_name(names, session.unlocked_by_user_id),
+        "unlocked_at": session.unlocked_at,
+        "unlock_reason": session.unlock_reason,
         "quota_table": qt,
         "floors": [_floor_out(r, names) for r in floor_rows],
         "latest_run": (
@@ -440,9 +494,14 @@ async def build_session_out(
             else None
         ),
         "latest_done_run_id": done_id,
-        "available_actions": session_actions(session.status, scope_kind=session.scope_kind, can_manage=can_manage),
+        "available_actions": session_actions(
+            session.status, scope_kind=session.scope_kind, can_manage=can_manage, is_secretary=True
+        ),
         **_scope_out(session, current),
         "can_view_runs": bool(can_manage),
+        "has_selections": await selection_repo.has_answers(
+            db, sid, profile_ids=current.member_ids if session.scope_kind == REVIEW_SCOPE_LIST else None
+        ),
     }
 
 
@@ -741,11 +800,11 @@ async def list_runs(db: AsyncSession, session_id: int, *, page: int, page_size: 
 
 
 async def _run_or_404(db: AsyncSession, session_id: int, run_id: int) -> Tuple[models.AdmissionReviewSession, Any]:
-    """Lần xét không có ⇒ 404 ``review_session_not_found``; run không có HOẶC thuộc lần xét khác ⇒ 404 ``review_run_not_found`` —
-    CÙNG thân (không lộ run có tồn tại ở lần xét khác)."""
+    """Lần xét không có ⇒ 404 ``review_session_not_found``; run không có, thuộc lần xét khác, HOẶC không phải lượt kiểm ⇒ 404
+    ``review_run_not_found`` — CÙNG thân (không lộ run có tồn tại ở lần xét khác)."""
     session = await session_or_404(db, session_id, scope_kinds=REVIEW_SCOPE_KINDS)  # E7–E9 chỉ Admin
     run = await review_repo.get_run(db, session_id, run_id)
-    if run is None:
+    if run is None or run.kind != REVIEW_RUN_KIND_EVALUATE:
         raise errors.review_run_not_found()
     return session, run
 
@@ -783,6 +842,17 @@ def _considered_choice(row: Any) -> Optional[Dict[str, Any]]:
     }
 
 
+def seat_ties_out(ties: Optional[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """Cột ``seat_ties`` của dòng ({giới hạn: {seats, tied}}) ⇒ mảng, thứ tự cố định theo ``SEAT_LIMIT_CODES``. Em không ở nhóm bằng điểm nào
+    ⇒ rỗng. Dòng ghi trước khi có cột này mang ``{}``."""
+    ties = ties or {}
+    return [
+        {"limit": limit, "seats": int(ties[limit]["seats"]), "tied": int(ties[limit]["tied"])}
+        for limit in SEAT_LIMIT_CODES
+        if limit in ties
+    ]
+
+
 def row_out(row: Any, person: Any) -> Dict[str, Any]:
     """``RowOut`` (hợp đồng §3.5). ``full_name`` / ``unit_id`` / ``unit_name`` (S7) từ ``person`` (đọc lúc GET, MỘT câu —
     ``review_repo.read_profile_people``); mọi trường khác từ dòng ĐÃ GHI của run (bất biến — điểm dạng chuỗi qua
@@ -806,6 +876,7 @@ def row_out(row: Any, person: Any) -> Dict[str, Any]:
         "within_seats": row.within_seats,
         "ethnic_priority_state": row.ethnic_priority_state,
         "per_choice": list(row.per_choice or []),
+        "seat_ties": seat_ties_out(row.seat_ties),
         "prior_year_findings": list(row.prior_year_findings or []),
         "row_hash": row.row_hash,
     }

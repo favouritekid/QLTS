@@ -738,6 +738,7 @@ def _build_snapshot(raw, pids, transaction) -> ProfileSnapshot:
             dau_appsheet=state.dau_appsheet,
             thieu_ma_ho_so=k["stt"] in missing_code,
             duplicate_reference=k["stt"] in duplicate_reference,
+            held_session_id=state.held_session_id,
         )
         for k, area_value, rule_value, state in zip(
             check_rows, area, rule, (from_row(k) for k in check_rows)

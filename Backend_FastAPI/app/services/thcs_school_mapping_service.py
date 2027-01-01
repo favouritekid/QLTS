@@ -419,6 +419,10 @@ class ThcsSchoolMappingService:
                 c["skipped_year_rows"] += len(changes)
                 continue
             st = states.get(p["id"])
+            if st is not None and st.held_session_id is not None:
+                # Em đang giữ chỗ ở một lần xét đã khoá: trường THCS quyết định khu vực, mà khu vực đã vào điểm lần xét chốt.
+                c["skipped_held_profiles"] += 1
+                continue
             if st is not None and (st.code != NO_DECISION or st.dau_appsheet or st.named_in_document):
                 c["skipped_decision_profiles"] += 1
                 continue
@@ -496,6 +500,7 @@ class ThcsSchoolMappingService:
             "skipped_year_profiles": c["skipped_year_profiles"],
             "skipped_year_rows": c["skipped_year_rows"],
             "skipped_decision_profiles": c["skipped_decision_profiles"],
+            "skipped_held_profiles": c["skipped_held_profiles"],
             "unmapped_rows": c["unmapped_rows"],
             "unusable_mappings": unusable,
         }

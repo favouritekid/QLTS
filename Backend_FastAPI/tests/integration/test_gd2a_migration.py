@@ -19,6 +19,8 @@ import pytest_asyncio
 from sqlalchemy.engine import make_url
 
 from app.config import settings
+from app.models.admission_review_member_ddl import SQL_FN_MEMBER_GUARD
+from app.models.admission_review_selection_ddl import SQL_FN_SELECTION_GUARD
 from app.models.base import Base
 from tests.fixtures.database import kiem_url_csdl_test
 
@@ -101,6 +103,54 @@ GO_KPIHIST = (
     "DROP TABLE kpi_history_control",
     "DROP TABLE lead_officer_history",
 )
+#: S2 "Ban thư ký quyết, Admin điều chỉnh, rồi khoá" (``s2lock20261229``, nối SAU ``kpihist20261227``): sáu trigger + sáu hàm + bảng số trên giấy
+#: + cột, ràng buộc của năm bảng lần xét. Khác các danh sách khác ở chỗ migration ấy THAY CHỮ bốn CHECK và hai hàm có từ trước ⇒ danh sách này
+#: còn trả lại chữ cũ, nếu không các migration trước sẽ báo lược đồ dở dang. Chữ gõ tay, khoá bằng ``DROP_STATEMENTS`` của migration ở
+#: ``tests/unit/test_s2_khoa_ddl_lockin.py``; hai hàm cũ lấy từ đúng tệp DDL mà ``create_all()`` dùng. Ba dòng Casbin KHÔNG gỡ.
+GO_S2_LOCK = (
+    "DROP TRIGGER trg_admission_quota_table_unlock_guard ON admission_quota_table",
+    "DROP TRIGGER trg_admission_review_session_lock_guard ON admission_review_session",
+    "DROP TRIGGER trg_admission_review_run_lock_guard ON admission_review_run",
+    "DROP TRIGGER trg_admission_review_row_outcome_guard ON admission_review_row",
+    "DROP TRIGGER trg_admission_review_session_cap_guard ON admission_review_session_cap",
+    "DROP TRIGGER trg_offering_academic_info_quota_lock_guard ON offering_academic_info",
+    "DROP FUNCTION admission_quota_table_unlock_guard()",
+    "DROP FUNCTION admission_review_session_lock_guard()",
+    "DROP FUNCTION admission_review_run_lock_guard()",
+    "DROP FUNCTION admission_review_row_outcome_guard()",
+    "DROP FUNCTION admission_review_session_cap_guard()",
+    "DROP FUNCTION admission_review_take_year_lock(integer, text)",
+    "DROP TABLE admission_review_session_cap",
+    "DROP INDEX ix_admission_review_row_admitted_profile",
+    "ALTER TABLE admission_review_session DROP CONSTRAINT fk_admission_review_session_lock_run, "
+    "DROP CONSTRAINT fk_admission_review_session_locked_by, DROP CONSTRAINT fk_admission_review_session_unlocked_by, "
+    "DROP CONSTRAINT ck_admission_review_session_locked, DROP CONSTRAINT ck_admission_review_session_locked_scope, "
+    "DROP CONSTRAINT ck_admission_review_session_unlocked, DROP COLUMN lock_run_id, DROP COLUMN locked_by_user_id, DROP COLUMN locked_at, "
+    "DROP COLUMN unlocked_by_user_id, DROP COLUMN unlocked_at, DROP COLUMN unlock_reason",
+    "ALTER TABLE admission_review_session DROP CONSTRAINT ck_admission_review_session_status, "
+    "ADD CONSTRAINT ck_admission_review_session_status CHECK (status IN ('draft','cancelled'))",
+    "ALTER TABLE admission_review_run DROP CONSTRAINT fk_admission_review_run_based_on, "
+    "DROP CONSTRAINT uq_admission_review_run_id_session, DROP CONSTRAINT ck_admission_review_run_based_on, DROP COLUMN based_on_run_id, "
+    "DROP COLUMN selection_cutoff_id",
+    "ALTER TABLE admission_review_run DROP CONSTRAINT ck_admission_review_run_kind, "
+    "ADD CONSTRAINT ck_admission_review_run_kind CHECK (kind IN ('evaluate'))",
+    "ALTER TABLE admission_review_row DROP CONSTRAINT ck_admission_review_row_outcome, "
+    "DROP CONSTRAINT ck_admission_review_row_decision_source, DROP CONSTRAINT ck_admission_review_row_seat_ties, DROP COLUMN seat_ties, "
+    "DROP COLUMN outcome, DROP COLUMN decision_source, DROP COLUMN selection_ids, DROP COLUMN final_choice_id, "
+    "DROP COLUMN final_offering_academic_info_id, DROP COLUMN final_offering_id, DROP COLUMN final_admission_path_id, "
+    "DROP COLUMN final_review_total",
+    "ALTER TABLE admission_review_session_member DROP CONSTRAINT ck_admission_review_session_member_mistake, "
+    "DROP COLUMN removed_as_mistake",
+    "ALTER TABLE admission_review_selection DROP CONSTRAINT ck_admission_review_selection_clear_supersedes",
+    "ALTER TABLE admission_review_selection DROP CONSTRAINT ck_admission_review_selection_kind, "
+    "ADD CONSTRAINT ck_admission_review_selection_kind CHECK (kind IN ('admit_over_major_quota','consider_next_choice','defer_supplement',"
+    "'admit_without_ethnic_bonus','exclude_this_session','keep_despite_inactive'))",
+    "ALTER TABLE admission_review_selection DROP CONSTRAINT ck_admission_review_selection_note_required, "
+    "ADD CONSTRAINT ck_admission_review_selection_note_required CHECK (kind NOT IN ('exclude_this_session','defer_supplement') "
+    "OR note IS NOT NULL)",
+    SQL_FN_SELECTION_GUARD,
+    SQL_FN_MEMBER_GUARD,
+)
 #: Danh mục THCS — mã nội bộ ``NB`` (``thcsnb20261122``; đoàn 3b nối THẲNG sau ``gd2cs20261122``, trước đó sau
 #: ``gd2f20261119``): chỉ mục + CHECK trên ``vn_school`` + sequence. ``test_thcs_danh_muc_migration.py`` dùng ĐÚNG danh sách này.
 GO_THCS_NB = (
@@ -111,7 +161,7 @@ GO_THCS_NB = (
 #: Mọi phần nối SAU C2 (mới tới cũ) — đoàn 3b: danh mục THCS. ``test_gd2c_c2_migration.py`` dựng CSDL "ở ``gd2c20261122``"
 #: bằng ``(*GO_SAU_GD2C_C2, *GO_GD2C_C2)``. ``tests/unit/test_migration_go_sau_phu_du.py`` khoá: mỗi ``GO_SAU_*`` = ghép
 #: ĐÚNG các danh sách gỡ của MỌI revision nối sau nó (migration mới nối sau head mà chưa có danh sách gỡ ⇒ ĐỎ).
-GO_SAU_GD2C_C2 = (*GO_KPIHIST, *GO_S1, *GO_N13_PKIDX, *GO_EMAIL_FOLD, *GO_CRG_REVOKE, *GO_THCS_MAP, *GO_THCS_NB)
+GO_SAU_GD2C_C2 = (*GO_S2_LOCK, *GO_KPIHIST, *GO_S1, *GO_N13_PKIDX, *GO_EMAIL_FOLD, *GO_CRG_REVOKE, *GO_THCS_MAP, *GO_THCS_NB)
 #: Mọi phần nối SAU C1 (mới tới cũ) — ``test_gd2c_c1_migration.py`` dựng CSDL "ở ``gd2b20261121``" bằng
 #: ``(*GO_SAU_GD2C_C1, *GO_GD2C_C1)``.
 GO_SAU_GD2C_C1 = (*GO_SAU_GD2C_C2, *GO_GD2C_C2)

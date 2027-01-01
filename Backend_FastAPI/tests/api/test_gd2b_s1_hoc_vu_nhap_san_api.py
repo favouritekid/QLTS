@@ -55,7 +55,7 @@ pytestmark = pytest.mark.integration
 
 #: Đường E10 — gõ TAY theo phụ lục HĐ4 E10 (không lấy từ router).
 E10 = "/floor-candidates"
-HANH_DONG_NHAP = ["edit_floors", "run_evaluate", "cancel"]
+HANH_DONG_NHAP = ["edit_floors", "run_evaluate", "cancel", "select"]
 SAN_OTO, SAN_DUOC_LT, SAN_KT_LT = "18.25", "5.00", "12.00"
 
 

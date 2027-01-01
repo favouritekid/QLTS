@@ -43,7 +43,7 @@ const BANG: QuotaTableOut = {
       code: "N1",
       name: "Nhóm thử",
       ceiling: 0,
-      usage: { publish_count: 0, approved_count: 0, used: 0 },
+      usage: { publish_count: 0, approved_count: 0, used: 0, held: 0 },
       members: [
         { offering_academic_info_id: 11, offering_id: 1, major_code: "M1", major_name: "Ngành Một", offering_type: "Chính quy", annual_admission_quota: null },
         { offering_academic_info_id: 12, offering_id: 2, major_code: "M2", major_name: "Ngành Hai", offering_type: null, annual_admission_quota: 0 },

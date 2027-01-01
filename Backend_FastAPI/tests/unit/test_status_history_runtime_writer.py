@@ -174,6 +174,17 @@ class TestTransitionWriterContract:
     line 1067). The legacy ``audit_service.log_status_change`` keeps
     firing as a parallel sink; both signals matter."""
 
+    @pytest.fixture(autouse=True)
+    def _chot_doi_trang_thai_cho_phep(self):
+        """``transition`` hỏi CSDL qua chốt ``check_status_transition`` (Quyết định đã ký, em đang giữ chỗ ở lần xét). CSDL ở đây là
+        MagicMock ⇒ chốt được thay bằng AsyncMock "cho phép". Hành vi chốt canh ở tests/api/test_council_decision_profile_gates_api.py và
+        tests/api/test_s2_chan_thao_tac_api.py; nối dây ở tests/unit/test_admission_state_service.py."""
+        with patch(
+            "app.services.council_decision_status_service.check_status_transition",
+            new=AsyncMock(return_value=None),
+        ):
+            yield
+
     @pytest.mark.asyncio
     async def test_transition_inserts_status_history_row(self):
         db = _make_db()

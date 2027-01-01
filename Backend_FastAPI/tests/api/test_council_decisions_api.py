@@ -246,11 +246,12 @@ async def test_tinh_trang_qd_cong_dung_bo_bang_ham_hoi_mot_nguon(client, hs, ad)
         tt = await tq.decision_state(db, pids)
     anh = await read_profiles_by_id(csdl.engine, pids, academic_year=2026)
     for k, p in zip(anh.check_data, pids):
-        assert (k.qd_hieu_luc_id, k.qd_chuoi_id, k.cho_quyet_id, k.dau_appsheet) == (
+        assert (k.qd_hieu_luc_id, k.qd_chuoi_id, k.cho_quyet_id, k.dau_appsheet, k.held_session_id) == (
             tt[p].qd_hieu_luc_id,
             tt[p].qd_chuoi_id,
             tt[p].cho_quyet_id,
             tt[p].dau_appsheet,
+            tt[p].held_session_id,
         ), p
     assert [tt[p].code for p in pids] == [tq.AWAITING_ADMIN, tq.RECHECK_ALLOWED, tq.HAS_EFFECTIVE_DECISION, tq.NO_DECISION, tq.NO_DECISION]
     assert [tt[p].dau_appsheet for p in pids] == [False, False, False, True, False]

@@ -37,6 +37,8 @@ export const REVIEW_REASON_LABEL: Record<string, string> = {
   quota_closed: "Ngành đã đóng tuyển (chỉ tiêu 0)",
   over_major_quota: "Vượt chỉ tiêu ngành",
   tie_at_last_seat: "Bằng điểm ở chỗ cuối",
+  over_session_cap: "Vượt số tối đa của lần xét",
+  tie_at_session_cap: "Bằng điểm ở chỗ cuối của số tối đa",
   tuition_major_mismatch: "Khoản học phí học kỳ 1 gắn ngành khác ngành được xếp",
   ethnic_priority_undetermined: "Chưa xác định được ưu tiên dân tộc",
   reserved_in_other_session: "Đang giữ chỗ ở lần xét khác đã khoá",

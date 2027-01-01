@@ -22,9 +22,15 @@ này" và "Chờ bổ sung" BẮT BUỘC lý do).
 * Cột người dùng ``decided_by_user_id``: khoá ngoại ``user.id`` **RESTRICT** + một dòng ``BLOCK_ACTOR`` ở
   ``app/services/user_deletion_policy.py`` (K4).
 
-Bản cho ``create_all()`` (CSDL test không chạy Alembic). Bản thật: migration ``gd2cs20261122`` chép NGUYÊN câu ``CREATE``;
-``tests/unit/test_gd2c_c2_ddl_lockin.py`` so tên + chữ, ``tests/integration/test_gd2c_c2_migration.py`` so lược đồ thật. Chữ CHECK
-KHÔNG dùng ``%`` và ``::``.
+S2 (migration ``s2lock20261229``) thêm hai loại Admin điều chỉnh (``admin_add`` / ``admin_remove``) và năm loại ``clear_*`` = bỏ câu trả
+lời. Vẫn MỘT chuỗi mỗi em, nhưng mỗi loại thuộc đúng MỘT câu hỏi (:data:`SELECTION_QUESTION_BY_KIND`) và câu trả lời của một câu hỏi là
+dòng mới nhất trong chuỗi thuộc câu hỏi ấy; dòng ấy là ``clear_*`` ⇒ chưa có câu trả lời. ``choice_id`` nới đúng một chỗ: dòng dựa vào
+không có NV được xếp thì ba loại ``admin_add``, ``admit_without_ethnic_bonus``, ``keep_despite_inactive`` phải trỏ một NV dưới sàn của
+chính dòng ấy (hàm trigger thay chữ ở ``admission_review_lock_ddl``).
+
+Bản cho ``create_all()`` (CSDL test không chạy Alembic). Bản thật: migration ``gd2cs20261122`` chép NGUYÊN câu ``CREATE``, phần S2 ở
+migration ``s2lock20261229``; ``tests/unit/test_gd2c_c2_ddl_lockin.py`` + ``test_s2_khoa_ddl_lockin.py`` so tên + chữ,
+``tests/integration/test_gd2c_c2_migration.py`` + ``test_s2_khoa_migration.py`` so lược đồ thật. Chữ CHECK KHÔNG dùng ``%`` và ``::``.
 """
 from sqlalchemy import (
     CheckConstraint,
@@ -49,7 +55,8 @@ SELECTION_ADMIT_WITHOUT_ETHNIC_BONUS = "admit_without_ethnic_bonus"  # xét khô
 SELECTION_EXCLUDE_THIS_SESSION = "exclude_this_session"  # loại khỏi lần này — BẮT BUỘC lý do (owner C6); xử lý cờ đang ngừng (C5)
 SELECTION_KEEP_DESPITE_INACTIVE = "keep_despite_inactive"  # vẫn giữ dù ngành / loại hình đang ngừng (owner C5)
 
-#: Đúng thứ tự hiển thị. MỘT nguồn cho CHECK dưới, schema API và luật dịch vụ.
+#: SÁU loại Ban thư ký gửi lên được, đúng thứ tự hiển thị. MỘT nguồn cho schema API và luật dịch vụ; tập của CHECK là
+#: :data:`SELECTION_KINDS_ALL`.
 SELECTION_KINDS = (
     SELECTION_ADMIT_OVER_MAJOR_QUOTA,
     SELECTION_CONSIDER_NEXT_CHOICE,
@@ -58,23 +65,93 @@ SELECTION_KINDS = (
     SELECTION_EXCLUDE_THIS_SESSION,
     SELECTION_KEEP_DESPITE_INACTIVE,
 )
-#: Owner C6 22-11: hai loại BẮT BUỘC lý do.
-SELECTION_KINDS_REASON_REQUIRED = (SELECTION_DEFER_SUPPLEMENT, SELECTION_EXCLUDE_THIS_SESSION)
-#: Owner C5 22-11: cờ "ngành / loại hình đang ngừng" chỉ được xử lý bằng ĐÚNG hai loại này.
-SELECTION_KINDS_RESOLVING_INACTIVE = (SELECTION_KEEP_DESPITE_INACTIVE, SELECTION_EXCLUDE_THIS_SESSION)
+
+# ── Admin điều chỉnh, và bỏ câu trả lời ──────────────────────────────────────────────────────────────────────────────────
+SELECTION_ADMIN_ADD = "admin_add"  # Admin cho vào — BẮT BUỘC lý do
+SELECTION_ADMIN_REMOVE = "admin_remove"  # Admin loại ra — BẮT BUỘC lý do
+SELECTION_KINDS_ADMIN = (SELECTION_ADMIN_ADD, SELECTION_ADMIN_REMOVE)
+
+SELECTION_CLEAR_SEAT = "clear_seat"
+SELECTION_CLEAR_ETHNIC = "clear_ethnic"
+SELECTION_CLEAR_INACTIVE = "clear_inactive"
+SELECTION_CLEAR_EXCLUDE = "clear_exclude"
+SELECTION_CLEAR_ADMIN = "clear_admin"
+#: Bỏ câu trả lời của một câu hỏi — luôn nối sau dòng cuối của em (CHECK), không bao giờ mở đầu chuỗi.
+SELECTION_KINDS_CLEAR = (
+    SELECTION_CLEAR_SEAT,
+    SELECTION_CLEAR_ETHNIC,
+    SELECTION_CLEAR_INACTIVE,
+    SELECTION_CLEAR_EXCLUDE,
+    SELECTION_CLEAR_ADMIN,
+)
+#: Mười ba loại, ĐÚNG bằng tập của :data:`CHECK_SELECTION_KIND`.
+SELECTION_KINDS_ALL = (*SELECTION_KINDS, *SELECTION_KINDS_ADMIN, *SELECTION_KINDS_CLEAR)
+
+# ── Câu hỏi mà mỗi loại trả lời ──────────────────────────────────────────────────────────────────────────────────────────
+SELECTION_QUESTION_SEAT = "seat"  # chỗ: hết chỉ tiêu, vượt số tối đa, bằng điểm ở chỗ cuối
+SELECTION_QUESTION_ETHNIC = "ethnic"  # ưu tiên dân tộc chưa đủ căn cứ
+SELECTION_QUESTION_INACTIVE = "inactive"  # ngành / loại hình đang ngừng
+SELECTION_QUESTION_EXCLUDE = "exclude"  # Ban thư ký loại khỏi lần này
+SELECTION_QUESTION_ADMIN = "admin"  # Admin điều chỉnh
+SELECTION_QUESTIONS = (
+    SELECTION_QUESTION_SEAT,
+    SELECTION_QUESTION_ETHNIC,
+    SELECTION_QUESTION_INACTIVE,
+    SELECTION_QUESTION_EXCLUDE,
+    SELECTION_QUESTION_ADMIN,
+)
+#: Mỗi loại thuộc ĐÚNG một câu hỏi — phủ cả mười ba loại (có ca khoá so với tập của CHECK).
+SELECTION_QUESTION_BY_KIND = {
+    SELECTION_ADMIT_OVER_MAJOR_QUOTA: SELECTION_QUESTION_SEAT,
+    SELECTION_CONSIDER_NEXT_CHOICE: SELECTION_QUESTION_SEAT,
+    SELECTION_CLEAR_SEAT: SELECTION_QUESTION_SEAT,
+    SELECTION_ADMIT_WITHOUT_ETHNIC_BONUS: SELECTION_QUESTION_ETHNIC,
+    SELECTION_DEFER_SUPPLEMENT: SELECTION_QUESTION_ETHNIC,
+    SELECTION_CLEAR_ETHNIC: SELECTION_QUESTION_ETHNIC,
+    SELECTION_KEEP_DESPITE_INACTIVE: SELECTION_QUESTION_INACTIVE,
+    SELECTION_CLEAR_INACTIVE: SELECTION_QUESTION_INACTIVE,
+    SELECTION_EXCLUDE_THIS_SESSION: SELECTION_QUESTION_EXCLUDE,
+    SELECTION_CLEAR_EXCLUDE: SELECTION_QUESTION_EXCLUDE,
+    SELECTION_ADMIN_ADD: SELECTION_QUESTION_ADMIN,
+    SELECTION_ADMIN_REMOVE: SELECTION_QUESTION_ADMIN,
+    SELECTION_CLEAR_ADMIN: SELECTION_QUESTION_ADMIN,
+}
+#: Loại dùng để bỏ câu trả lời của từng câu hỏi — suy từ bảng trên, không khai lần hai.
+SELECTION_CLEAR_KIND_BY_QUESTION = {SELECTION_QUESTION_BY_KIND[kind]: kind for kind in SELECTION_KINDS_CLEAR}
+
+#: BẮT BUỘC lý do: hai loại của Ban thư ký (owner C6) và hai loại Admin điều chỉnh. Cùng tập với :data:`CHECK_SELECTION_NOTE_REQUIRED`.
+SELECTION_KINDS_REASON_REQUIRED = (
+    SELECTION_DEFER_SUPPLEMENT,
+    SELECTION_EXCLUDE_THIS_SESSION,
+    *SELECTION_KINDS_ADMIN,
+)
 
 # ── Chữ CHECK — MỘT bản; migration chép nguyên (test lock-in so theo tên) ─────────────────────────────────────────────────
+#: Viết bằng ``OR`` / ``<>``, không ``IN``: PostgreSQL in ``IN`` bằng chữ khác sau khi khôi phục từ bản sao lưu, phép so định nghĩa của
+#: migration sẽ báo lệch nhầm. Chữ cũ (sáu loại, hai loại bắt buộc lý do) ở migration ``gd2cs20261122``.
 CHECK_SELECTION_KIND = (
-    "kind IN ('admit_over_major_quota','consider_next_choice','defer_supplement','admit_without_ethnic_bonus',"
-    "'exclude_this_session','keep_despite_inactive')"
+    "kind = 'admit_over_major_quota' OR kind = 'consider_next_choice' OR kind = 'defer_supplement' "
+    "OR kind = 'admit_without_ethnic_bonus' OR kind = 'exclude_this_session' OR kind = 'keep_despite_inactive' "
+    "OR kind = 'admin_add' OR kind = 'admin_remove' "
+    "OR kind = 'clear_seat' OR kind = 'clear_ethnic' OR kind = 'clear_inactive' OR kind = 'clear_exclude' "
+    "OR kind = 'clear_admin'"
 )
 CHECK_SELECTION_ROW_HASH = "based_on_row_hash ~ '^[0-9a-f]{64}$'"
 #: Lý do (nếu có) không được trắng.
 CHECK_SELECTION_NOTE = "note IS NULL OR length(btrim(note)) > 0"
-#: Owner C6: "Loại khỏi lần này" và "Chờ bổ sung" BẮT BUỘC lý do (không trắng — cùng :data:`CHECK_SELECTION_NOTE`).
-CHECK_SELECTION_NOTE_REQUIRED = "kind NOT IN ('exclude_this_session','defer_supplement') OR note IS NOT NULL"
+#: Bốn loại ở :data:`SELECTION_KINDS_REASON_REQUIRED` BẮT BUỘC lý do (không trắng — cùng :data:`CHECK_SELECTION_NOTE`).
+CHECK_SELECTION_NOTE_REQUIRED = (
+    "(kind <> 'exclude_this_session' AND kind <> 'defer_supplement' AND kind <> 'admin_add' AND kind <> 'admin_remove') "
+    "OR note IS NOT NULL"
+)
 #: Dòng thay đứng SAU dòng bị thay (id cấp tăng) ⇒ chuỗi thay thế không có vòng, không tự thay chính mình.
 CHECK_SELECTION_SUPERSEDES_ORDER = "supersedes_id IS NULL OR supersedes_id < id"
+#: ``clear_*`` phải bỏ một dòng có thật ⇒ không bao giờ là gốc chuỗi.
+CHECK_SELECTION_CLEAR_SUPERSEDES = (
+    "(kind <> 'clear_seat' AND kind <> 'clear_ethnic' AND kind <> 'clear_inactive' AND kind <> 'clear_exclude' "
+    "AND kind <> 'clear_admin') "
+    "OR supersedes_id IS NOT NULL"
+)
 
 #: Gốc chuỗi thay thế của một (lần xét, hồ sơ) là DUY NHẤT.
 ROOT_WHERE = "supersedes_id IS NULL"
@@ -103,6 +180,7 @@ class AdmissionReviewSelection(Base):
         CheckConstraint(CHECK_SELECTION_NOTE, name="ck_admission_review_selection_note"),
         CheckConstraint(CHECK_SELECTION_NOTE_REQUIRED, name="ck_admission_review_selection_note_required"),
         CheckConstraint(CHECK_SELECTION_SUPERSEDES_ORDER, name="ck_admission_review_selection_supersedes_order"),
+        CheckConstraint(CHECK_SELECTION_CLEAR_SUPERSEDES, name="ck_admission_review_selection_clear_supersedes"),
         ForeignKeyConstraint(
             ["session_id", "academic_year"],
             ["admission_review_session.id", "admission_review_session.academic_year"],

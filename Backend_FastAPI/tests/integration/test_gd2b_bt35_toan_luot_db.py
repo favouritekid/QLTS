@@ -706,8 +706,8 @@ async def test_bo_dem_moi_hoc_vu_mot_cau_bang_ba_ham_goc(nen):
             assert mot_cau[ai] == await qos.count_by_group(db, group_id=d["nhom"][k])
     # Một em, cả hai cách đếm cùng thấy ở ô tô ⇒ đã dùng 1; Dược không có ai.
     assert mot_cau == {
-        d["ai"]["oto_cd"]: {"publish_count": 1, "approved_count": 1, "used": 1},
-        d["ai"]["duoc_cd"]: {"publish_count": 0, "approved_count": 0, "used": 0},
+        d["ai"]["oto_cd"]: {"publish_count": 1, "approved_count": 1, "used": 1, "held": 0},
+        d["ai"]["duoc_cd"]: {"publish_count": 0, "approved_count": 0, "used": 0, "held": 0},
     }
 
 

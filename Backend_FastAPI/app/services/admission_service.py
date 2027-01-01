@@ -760,6 +760,14 @@ WITHDRAWAL_LINK_STATUSES = (
     "resubmitted", "revision_requested", "waitlisted",
 )
 
+#: Nút tắt THÊM khi hồ sơ đang giữ chỗ ở một lần xét đã khoá: đổi trạng thái (trừ rút) và đổi dữ kiện tính điểm. Duyệt, từ chối đã tắt ở
+#: ``_list_action_flags``, công bố đã tắt theo ``blocks_new_admission``. Cờ chỉ để không bày nút bấm vào là lỗi; tầng chặn là
+#: ``council_decision_status_service``.
+HELD_SEAT_DISABLED_ACTIONS = (
+    "request_revision", "cancel_withdrawal", "admin_rollback",
+    "override_priority_kv", "change_applicable_circular", "verify_priority_object",
+)
+
 
 def _read_decision_state(profile):
     from .council_decision_status_service import read_decision_state
@@ -885,7 +893,8 @@ async def _count_quota_occupying_profiles(
 
     F230 chặng 2b: đếm qua MỘT helper ``quota_occupancy_service.count_by_offering_year``
     = Phần A (hồ sơ chiếm chỗ theo ``lead.offering_id`` + năm như cũ, KHÔNG có dòng
-    Quyết định hiệu lực) + Phần B (dòng Quyết định hiệu lực theo khoá CHỤP ở dòng bộ).
+    Quyết định hiệu lực, KHÔNG đang giữ chỗ) + Phần B (dòng Quyết định hiệu lực theo khoá
+    CHỤP ở dòng bộ) + Phần C (em đang giữ chỗ theo ngành cuối CHỤP ở dòng khoá).
     """
     return await _qos.count_by_offering_year(
         db,
@@ -2161,10 +2170,11 @@ def _list_action_flags(
     """
     status = profile.status
     can_review = status in ("submitted", "resubmitted") and (is_manager or is_admin)
+    decision_state = _read_decision_state(profile)
     return {
-        "approve": can_review and not outstanding_debt_codes,
-        # Lượt I (F230, J1 dòng 12 + E1): không Từ chối em có Quyết định đã ký / dấu AppSheet.
-        "reject": can_review and not _read_decision_state(profile).locks_status,
+        "approve": can_review and not outstanding_debt_codes and not decision_state.holds_seat,
+        # Lượt I (F230, J1 dòng 12 + E1): không Từ chối em có Quyết định đã ký / dấu AppSheet; em đang giữ chỗ cũng không.
+        "reject": can_review and not decision_state.locks_status and not decision_state.holds_seat,
         "claim": can_review and not profile.assigned_reviewer_id,
         "unclaim": bool(profile.assigned_reviewer_id)
         and (profile.assigned_reviewer_id == current_user.id or is_admin),
@@ -3001,6 +3011,8 @@ def _compute_frontend_fields(
     # `has_decision` below so that aggregate flag also collapses to False.
     if _is_dropped:
         permissions = {key: (key == "view") for key in permissions}
+    if decision_state.holds_seat:
+        permissions.update(dict.fromkeys(HELD_SEAT_DISABLED_ACTIONS, False))
     # Code review 2026-05-22 — aggregate `has_decision` flag để FE
     # PipelineSidebar (Step 8 unlock gate) + AdmissionActions (sticky Next
     # gate 7→8) check 1 flag thay vì OR 7 permission flags rời rạc. Nếu
@@ -4099,6 +4111,7 @@ async def _populate_priority_evidence_projections(
                         flags = _priority_evidence_item_flags(
                             doc, policy=viewer_policy, actor_id=current_user.id, in_open_catalog=code in catalog_by_code
                         )
+                        flags["can_mark_paper_submitted"] &= not _read_decision_state(profile).holds_seat
                     except Exception as exc:  # noqa: BLE001 — cờ hỏng ⇒ không nút nào (fail-closed), giữ dòng
                         log.warning(
                             "priority_evidence_item_flags compute failed",
@@ -9296,6 +9309,9 @@ async def upload_priority_evidence_document(
 
     # Guard 1–3: MỘT nguồn với đường ghi nhận bản giấy (GĐ2-0) — ``_priority_evidence_write_guards``.
     await _priority_evidence_write_guards(db, profile, sub_code, verb="upload")
+    from .council_decision_status_service import check_profile_not_held
+
+    await check_profile_not_held(db, profile_id, "upload_priority_evidence")
 
     # File validation (mirror upload_document)
     ALLOWED_CONTENT_TYPES = ["application/pdf", "image/jpeg", "image/png"]
@@ -9646,6 +9662,9 @@ async def mark_priority_evidence_paper_submitted(
     # Các kiểm có câu riêng ở trên đi trước; tới đây chỉ còn phạm vi người bấm ⇒ 404 như IDOR.
     if not priority_evidence_paper_recordable(viewer_policy, has_row=existing is not None):
         raise PermissionDeniedError("Không có quyền ghi nhận minh chứng bản giấy cho hồ sơ này.")
+    from .council_decision_status_service import check_profile_not_held
+
+    await check_profile_not_held(db, profile_id, "mark_priority_evidence_paper")
     now = datetime.now(timezone.utc)
     db.add(
         models.ProfileDocument(
@@ -13327,9 +13346,10 @@ async def _finalize_withdrawn(
 
     F230 (Codex 22-11 A-P4; owner Q4): rút / chốt rút TRẢ chỗ (Phần A của em đang chiếm chỗ; Phần B khi em còn dòng
     Quyết định hiệu lực) ⇒ khoá MỘT lần mọi ô của em (``_qos.lock_quota_for_profiles``) TRƯỚC khi chuyển — chỉ khoá, không
-    cảnh báo. ``locked_years`` (bắt buộc) = khoá năm chia sẻ nơi gọi đã lấy TRƯỚC khi khoá hồ sơ.
+    cảnh báo. ``locked_years`` (bắt buộc) = khoá năm chia sẻ nơi gọi đã lấy TRƯỚC khi khoá hồ sơ. KHÔNG khoá dòng nhóm ngành: đường hoàn
+    tiền tới đây khi đã giữ dòng khách (``_qos.lock_quota_cells``).
     """
-    await _qos.lock_quota_for_profiles(db, locked_years=locked_years, profile_ids=[profile.id])
+    await _qos.lock_quota_for_profiles(db, locked_years=locked_years, profile_ids=[profile.id], lock_groups=False)
     _actor_id: Optional[int] = actor.id if actor else None
     _actor_name: str = (
         (actor.full_name or actor.username) if actor else "Ứng viên (magic-link)"

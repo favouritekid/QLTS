@@ -20,7 +20,12 @@ from sqlalchemy.sql import operators
 from sqlalchemy.sql.elements import BinaryExpression, ColumnClause
 
 from app import models
-from app.models.admission_review import REVIEW_RUN_DONE, REVIEW_SESSION_DRAFT, REVIEW_TAB_AUTO
+from app.models.admission_review import (
+    REVIEW_RUN_DONE,
+    REVIEW_RUN_KIND_EVALUATE,
+    REVIEW_SESSION_DRAFT,
+    REVIEW_TAB_AUTO,
+)
 from app.models.council_document import EFFECTIVE_ROW_CONDITION
 from app.models.vn_locality import commune_kv_pick_order_sql
 from app.models.vn_school import school_kv_pick_order_sql
@@ -436,9 +441,10 @@ async def read_prior_year_profiles(
 async def read_other_draft_latest_runs(
     conn: AsyncConnection, session_id: int, academic_year: int, scope_kind: str
 ) -> List[Any]:
-    """A19 (phụ lục điểm 1), bước 1: run ``done`` MỚI NHẤT của mỗi lần xét nháp KHÁC cùng năm VÀ CÙNG PHẠM VI. Thiếu vế phạm vi thì một lần
-    xét theo danh sách sẽ thêm cờ vào lượt toàn năm đang có (cờ không nằm trong mã băm nên không ai thấy). Mỗi hàng: ``id``,
-    ``academic_year``, ``status``, ``scope_kind`` của LẦN XÉT + ``run_id``, ``rule_version``, ``inputs`` của lượt."""
+    """A19 (phụ lục điểm 1), bước 1: lượt KIỂM ``done`` MỚI NHẤT của mỗi lần xét nháp KHÁC cùng năm VÀ CÙNG PHẠM VI. Thiếu vế phạm vi thì
+    một lần xét theo danh sách sẽ thêm cờ vào lượt toàn năm đang có (cờ không nằm trong mã băm nên không ai thấy). Thiếu vế loại thì lần
+    xét vừa đề xuất trông như không xếp ai: lượt đề xuất không có dòng nào, và không gì báo lỗi. Mỗi hàng: ``id``, ``academic_year``,
+    ``status``, ``scope_kind`` của LẦN XÉT + ``run_id``, ``rule_version``, ``inputs`` của lượt."""
     s, r = models.AdmissionReviewSession, models.AdmissionReviewRun
     return list(
         (
@@ -451,6 +457,7 @@ async def read_other_draft_latest_runs(
                     s.id != int(session_id),
                     s.scope_kind == scope_kind,
                     r.status == REVIEW_RUN_DONE,
+                    r.kind == REVIEW_RUN_KIND_EVALUATE,
                 )
                 .distinct(s.id)
                 .order_by(s.id, r.id.desc())

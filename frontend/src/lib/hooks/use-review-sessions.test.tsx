@@ -15,6 +15,10 @@
  *    mượn dữ liệu khi đổi khoá; và được làm mới cùng E3 / E7 / E8 sau mọi thao tác ghi trên lần xét. Biến thể phá: hook E10 không dùng
  *    `FRESH_ONLY_QUERY_OPTIONS` (rơi về mặc định 5 phút) ⇒ ca E10 (a) / (b) ĐỎ; bỏ dòng E10 ở `refreshAfterReviewWrite` ⇒ 12 ca
  *    ma trận ĐỎ.
+ * 5. S2 — bảng tổng (`outcome`) và số em trên Quyết định cũ (`caps`) theo CÙNG khuôn, và được làm mới sau mọi thao tác ghi trên lần xét; năm
+ *    thao tác ghi mới cũng làm mới tất cả. Chi tiết em đang mở (M2) tải lại sau khi ghi / bỏ lựa chọn, điều chỉnh, nhưng KHÔNG sau khi bỏ
+ *    chính em ấy (tải lại chỉ ra 404). Biến thể phá: đổi `refreshAfterResultChange` thành `refreshAfterReviewWrite` ⇒ 5 ca M2 ĐỎ; thêm M2
+ *    vào `refreshAfterReviewWrite` ⇒ ca "bỏ em" ĐỎ.
  */
 import type { ReactNode } from "react"
 import { QueryClientProvider, type QueryClient, type UseQueryResult } from "@tanstack/react-query"
@@ -35,17 +39,27 @@ import { appLikeQueryClient } from "@/test/review-sessions-render"
 import {
   E9_BANG_DIEM_CHO_CUOI,
   RS,
+  capsGia,
   floorCandidateGia,
   floorCandidatesGia,
   listItemGia,
   luaChonGia,
+  memberDetailGia,
+  outcomeGia,
   pageGia,
   runGia,
   runSummaryGia,
+  sessionDanhSachGia,
   sessionGia,
 } from "@/test/mocks/review-sessions-data"
 
-import { usePutReviewSelection } from "./use-review-selections"
+import { useCorrectRemovalMark, usePutReviewCaps, useReviewCaps, useReviewOutcome } from "./use-review-outcome"
+import {
+  useClearReviewAdjustment,
+  useClearReviewSelection,
+  usePutReviewAdjustment,
+  usePutReviewSelection,
+} from "./use-review-selections"
 
 import {
   isSameRowsQueryOtherPage,
@@ -54,7 +68,9 @@ import {
   useCreateReviewRun,
   useCreateReviewSession,
   usePutReviewFloors,
+  useRemoveReviewMember,
   useReviewFloorCandidates,
+  useReviewMember,
   useReviewRun,
   useReviewRunRows,
   useReviewRuns,
@@ -115,6 +131,18 @@ const CA_DC1: CaDc1[] = [
     than: (c) =>
       floorCandidatesGia({ session_version: c ? 3 : 2, items: [floorCandidateGia({ floor_score: c ? "16.00" : "15.00" })] }),
     dung: () => useReviewFloorCandidates(3),
+  },
+  {
+    ten: "S2 bảng tổng của lần xét",
+    url: `${RS}/3/outcome`,
+    than: (c) => outcomeGia({ run_usable: !c }),
+    dung: () => useReviewOutcome(3),
+  },
+  {
+    ten: "S2 số em trên Quyết định cũ",
+    url: `${RS}/3/caps`,
+    than: (c) => capsGia({ session_version: c ? 3 : 2 }),
+    dung: () => useReviewCaps(3),
   },
 ]
 
@@ -242,7 +270,96 @@ interface CaGhi {
   dung: () => ThaoTac
 }
 
+const BAM = "c".repeat(64)
+const EM = { draftId: "501:seat", profileId: 1001, sent: { runId: 11, rowHash: BAM, lastSelectionId: null } }
+const DIEU_CHINH = { note: "lý do", based_on_run_id: 11, based_on_row_hash: BAM, supersedes_id: null }
+
+/** Bốn thao tác ghi về MỘT em còn trong danh sách ⇒ ngoài lần xét còn tải lại chi tiết em ấy. */
+const CA_GHI_MOT_EM: CaGhi[] = [
+  {
+    // Nhánh anh em (CLAUDE.md §6): ghi lựa chọn của Ban thư ký (C2) cũng là thao tác ghi trên lần xét (đính chính 1 §1).
+    ten: "C2 ghi lựa chọn của Ban thư ký",
+    method: "put",
+    url: `${RS}/3/selections/1001`,
+    theoLanXet: true,
+    thanhCong: () => HttpResponse.json(luaChonGia()),
+    dung: () => {
+      const m = usePutReviewSelection(3)
+      return {
+        goi: () =>
+          m.mutate({
+            ...EM,
+            body: { kind: "consider_next_choice", based_on_row_hash: BAM, supersedes_id: null, note: null },
+          }),
+        xong: m.isSuccess || m.isError,
+      }
+    },
+  },
+  {
+    ten: "S2 bỏ lựa chọn của Ban thư ký",
+    method: "post",
+    url: `${RS}/3/selections/1001/clear`,
+    theoLanXet: true,
+    thanhCong: () => HttpResponse.json(luaChonGia({ id: 2, kind: "clear_seat", supersedes_id: 1 })),
+    dung: () => {
+      const m = useClearReviewSelection(3)
+      return { goi: () => m.mutate({ ...EM, body: { question: "seat", supersedes_id: 1 } }), xong: m.isSuccess || m.isError }
+    },
+  },
+  {
+    ten: "S2 Admin điều chỉnh",
+    method: "put",
+    url: `${RS}/3/adjustments/1001`,
+    theoLanXet: true,
+    thanhCong: () => HttpResponse.json(luaChonGia({ question: "admin", kind: "admin_add", note: "lý do" })),
+    dung: () => {
+      const m = usePutReviewAdjustment(3)
+      return {
+        goi: () => m.mutate({ ...EM, body: { kind: "admin_add", choice_id: 5001, ...DIEU_CHINH } }),
+        xong: m.isSuccess || m.isError,
+      }
+    },
+  },
+  {
+    ten: "S2 Admin bỏ điều chỉnh",
+    method: "post",
+    url: `${RS}/3/adjustments/1001/clear`,
+    theoLanXet: true,
+    thanhCong: () => HttpResponse.json(luaChonGia({ id: 2, question: "admin", kind: "clear_admin", supersedes_id: 1 })),
+    dung: () => {
+      const m = useClearReviewAdjustment(3)
+      return { goi: () => m.mutate({ ...EM, body: { supersedes_id: 1 } }), xong: m.isSuccess || m.isError }
+    },
+  },
+]
+
 const CA_GHI: CaGhi[] = [
+  ...CA_GHI_MOT_EM,
+  {
+    ten: "S2 lưu số em trên Quyết định cũ",
+    method: "put",
+    url: `${RS}/3/caps`,
+    theoLanXet: true,
+    thanhCong: () => HttpResponse.json(capsGia({ session_version: 3 })),
+    dung: () => {
+      const m = usePutReviewCaps(3)
+      return { goi: () => m.mutate({ draftId: 1, body: { version: 2, caps: [], paper_only: [] } }), xong: m.isSuccess || m.isError }
+    },
+  },
+  {
+    ten: "S2 sửa dấu 'đưa nhầm' của em đã bỏ",
+    method: "post",
+    url: `${RS}/3/members/502/removal-mark`,
+    theoLanXet: true,
+    thanhCong: () => HttpResponse.json(sessionDanhSachGia({ version: 3 })),
+    dung: () => {
+      const m = useCorrectRemovalMark(3)
+      return {
+        goi: () => m.mutate({ draftId: 1, memberId: 502, body: { version: 2, as_mistake: true, reason: "lý do" } }),
+        xong: m.isSuccess || m.isError,
+      }
+    },
+  },
   {
     ten: "E1 tạo lần xét",
     method: "post",
@@ -262,7 +379,7 @@ const CA_GHI: CaGhi[] = [
     thanhCong: () => HttpResponse.json(sessionGia({ version: 3 })),
     dung: () => {
       const m = usePutReviewFloors(3)
-      return { goi: () => m.mutate({ version: 2, floors: [] }), xong: m.isSuccess || m.isError }
+      return { goi: () => m.mutate({ draftId: 1, body: { version: 2, floors: [] } }), xong: m.isSuccess || m.isError }
     },
   },
   {
@@ -273,7 +390,7 @@ const CA_GHI: CaGhi[] = [
     thanhCong: () => HttpResponse.json(sessionGia({ status: "cancelled", version: 3, floors: [], available_actions: [] })),
     dung: () => {
       const m = useCancelReviewSession(3)
-      return { goi: () => m.mutate({ version: 2, reason: "lý do" }), xong: m.isSuccess || m.isError }
+      return { goi: () => m.mutate({ draftId: 1, body: { version: 2, reason: "lý do" } }), xong: m.isSuccess || m.isError }
     },
   },
   {
@@ -285,25 +402,6 @@ const CA_GHI: CaGhi[] = [
     dung: () => {
       const m = useCreateReviewRun(3)
       return { goi: () => m.mutate({ kind: "evaluate", session_version: 2 }), xong: m.isSuccess || m.isError }
-    },
-  },
-  {
-    // Nhánh anh em (CLAUDE.md §6): ghi lựa chọn của Ban thư ký (C2) cũng là thao tác ghi trên lần xét (đính chính 1 §1).
-    ten: "C2 ghi lựa chọn của Ban thư ký",
-    method: "put",
-    url: `${RS}/3/selections/1001`,
-    theoLanXet: true,
-    thanhCong: () => HttpResponse.json(luaChonGia()),
-    dung: () => {
-      const m = usePutReviewSelection(3)
-      return {
-        goi: () =>
-          m.mutate({
-            profileId: 1001,
-            body: { kind: "consider_next_choice", based_on_row_hash: "c".repeat(64), supersedes_id: null, note: null },
-          }),
-        xong: m.isSuccess || m.isError,
-      }
     },
   },
 ]
@@ -323,9 +421,9 @@ const KET_QUA: [string, (ca: CaGhi) => Response][] = [
 
 const MA_TRAN = CA_GHI.flatMap((ca) => KET_QUA.map(([kq, tra]) => ({ ten: `${ca.ten} — ${kq}`, ca, tra })))
 
-describe("làm mới E2 / E3 / E7 / E8 / E10 khi thao tác ghi KẾT THÚC, bất kể kết quả", () => {
+describe("làm mới E2 / E3 / E7 / E8 / E10, bảng tổng, số em trên giấy khi thao tác ghi KẾT THÚC, bất kể kết quả", () => {
   it.each(MA_TRAN)("$ten", async ({ ca, tra }) => {
-    const dem = { e2: 0, e3: 0, e7: 0, e8: 0, e10: 0 }
+    const dem = { e2: 0, e3: 0, e7: 0, e8: 0, e10: 0, tong: 0, soGiay: 0 }
     const ghi = ca.method === "put" ? http.put(ca.url, () => tra(ca)) : http.post(ca.url, () => tra(ca))
     server.use(
       ghi,
@@ -349,6 +447,14 @@ describe("làm mới E2 / E3 / E7 / E8 / E10 khi thao tác ghi KẾT THÚC, bấ
         dem.e10 += 1
         return HttpResponse.json(floorCandidatesGia())
       }),
+      http.get(`${RS}/3/outcome`, () => {
+        dem.tong += 1
+        return HttpResponse.json(outcomeGia())
+      }),
+      http.get(`${RS}/3/caps`, () => {
+        dem.soGiay += 1
+        return HttpResponse.json(capsGia())
+      }),
     )
     const qc = appLikeClient()
     const { result, unmount } = renderHook(
@@ -358,6 +464,8 @@ describe("làm mới E2 / E3 / E7 / E8 / E10 khi thao tác ghi KẾT THÚC, bấ
         e7: useReviewRuns(3, { page: 1, page_size: 20 }),
         e8: useReviewRun(3, 11),
         e10: useReviewFloorCandidates(3),
+        tong: useReviewOutcome(3),
+        soGiay: useReviewCaps(3),
         tt: ca.dung(),
       }),
       { wrapper: wrapperFor(qc) },
@@ -366,17 +474,69 @@ describe("làm mới E2 / E3 / E7 / E8 / E10 khi thao tác ghi KẾT THÚC, bấ
       expect(result.current.e2.isSuccess && result.current.e3.isSuccess).toBe(true)
       expect(result.current.e7.isSuccess && result.current.e8.isSuccess).toBe(true)
       expect(result.current.e10.isSuccess).toBe(true)
+      expect(result.current.tong.isSuccess && result.current.soGiay.isSuccess).toBe(true)
     })
-    expect(dem).toEqual({ e2: 1, e3: 1, e7: 1, e8: 1, e10: 1 })
+    expect(dem).toEqual({ e2: 1, e3: 1, e7: 1, e8: 1, e10: 1, tong: 1, soGiay: 1 })
 
     act(() => result.current.tt.goi())
     await waitFor(() => expect(result.current.tt.xong).toBe(true))
     await waitFor(() => expect(dem.e2).toBe(2))
     if (ca.theoLanXet) {
-      await waitFor(() =>
-        expect({ e3: dem.e3, e7: dem.e7, e8: dem.e8, e10: dem.e10 }).toEqual({ e3: 2, e7: 2, e8: 2, e10: 2 }),
-      )
+      await waitFor(() => expect(dem).toEqual({ e2: 2, e3: 2, e7: 2, e8: 2, e10: 2, tong: 2, soGiay: 2 }))
     }
+    unmount()
+  })
+})
+
+describe("S2 — chi tiết em đang mở (M2) sau một thao tác ghi", () => {
+  function dungKhung(tt: () => ThaoTac) {
+    const dem = { e3: 0, m2: 0 }
+    server.use(
+      http.get(`${RS}/3`, () => {
+        dem.e3 += 1
+        return HttpResponse.json(sessionDanhSachGia())
+      }),
+      http.get(`${RS}/3/members/501`, () => {
+        dem.m2 += 1
+        return HttpResponse.json(memberDetailGia())
+      }),
+    )
+    const r = renderHook(() => ({ e3: useReviewSession(3), m2: useReviewMember(3, 501), tt: tt() }), { wrapper: wrapperFor(appLikeClient()) })
+    return { dem, ...r }
+  }
+
+  it.each([...CA_GHI_MOT_EM, ...CA_GHI.filter((ca) => ca.ten.startsWith("E6"))])("$ten ⇒ tải lại", async (ca) => {
+    server.use((ca.method === "put" ? http.put : http.post)(ca.url, () => ca.thanhCong()))
+    const { dem, result, unmount } = dungKhung(ca.dung)
+    await waitFor(() => expect(result.current.e3.isSuccess && result.current.m2.isSuccess).toBe(true))
+    act(() => result.current.tt.goi())
+    await waitFor(() => expect(dem).toEqual({ e3: 2, m2: 2 }))
+    unmount()
+  })
+
+  const useBoEm = (): ThaoTac => {
+    const m = useRemoveReviewMember(3)
+    const lenh = { draftId: "501:remove", memberId: 501, body: { reason: "lý do", version: 2 }, noticeShown: true }
+    return { goi: () => m.mutate(lenh), xong: m.isSuccess || m.isError }
+  }
+
+  it("bỏ em bị từ chối ⇒ em còn trong danh sách nên tải lại", async () => {
+    server.use(http.post(`${RS}/3/members/501/remove`, () => HttpResponse.json({ detail: "x" }, { status: 409 })))
+    const { dem, result, unmount } = dungKhung(useBoEm)
+    await waitFor(() => expect(result.current.e3.isSuccess && result.current.m2.isSuccess).toBe(true))
+    act(() => result.current.tt.goi())
+    await waitFor(() => expect(dem).toEqual({ e3: 2, m2: 2 }))
+    unmount()
+  })
+
+  it("bỏ chính em ấy ⇒ KHÔNG tải lại (em không còn trong danh sách, tải lại chỉ ra 404)", async () => {
+    server.use(http.post(`${RS}/3/members/501/remove`, () => HttpResponse.json(sessionDanhSachGia({ version: 3 }))))
+    const { dem, result, unmount } = dungKhung(useBoEm)
+    await waitFor(() => expect(result.current.e3.isSuccess && result.current.m2.isSuccess).toBe(true))
+    act(() => result.current.tt.goi())
+    await waitFor(() => expect(dem.e3).toBe(2))
+    await waitFor(() => expect(result.current.tt.xong).toBe(true))
+    expect(dem.m2).toBe(1)
     unmount()
   })
 })

@@ -123,6 +123,8 @@ export const thcsMappingApplyResultSchema = z.object({
   skipped_year_profiles: z.number().int().min(0),
   skipped_year_rows: z.number().int().min(0),
   skipped_decision_profiles: z.number().int().min(0),
+  /** Hồ sơ đang giữ chỗ ở một lần xét đã khoá. Máy chủ bản trước không trả khoá này ⇒ vắng, màn không hiện câu. */
+  skipped_held_profiles: z.number().int().min(0).optional(),
   unmapped_rows: z.number().int().min(0),
   unusable_mappings: z.number().int().min(0),
 })

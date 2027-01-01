@@ -17,7 +17,7 @@ import type { QueryClient } from '@tanstack/react-query'
 
 import { userFacingUnavailableDetail } from '@/lib/api/error-codes'
 
-import { PROFILE_VERSION_CONFLICT_ERROR_CODE } from '@/lib/api/error-codes'
+import { PROFILE_HELD_BY_REVIEW_SESSION_ERROR_CODE, PROFILE_VERSION_CONFLICT_ERROR_CODE } from '@/lib/api/error-codes'
 
 // =============================================================================
 // ERROR CODE TAXONOMY
@@ -79,11 +79,15 @@ export interface ApiErrorResponse {
 //
 // Owner 22-11 (công cụ ghép trường THCS câu 1 + câu 409): `PROFILE_VERSION_CONFLICT` — lưu / thao tác trên hồ sơ bằng bản
 // đã cũ (khoá lạc quan `version` lệch) ở MỌI đường của hồ sơ. Câu của máy chủ nói rõ phải tải lại trang.
+//
+// `PROFILE_HELD_BY_REVIEW_SESSION` — em đang giữ chỗ ở một lần xét đã khoá. Câu của máy chủ nêu số lần xét và việc phải làm
+// trước; thay bằng câu chung thì cán bộ không biết phải mở khoá lần xét, cứ bấm lại.
 const USER_FACING_CONFLICT_CODES = new Set<string>([
   'DUPLICATE_RESOURCE',
   'COUNCIL_DECISION_LOCKS_PROFILE',
   'CAU_HINH_DA_DUOC_QUYET_DINH_DUNG',
   PROFILE_VERSION_CONFLICT_ERROR_CODE,
+  PROFILE_HELD_BY_REVIEW_SESSION_ERROR_CODE,
 ])
 
 // =============================================================================

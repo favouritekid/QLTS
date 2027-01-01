@@ -88,8 +88,10 @@ def build_floor_candidates_out(loaded: loader.LoadedFloorCandidates) -> Dict[str
         "academic_year": year,
         "session_version": int(loaded.session_version),
         "session_status": loaded.session_status,
-        # E10 chỉ Admin (``deps.require_review_admin``) ⇒ người gọi luôn quản lý được.
-        "available_actions": session_actions(loaded.session_status, scope_kind=loaded.scope_kind, can_manage=True),
+        # E10 chỉ Admin (``deps.require_review_admin``) ⇒ người gọi luôn quản lý được, và luôn là Ban thư ký.
+        "available_actions": session_actions(
+            loaded.session_status, scope_kind=loaded.scope_kind, can_manage=True, is_secretary=True
+        ),
         "quota_table": dict(loaded.quota_table),
         "items": items,
         "state_counts": state_counts,

@@ -35,7 +35,7 @@ function bang(over: Partial<QuotaTableOut> = {}): QuotaTableOut {
         code: "N1",
         name: "Nhóm thử",
         ceiling: 120,
-        usage: { publish_count: 2, approved_count: 3, used: 4 },
+        usage: { publish_count: 2, approved_count: 3, used: 4, held: 1 },
         members: [
           { offering_academic_info_id: 11, offering_id: 1, major_code: "M1", major_name: "Ngành Một", offering_type: null, annual_admission_quota: null },
           { offering_academic_info_id: 12, offering_id: 2, major_code: "M2", major_name: "Ngành Hai", offering_type: null, annual_admission_quota: 0 },
@@ -95,6 +95,16 @@ describe("QuotaTableView — hiển thị", () => {
     ve(bang())
     expect(screen.getByTestId("da-dung-N1")).toHaveTextContent(/^4$/)
     expect(screen.getByTestId("nhom-N1")).toHaveTextContent(/theo công bố 2/)
+  })
+
+  it("nói trong 'đã dùng' có bao nhiêu chỗ đang giữ — lấy số của máy chủ; không giữ chỗ nào ⇒ không hiện", () => {
+    const { unmount } = ve(bang())
+    expect(screen.getByTestId("dang-giu-N1")).toHaveTextContent("(gồm 1 chỗ đang giữ ở lần xét đã khoá)")
+    unmount()
+    const g = bang().groups[0]
+    ve(bang({ groups: [{ ...g, usage: { ...g.usage, held: 0 } }] }))
+    expect(screen.queryByTestId("dang-giu-N1")).toBeNull()
+    expect(screen.getByTestId("nhom-N1")).not.toHaveTextContent(/đang giữ/)
   })
 
   it("nói vì sao 'đã dùng' lớn hơn cả hai số bên cạnh — một lần cho cả bảng; bảng chưa có nhóm nào ⇒ không hiện", () => {

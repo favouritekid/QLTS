@@ -9,14 +9,18 @@
 * ``profile_id`` CÓ khoá ngoại **RESTRICT** (khác ``admission_review_row``): hồ sơ có tên trong danh sách thì không xoá cứng được —
   mất hồ sơ là mất một em mà không ai hay. Đường xoá hồ sơ nháp báo trước bằng 409
   (``admission_service.delete_profile``).
-* Ghi chỉ khi lần xét đang nháp VÀ là ``list`` — trigger ở ``admission_review_member_ddl.py``.
+* Ghi chỉ khi lần xét đang nháp VÀ là ``list`` — trigger ở ``admission_review_member_ddl.py``; chữ đang chạy của hàm ấy ở
+  ``admission_review_lock_ddl.py``.
+* ``removed_as_mistake`` (S2): dòng đã bỏ vì ĐƯA NHẦM (em không có tên trên Quyết định cũ) ⇒ không tính vào tổng số em. Ghi lúc bỏ, và
+  đính chính được cả hai chiều khi lần xét còn nháp: cột DUY NHẤT còn đổi được của dòng đã bỏ.
 * Hai cột người dùng: khoá ngoại ``user.id`` RESTRICT + ``BLOCK_ACTOR`` ở ``app/services/user_deletion_policy.py``.
 
-Bản cho ``create_all()`` (CSDL test không chạy Alembic). Bản thật: migration ``s1list20261223`` chép NGUYÊN câu ``CREATE``;
-``tests/unit/test_s1_ddl_lockin.py`` so tên + chữ, ``tests/integration/test_s1_migration.py`` so lược đồ thật. Chữ CHECK KHÔNG
-dùng ``%`` và ``::``.
+Bản cho ``create_all()`` (CSDL test không chạy Alembic). Bản thật: migration ``s1list20261223`` chép NGUYÊN câu ``CREATE``, phần S2 ở
+migration ``s2lock20261229``; ``tests/unit/test_s1_ddl_lockin.py`` + ``test_s2_khoa_ddl_lockin.py`` so tên + chữ,
+``tests/integration/test_s1_migration.py`` + ``test_s2_khoa_migration.py`` so lược đồ thật. Chữ CHECK KHÔNG dùng ``%`` và ``::``.
 """
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Column,
     DateTime,
@@ -41,6 +45,8 @@ CHECK_MEMBER_REMOVED = (
     "OR (removed_at IS NOT NULL AND removed_by_user_id IS NOT NULL AND remove_reason IS NOT NULL "
     "AND btrim(remove_reason) <> '')"
 )
+#: Dấu "đưa nhầm" chỉ có ở dòng đã bỏ.
+CHECK_MEMBER_MISTAKE = "removed_as_mistake = false OR removed_at IS NOT NULL"
 #: "Đang có trong danh sách" — vế ``WHERE`` của UNIQUE một phần.
 ACTIVE_MEMBER_WHERE = "removed_at IS NULL"
 
@@ -57,9 +63,12 @@ class AdmissionReviewSessionMember(Base):
     removed_by_user_id = Column(Integer, nullable=True)
     removed_at = Column(DateTime(timezone=True), nullable=True)
     remove_reason = Column(Text, nullable=True)
+    # S2 — đứng CUỐI bảng (migration thêm bằng ALTER TABLE).
+    removed_as_mistake = Column(Boolean, nullable=False, default=False, server_default=text("false"))
 
     __table_args__ = (
         CheckConstraint(CHECK_MEMBER_REMOVED, name="ck_admission_review_session_member_removed"),
+        CheckConstraint(CHECK_MEMBER_MISTAKE, name="ck_admission_review_session_member_mistake"),
         ForeignKeyConstraint(
             ["session_id", "academic_year"],
             ["admission_review_session.id", "admission_review_session.academic_year"],

@@ -98,8 +98,12 @@ export function QuotaTableView({ table, labelOf, onEdit }: Props) {
             </CardTitle>
             <CardDescription className="tabular-nums">
               Trần chỉ tiêu nhóm: <strong>{g.ceiling}</strong> · Đã dùng (số tham khảo):{" "}
-              <strong data-testid={`da-dung-${g.code}`}>{g.usage.used}</strong> — theo công bố {g.usage.publish_count},
-              theo “Phê duyệt” cũ {g.usage.approved_count}. Số chính thức tính lúc khoá lần xét.
+              <strong data-testid={`da-dung-${g.code}`}>{g.usage.used}</strong>
+              {g.usage.held > 0 && (
+                <span data-testid={`dang-giu-${g.code}`}> (gồm {g.usage.held} chỗ đang giữ ở lần xét đã khoá)</span>
+              )}{" "}
+              — theo công bố {g.usage.publish_count}, theo “Phê duyệt” cũ {g.usage.approved_count}. Số chính thức tính lúc
+              khoá lần xét.
             </CardDescription>
           </CardHeader>
           <CardContent>

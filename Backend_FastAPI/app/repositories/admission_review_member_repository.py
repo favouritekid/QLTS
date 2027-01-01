@@ -181,15 +181,84 @@ async def insert_members(
     )
 
 
-async def mark_removed(db: AsyncSession, member_id: int, *, removed_by_user_id: int, reason: str) -> int:
-    """Điền ba cột bỏ của một dòng ĐANG CÓ; trả số dòng đã đổi (0 = dòng không còn ở dạng đang có)."""
+async def mark_removed(
+    db: AsyncSession, member_id: int, *, removed_by_user_id: int, reason: str, as_mistake: bool
+) -> int:
+    """Điền ba cột bỏ và dấu "đưa nhầm" của một dòng ĐANG CÓ; trả số dòng đã đổi (0 = dòng không còn ở dạng đang có)."""
     result = await db.execute(
         update(M)
         .where(M.id == member_id, M.removed_at.is_(None))
-        .values(removed_at=func.now(), removed_by_user_id=int(removed_by_user_id), remove_reason=reason)
+        .values(
+            removed_at=func.now(),
+            removed_by_user_id=int(removed_by_user_id),
+            remove_reason=reason,
+            removed_as_mistake=bool(as_mistake),
+        )
         .execution_options(synchronize_session=False)
     )
     return int(result.rowcount)
+
+
+async def set_removed_as_mistake(db: AsyncSession, member_id: int, as_mistake: bool) -> int:
+    """Sửa dấu "đưa nhầm" của một dòng ĐÃ BỎ; trả số dòng đã đổi. Trigger cấm đổi cột nào khác ở dòng đã bỏ."""
+    result = await db.execute(
+        update(M)
+        .where(M.id == member_id, M.removed_at.is_not(None))
+        .values(removed_as_mistake=bool(as_mistake))
+        .execution_options(synchronize_session=False)
+    )
+    return int(result.rowcount)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Mọi dòng của danh sách, kể cả em đã bỏ (đối chiếu với số trên Quyết định cũ)
+# ---------------------------------------------------------------------------------------------------------------------
+async def member_lines(db: AsyncSession, session_id: int) -> List[Row]:
+    """MỌI dòng của danh sách, sắp ``member_id`` tăng: em đang có, và từng lần bỏ của em đã bỏ (bỏ rồi đưa lại thì một em nhiều dòng). Mỗi
+    hàng: ``member_id``, ``profile_id``, ``full_name`` HIỆN TẠI của em, ``removed_at``, ``removed_by_full_name``, ``remove_reason``,
+    ``removed_as_mistake``."""
+    return list(
+        (
+            await db.execute(
+                select(
+                    M.id.label("member_id"),
+                    M.profile_id,
+                    P.full_name.label("full_name"),
+                    M.removed_at,
+                    U.full_name.label("removed_by_full_name"),
+                    M.remove_reason,
+                    M.removed_as_mistake,
+                )
+                .select_from(M)
+                .join(P, P.id == M.profile_id)
+                .outerjoin(U, U.id == M.removed_by_user_id)
+                .where(M.session_id == session_id)
+                .order_by(M.id)
+            )
+        ).all()
+    )
+
+
+async def choices_of_session_profiles(db: AsyncSession, session_id: int) -> List[Row]:
+    """Nguyện vọng HIỆN TẠI của mọi em từng có trong danh sách, sắp hồ sơ rồi thứ tự nguyện vọng: ``profile_id``, ``display_order``,
+    ``academic_info_id`` (``None`` khi nguyện vọng không còn đường xét). Em không có nguyện vọng nào thì vắng."""
+    choice, path = models.AdmissionProfileChoice, models.AdmissionPath
+    listed = select(M.profile_id).where(M.session_id == session_id)
+    return list(
+        (
+            await db.execute(
+                select(
+                    choice.admission_profile_id.label("profile_id"),
+                    choice.display_order,
+                    path.academic_info_id,
+                )
+                .select_from(choice)
+                .outerjoin(path, path.id == choice.admission_path_id)
+                .where(choice.admission_profile_id.in_(listed))
+                .order_by(choice.admission_profile_id, choice.display_order)
+            )
+        ).all()
+    )
 
 
 # ---------------------------------------------------------------------------------------------------------------------

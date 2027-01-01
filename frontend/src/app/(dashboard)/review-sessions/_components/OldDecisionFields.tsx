@@ -53,6 +53,8 @@ export function OldDecisionFields({
           id={`${idPrefix}-ngay`}
           data-testid={`${idPrefix}-ngay`}
           type="date"
+          // Thiếu `max` thì trình duyệt cho gõ năm tới sáu chữ số, mà ngày như thế không gửi đi được.
+          max="9999-12-31"
           value={signedOn}
           disabled={disabled}
           onChange={(e) => onSignedOnChange(e.target.value)}

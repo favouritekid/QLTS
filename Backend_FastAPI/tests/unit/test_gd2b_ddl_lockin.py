@@ -32,6 +32,27 @@ CHECK_CUA_S1 = {
     "ck_admission_review_session_old_decision_pair",
     "ck_admission_review_session_old_decision_scope",
 }
+#: S2 (``s2lock20261229``) thêm vào bốn bảng — chữ của chúng khoá ở ``tests/unit/test_s2_khoa_ddl_lockin.py``. Gõ TAY, cùng lẽ trên.
+CUA_S2 = {
+    "ck_admission_review_session_locked",
+    "ck_admission_review_session_locked_scope",
+    "ck_admission_review_session_unlocked",
+    "fk_admission_review_session_lock_run",
+    "fk_admission_review_session_locked_by",
+    "fk_admission_review_session_unlocked_by",
+    "ck_admission_review_run_based_on",
+    "uq_admission_review_run_id_session",
+    "fk_admission_review_run_based_on",
+    "ck_admission_review_row_seat_ties",
+    "ck_admission_review_row_decision_source",
+    "ck_admission_review_row_outcome",
+    "ix_admission_review_row_admitted_profile",
+}
+#: Hai CHECK mà S2 THAY CHỮ, giữ tên: migration này vẫn mang chữ dưới đây, và hạ cấp của S2 trả lại đúng nó.
+CHECK_S2_THAY_CHU = {
+    "ck_admission_review_session_status": "status IN ('draft','cancelled')",
+    "ck_admission_review_run_kind": "kind IN ('evaluate')",
+}
 
 
 def _chuan_hoa(sql: str) -> str:
@@ -50,11 +71,9 @@ def _rang_buoc_model():
     ra = {}
     for lop in LOP:
         t = lop.__table__
-        for c in t.constraints:
-            if c.name and c.name not in CHECK_CUA_S1:
+        for c in (*t.constraints, *t.indexes):
+            if c.name and c.name not in CHECK_CUA_S1 | CUA_S2:
                 ra[c.name] = c
-        for i in t.indexes:
-            ra[i.name] = i
     from app.models.offering_admission_round import OfferingAdmissionRound
 
     for c in OfferingAdmissionRound.__table__.constraints:
@@ -172,10 +191,10 @@ def test_ten_rang_buoc_va_chi_muc_model_bang_migration():
 
 def test_chu_check_model_bang_migration():
     nguon = _MIGRATION.read_text(encoding="utf-8")
-    checks = {ten: c for ten, c in _rang_buoc_model().items() if isinstance(c, CheckConstraint)}
-    assert checks
-    for ten, c in checks.items():
-        assert _chuan_hoa(_check_trong_migration(nguon, ten)) == _chuan_hoa(str(c.sqltext)), ten
+    checks = {ten: str(c.sqltext) for ten, c in _rang_buoc_model().items() if isinstance(c, CheckConstraint)}
+    assert set(CHECK_S2_THAY_CHU) < set(checks)
+    for ten, chu in {**checks, **CHECK_S2_THAY_CHU}.items():
+        assert _chuan_hoa(_check_trong_migration(nguon, ten)) == _chuan_hoa(chu), ten
 
 
 def test_unique_va_khoa_ngoai_model_bang_migration():
@@ -232,6 +251,8 @@ def test_cot_nguoi_dung_moi_restrict_va_co_trong_so_phan_loai():
     assert set(tu_model) == {
         ("admission_review_session", "created_by_user_id"),
         ("admission_review_session", "cancelled_by_user_id"),
+        ("admission_review_session", "locked_by_user_id"),  # S2
+        ("admission_review_session", "unlocked_by_user_id"),  # S2
         ("admission_review_floor", "updated_by_user_id"),
         ("admission_review_run", "requested_by_user_id"),
     }
@@ -274,16 +295,21 @@ def test_cot_json_cho_null_luu_none_thanh_sql_null():
 
 def test_cot_khoa_ngoai_ghep_khong_cho_null():
     """``MATCH SIMPLE`` bỏ qua khoá ngoại ghép khi có cột NULL (F257) ⇒ mọi cột của khoá ngoại GHÉP (lần xét → đợt / bảng chỉ tiêu,
-    sàn → lần xét / học vụ) phải NOT NULL — không thì "sàn đúng năm của học vụ" lọt khi một cột trống."""
-    ghep = 0
-    for lop in LOP:
-        for fk in lop.__table__.foreign_key_constraints:
-            if len(fk.columns) < 2:
-                continue
-            ghep += 1
-            for cot in fk.columns:
-                assert not cot.nullable, (lop.__tablename__, fk.name, cot.name)
-    assert ghep == 3
+    sàn → lần xét / học vụ) phải NOT NULL — không thì "sàn đúng năm của học vụ" lọt khi một cột trống.
+
+    Hai khoá ngoại của S2 có một vế được trống vì chỗ trống có nghĩa (lần xét chưa khoá; lượt kiểm không dựa vào lượt nào). Lúc vế ấy phải có
+    mặt thì ``ck_admission_review_session_locked`` / ``ck_admission_review_run_based_on`` đòi, nên không có đường trống mà lọt."""
+    ghep = {
+        fk.name: [cot.name for cot in fk.columns if cot.nullable]
+        for lop in LOP
+        for fk in lop.__table__.foreign_key_constraints
+        if len(fk.columns) > 1
+    }
+    assert {ten: cot for ten, cot in ghep.items() if cot} == {
+        "fk_admission_review_session_lock_run": ["lock_run_id"],
+        "fk_admission_review_run_based_on": ["based_on_run_id"],
+    }
+    assert len(ghep) == 5
 
 
 def test_dot_tuyen_sinh_co_unique_id_nam():

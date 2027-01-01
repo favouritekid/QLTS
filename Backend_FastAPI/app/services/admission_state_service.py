@@ -403,6 +403,8 @@ async def transition(
                                new_status)`` rejects the edge. Wraps
                                the state machine's ``ValueError``
                                with the same message.
+        GroupCeilingExceeded:  Nhóm ngành của em đã hết chỗ (chốt 1d).
+        ServiceError:          Giao dịch chưa khoá đủ ô chỉ tiêu (chốt 1c).
 
     Notes:
         * No ``await db.flush()`` here — caller flushes when ready,
@@ -429,9 +431,18 @@ async def transition(
     #     ``withdrawn`` khi còn dòng Quyết định hiệu lực) đòi giao dịch ĐÃ khoá năm + đủ ô chỉ tiêu của em
     #     (``quota_occupancy_service.lock_years_of_profiles`` / ``lock_quota_for_profiles``). Thiếu ⇒ 500 + log lỗi (lỗi lập
     #     trình) — không để một đường quên khoá lặng lẽ làm mất cảnh báo của văn bản Hội đồng.
-    from .quota_occupancy_service import check_quota_locked_for_transition
+    from .quota_occupancy_service import (
+        check_group_ceiling_for_transition,
+        check_quota_locked_for_transition,
+    )
 
     await check_quota_locked_for_transition(db, profile, profile.status, new_status)
+
+    # 1d. S2 — CHỐT trần nhóm ngành: em từ ngoài vào trạng thái chiếm chỗ mà nhóm của em (năm có bảng chỉ tiêu đã khoá) hết chỗ ⇒
+    #     ``GroupCeilingExceeded`` (400), chưa ghi gì của em. Đặt ở đây, SAU mọi lời xin vượt chỉ tiêu của từng nút, nên một chốt phủ
+    #     cả Phê duyệt đơn / lô, công bố, chuyển chờ và không lời xin vượt nào đi vòng được. Phải sau 1c: phép đếm chỉ có nghĩa khi giao
+    #     dịch đang giữ dòng nhóm. Phê duyệt hàng loạt bọc mỗi em trong một savepoint ⇒ em bị chặn không kéo đổ em khác.
+    await check_group_ceiling_for_transition(db, profile, profile.status, new_status)
 
     # 2. Capture old status BEFORE the write — required for the audit
     #    row and the dispatch payload's ``old_status`` field.

@@ -13,7 +13,7 @@ KHOÁ NĂM CHIA SẺ của mọi năm thao tác có thể chạm (``quota_occupa
 chưa giữ khoá dòng nào; bất biến ở ``app.core.review_year_lock``) → lượt gửi (chỉ ghi nhận) → GỐC CHUỖI
 (:func:`_lock_chain_root`; ghi nhận bổ sung / điều chỉnh: gốc là đầu vào, khoá trước) → văn bản khác của chuỗi (văn bản
 gỡ / văn bản đích) → mục chờ → bộ → hồ sơ (id tăng dần, một câu) → [chặng 2b] dòng chỉ tiêu: ``offering_academic_info``
-→ ``admission_path`` (id tăng dần, MỖI THAO TÁC MỘT LẦN — ``quota_occupancy_service.lock_quota_cells``, THỨ TỰ CHUẨN F259):
+→ ``admission_path`` → nhóm ngành (id tăng dần, MỖI THAO TÁC MỘT LẦN — ``quota_occupancy_service.lock_quota_cells``, THỨ TỰ CHUẨN F259):
 cả bốn thao tác khoá qua ``lock_quota_for_change`` HỢP ô chụp của dòng ghi nhận / thêm / bật lại, ô HIỆN TẠI (Phần A) của em
 mất dòng hiệu lực (C2) và ô MẤT chỗ — ô chụp của dòng tắt / bị bỏ, ô Phần A của em được thêm dòng (C2-1). Phê
 duyệt cũ (hồ sơ → học vụ), Phê duyệt hàng loạt (mọi hồ sơ → mọi học vụ, trước mục đầu) và công bố (hồ sơ → mọi ô của mọi

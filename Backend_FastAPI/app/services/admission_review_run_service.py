@@ -47,13 +47,15 @@ SQL_TRY_RUN_LOCK = text("SELECT pg_try_advisory_xact_lock(CAST(:ns AS integer), 
 
 
 def list_run_inputs(loaded: loader.LoadedRun) -> dict:
-    """Ba khoá ``inputs`` CHỈ có ở lượt của lần xét theo danh sách (lượt toàn năm giữ nguyên JSON cũ ⇒ trả rỗng)."""
+    """Năm khoá ``inputs`` CHỈ có ở lượt của lần xét theo danh sách (lượt toàn năm giữ nguyên JSON cũ ⇒ trả rỗng)."""
     if loaded.scope_kind != REVIEW_SCOPE_LIST:
         return {}
     return {
         "scope_kind": loaded.scope_kind,
         "member_count": len(loaded.member_ids),
         "member_set_sha256": rules.member_set_sha256(loaded.member_ids),
+        "session_caps": rules.session_caps_snapshot(loaded.run.session_caps),
+        "session_caps_unmatched": rules.session_caps_unmatched_snapshot(loaded.run.session_caps_unmatched),
     }
 
 

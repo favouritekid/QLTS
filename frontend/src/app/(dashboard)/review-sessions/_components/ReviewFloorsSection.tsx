@@ -77,27 +77,21 @@ interface Props {
   sessionId: number
   /** `floors` của E3 đang xem (chế độ xem) */
   floors: readonly ReviewFloor[]
-  /** đang soạn VÀ E3 còn trả `edit_floors` — màn cha quyết (theo `available_actions`) */
-  editing: boolean
+  /** E3 còn trả `edit_floors` */
+  canEdit: boolean
   busy: boolean
-  draft: FloorDraft
-  onDraftChange: Dispatch<SetStateAction<FloorDraft>>
-  onCloseEditor: () => void
+  /** `null` = đang xem */
+  draft: FloorDraft | null
+  onDraftChange: Dispatch<SetStateAction<FloorDraft | null>>
 }
 
 /** M3 — thẻ "Điểm sàn": xem (E3) hoặc soạn (E10 + E4). Bản soạn do màn cha giữ (khuôn F01-4). */
-export function ReviewFloorsSection({ sessionId, floors, editing, busy, draft, onDraftChange, onCloseEditor }: Props) {
+export function ReviewFloorsSection({ sessionId, floors, canEdit, busy, draft, onDraftChange }: Props) {
   return (
     <section className="space-y-3 rounded-md border p-4" data-testid="san">
       <h2 className="text-lg font-semibold">{FLOORS_SECTION_TITLE}</h2>
-      {editing ? (
-        <ReviewFloorsEditor
-          sessionId={sessionId}
-          busy={busy}
-          draft={draft}
-          onDraftChange={onDraftChange}
-          onClose={onCloseEditor}
-        />
+      {draft !== null && canEdit ? (
+        <ReviewFloorsEditor sessionId={sessionId} busy={busy} draft={draft} onDraftChange={onDraftChange} />
       ) : (
         <FloorsView floors={floors} />
       )}
