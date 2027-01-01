@@ -120,7 +120,7 @@ async def test_admin_tao_bang_moi_ghi_chi_tieu_nganh_va_doc_lai(client: AsyncCli
     body = r.json()
     assert (body["status"], body["version"]) == ("draft", 1)
     assert [(g["code"], g["ceiling"], len(g["members"])) for g in body["groups"]] == [("N1", 120, 2), ("N2", 40, 1)]
-    assert all(g["usage"] == {"publish_count": 0, "approved_count": 0, "used": 0} for g in body["groups"])
+    assert all(g["usage"] == {"publish_count": 0, "approved_count": 0, "used": 0, "held": 0} for g in body["groups"])
     a, b, c, d = hoc_vu["2026"]
     assert [await _chi_tieu(x) for x in (a, b, c, d)] == [50, 60, 40, None]
     r = await client.get(f"{P}/{NAM}", headers=admin_token_headers)

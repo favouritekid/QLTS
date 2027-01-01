@@ -210,7 +210,7 @@ def t6_profile_load_options() -> list:
 # Statuses that occupy a quota seat. F230 chặng 2b: ĐỊNH NGHĨA MỘT LẦN ở
 # ``quota_occupancy_service`` (module nhẹ, không import admission_service ⇒ hết lý do
 # chép tay vì vòng import); tên cũ trỏ vào CÙNG đối tượng. Hai mức đếm của
-# ``check_choice_admit_capacity`` cũng đi qua helper ấy (Phần A + Phần B).
+# ``check_choice_admit_capacity`` cũng đi qua helper ấy (Phần A + Phần B + Phần C).
 _QUOTA_OCCUPYING_STATUSES: tuple[str, ...] = _qos.OCCUPYING_STATUSES
 
 
@@ -347,7 +347,8 @@ async def check_choice_admit_capacity(
         # academic_info) + (b) legacy single-NV seats (``applied_rules`` path
         # under it, ``uses_choice_engine=FALSE``) — Phần A, chỉ hồ sơ KHÔNG có dòng
         # Quyết định hiệu lực — + Phần B (dòng Quyết định hiệu lực theo
-        # ``academic_info_id`` CHỤP ở dòng bộ). MỘT nguồn: quota_occupancy_service.
+        # ``academic_info_id`` CHỤP ở dòng bộ) + Phần C (em đang giữ chỗ theo ngành cuối
+        # CHỤP ở dòng khoá). MỘT nguồn: quota_occupancy_service.
         annual_count = await _qos.count_by_academic_info(
             db,
             academic_info_id=ai_locked.id,
@@ -379,7 +380,8 @@ async def check_choice_admit_capacity(
     # (a) Multi-NV count via choice rows + (b) legacy single-NV via
     # applied_rules snapshot (``uses_choice_engine=False``) — Phần A, chỉ hồ sơ
     # KHÔNG có dòng Quyết định hiệu lực — + Phần B (dòng Quyết định hiệu lực theo
-    # ``admission_path_id`` CHỤP ở dòng bộ). MỘT nguồn: quota_occupancy_service.
+    # ``admission_path_id`` CHỤP ở dòng bộ) + Phần C (em đang giữ chỗ theo đường xét cuối
+    # CHỤP ở dòng khoá). MỘT nguồn: quota_occupancy_service.
     current_count = await _qos.count_by_path(
         db,
         admission_path_id=path_locked.id,
@@ -1720,10 +1722,11 @@ async def admin_rollback_profile(
             rejector_id=_rej_id,
         )
 
-    # F230 (Codex 22-11 A-P4; owner Q3, Q4): trả về Nháp em đang chiếm chỗ TRẢ chỗ ⇒ khoá ô của em (chỉ khoá, không cảnh báo).
+    # F230 (Codex 22-11 A-P4; owner Q3, Q4): trả về Nháp em đang chiếm chỗ TRẢ chỗ ⇒ khoá ô của em (chỉ khoá, không cảnh báo; trả chỗ
+    # thì không khoá dòng nhóm ngành, lý do ở ``_qos.lock_quota_cells``).
     # Hồ sơ ĐÃ khoá ở ``deps.py`` ⇒ khoá năm chia sẻ bản KHÔNG CHỜ (cấu hình cùng năm đang chạy ⇒ 409 "thử lại").
     quota_years = await _qos.try_lock_years_of_profiles(db, [profile.id])
-    await _qos.lock_quota_for_profiles(db, locked_years=quota_years, profile_ids=[profile.id])
+    await _qos.lock_quota_for_profiles(db, locked_years=quota_years, profile_ids=[profile.id], lock_groups=False)
 
     # Đổi ngành: mở chu kỳ TRƯỚC transition (đọc status GỐC = rolled_back_from để
     # kiểm pre-decision). Set major_change_requested nếu đủ điều kiện; raise nếu

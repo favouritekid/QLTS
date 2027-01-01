@@ -45,6 +45,7 @@ from app.services import council_set_gate_service as set_gate
 from app.services import quota_occupancy_service as qos
 from app.services.admission_choice_engine_service import t6_profile_load_paths
 from app.services.admission_quota_table_service import quota_fingerprint_of
+from app.services.admission_review_member_view import profile_code
 from app.services.admission_review_service import ACTION_RUN_EVALUATE, read_inputs_and_other_drafts, require_session_action
 from app.services.council_candidate_service import _merge_duplicate_rows, _score_add_rules
 from app.services.council_decision_status_service import from_row
@@ -140,12 +141,13 @@ def _profile_check(k: dict, fig: dict, *, duplicate: bool, area: Tuple[Optional[
         dau_appsheet=state.dau_appsheet,
         thieu_ma_ho_so=isinstance(fig.get("ma_ho_so"), str) and not fig["ma_ho_so"].strip(),
         duplicate_reference=duplicate,
+        held_session_id=state.held_session_id,
     )
 
 
 # ── dữ kiện học vụ / sàn / bảng chỉ tiêu — DÙNG CHUNG cho run (:func:`load_run_facts`) và E10 (:func:`load_floor_candidate_facts`) ──
 #: Bộ đếm rỗng — học vụ không có trong kết quả đếm (và E10, vốn không đếm).
-NO_USAGE: Mapping[str, int] = {"publish_count": 0, "approved_count": 0, "used": 0}
+NO_USAGE: Mapping[str, int] = {"publish_count": 0, "approved_count": 0, "used": 0, "held": 0}
 
 
 async def read_floors(conn: AsyncConnection, session_id: int) -> Dict[int, Decimal]:
@@ -216,12 +218,13 @@ def _profiles_query(year: int, scope_kind: str, member_ids: Sequence[int]) -> An
 
 def _check_members_loaded(profiles: Sequence[Any], member_ids: Sequence[int], year: int) -> None:
     """Theo danh sách: em nào trong danh sách cũng phải nạp được (khoá ngoại RESTRICT ⇒ thiếu là dữ liệu hỏng) và còn thuộc năm của
-    lần xét (khoá ngoại không giữ được ⇒ kiểm lại mỗi lượt, 409 kèm SỐ em)."""
+    lần xét (khoá ngoại không giữ được ⇒ kiểm lại mỗi lượt, 409 kèm mã hồ sơ của các em ấy). Mã ghi theo năm của LẦN XÉT, đúng mã mà
+    bảng kiểm đang hiện, để người bấm tìm ra em trong danh sách."""
     if [int(p.id) for p in profiles] != [int(i) for i in member_ids]:
         raise rules.ReviewInputError("Đọc hồ sơ của danh sách thiếu em.")
-    moved = sum(1 for p in profiles if p.academic_year is None or int(p.academic_year) != year)
+    moved = [int(p.id) for p in profiles if p.academic_year is None or int(p.academic_year) != year]
     if moved:
-        raise errors.review_member_year_changed(moved)
+        raise errors.review_member_year_changed([profile_code(year, pid) for pid in moved])
 
 
 async def load_run_facts(
@@ -243,10 +246,12 @@ async def load_run_facts(
         raise errors.review_session_stale(int(s.version))
     year = int(s.academic_year)
     member_ids: List[int] = []
+    caps = review_repo.NO_SESSION_CAPS
     if scope_kind == REVIEW_SCOPE_LIST:
         member_ids = (await review_repo.active_member_ids(conn, [session_id])).get(int(session_id), [])
         if not member_ids:
             raise errors.review_list_empty()
+        caps = (await review_repo.caps_by_session(conn, [session_id])).get(int(session_id), caps)
 
     floors = await read_floors(conn, session_id)
     table = await load_repo.read_quota_table(conn, year)
@@ -460,6 +465,8 @@ async def load_run_facts(
         object_rates=object_rates,
         other_draft_auto_profile_ids=other_auto,
         scope_kind=scope_kind,
+        session_caps=caps.by_academic_info,
+        session_caps_unmatched=caps.by_label,
     )
     return LoadedRun(
         int(session_id), int(s.version), year, run, tuple(facts), quota_table, scope_kind, tuple(member_ids)

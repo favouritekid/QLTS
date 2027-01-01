@@ -7,8 +7,18 @@
  */
 import { AxiosError, AxiosHeaders } from "axios"
 import { describe, expect, it } from "vitest"
+
 import { z } from "zod"
 
+import { RefreshFailure, markSessionKeptAlive } from "@/lib/api/refresh"
+import {
+  NOT_WRITTEN,
+  detachedWriteErrorMessage,
+  reloadState,
+  writeError,
+  type ReadState,
+  type ReloadState,
+} from "@/lib/review-sessions/member-messages"
 import { E4_BAD_MEMBER_BODY } from "@/test/mocks/review-sessions-data"
 
 import {
@@ -17,30 +27,38 @@ import {
   RUN_CONFIG_CHANGED_BANNER,
   RUN_CONFIG_CHANGED_FACT,
   configChangedNotice,
-  BAD_RESPONSE_MESSAGE,
+  BAD_RESPONSE,
   FORBIDDEN_MESSAGE,
   FROZEN_MESSAGE,
   INVALID_MESSAGE,
+  MEMBER_NOT_FOUND_MESSAGE,
+  NETWORK_DOWN,
   RATE_LIMITED_MESSAGE,
-  READ_NETWORK_MESSAGE,
+  REVIEW_KNOWN_ERROR_CODES,
+  REVIEW_KNOWN_REASON_CODES,
+  ROW_NOT_FOUND_MESSAGE,
   RUN_NOT_FOUND_MESSAGE,
-  SERVER_ERROR_MESSAGE,
+  RUN_NOT_STARTED,
+  SERVER_FAILED,
   SESSION_NOT_FOUND_MESSAGE,
+  SESSION_NOT_RENEWED_MESSAGE,
   UNAUTHORIZED_MESSAGE,
-  WRITE_UNCERTAIN_MESSAGE,
   describeReviewSessionError,
   durationLabel,
   feeGateModeLabel,
+  isAccessLost,
   knownSessionActions,
   loadedAtLabel,
   quotaTableHref,
   roundStateLabel,
   runFailedMessage,
   runRunningFor,
+  runSubmitErrorMessage,
   runWarningLabel,
   sessionStatusLabel,
   tabCountEntries,
   userRef,
+  writeUncertainMessage,
   type ReviewErrorKind,
 } from "./messages"
 
@@ -107,6 +125,14 @@ const BANG_HD4_5: Dong[] = [
     kind: "known",
     message: "Có học vụ không thuộc năm 2026 (không tồn tại, đã xoá, hoặc khác năm).",
   },
+  // S2 — mã 400 dùng chung `VALIDATION_ERROR` ⇒ nhận theo `reason_code`.
+  ...["review_cap_duplicate", "review_cap_bad_member", "member_mark_unchanged", "selection_kind_not_applicable", "admin_add_in_force",
+    "adjustment_not_needed", "adjustment_hard_limit", "selection_reason_required", "based_on_run_id_required"].map((ma): Dong => ({
+    ten: `400 ${ma} (S2)`,
+    loi: loi(400, { reason_code: ma, detail: D(ma), error_code: "VALIDATION_ERROR" }),
+    kind: "known",
+    message: D(ma),
+  })),
   { ten: "401", loi: loi(401, { detail: "Not authenticated" }), kind: "unauthorized", message: UNAUTHORIZED_MESSAGE },
   {
     ten: "403 PERMISSION_DENIED (câu Casbin tiếng Anh KHÔNG hiện)",
@@ -114,6 +140,15 @@ const BANG_HD4_5: Dong[] = [
     kind: "forbidden",
     message: FORBIDDEN_MESSAGE,
   },
+  // Cùng mã HTTP với hết quyền, nhưng là chuyện của phiên.
+  ...["CSRF_TOKEN_MISSING", "CSRF_HEADER_MISSING", "CSRF_TOKEN_INVALID", "CSRF_ORIGIN_INVALID", "CSRF_REFERER_INVALID"].map(
+    (ma): Dong => ({
+      ten: `403 ${ma}`,
+      loi: loi(403, { detail: "CSRF validation failed", error_code: ma }),
+      kind: "unauthorized",
+      message: SESSION_NOT_RENEWED_MESSAGE,
+    }),
+  ),
   {
     ten: "404 review_session_not_found",
     loi: loi(404, { reason_code: "review_session_not_found", detail: D("404"), error_code: "RESOURCE_NOT_FOUND" }),
@@ -126,6 +161,27 @@ const BANG_HD4_5: Dong[] = [
     kind: "not_found",
     message: RUN_NOT_FOUND_MESSAGE,
   },
+  {
+    ten: "404 review_member_not_found (S1)",
+    loi: loi(404, { reason_code: "review_member_not_found", detail: D("404"), error_code: "RESOURCE_NOT_FOUND" }),
+    kind: "not_found",
+    message: MEMBER_NOT_FOUND_MESSAGE,
+  },
+  {
+    ten: "404 selection_row_not_found (S2 — em không có trong lượt kiểm mới nhất, lần xét vẫn còn)",
+    loi: loi(404, { reason_code: "selection_row_not_found", detail: D("404"), error_code: "RESOURCE_NOT_FOUND" }),
+    kind: "not_found",
+    message: ROW_NOT_FOUND_MESSAGE,
+  },
+  // S2 — mã 409 KHÔNG mở đầu bằng `REVIEW_`: thiếu ở bộ nhận diện thì người bấm chỉ thấy "Có lỗi (mã: …)".
+  ...["SELECTION_STALE", "SELECTION_CHANGED", "SELECTION_RUN_RULE_OUTDATED", "RUN_INPUT_OUTDATED", "MEMBER_MARK_NOT_LATEST"].map(
+    (ma): Dong => ({
+      ten: `409 ${ma} (S2)`,
+      loi: loi(409, { reason_code: ma.toLowerCase(), detail: D(ma), error_code: ma }),
+      kind: "known",
+      message: D(ma),
+    }),
+  ),
   {
     ten: "409 REVIEW_QUOTA_TABLE_MISSING",
     loi: loi(409, { reason_code: "review_quota_table_missing", academic_year: 2027, detail: D("thiếu bảng"), error_code: "REVIEW_QUOTA_TABLE_MISSING" }),
@@ -198,6 +254,12 @@ const BANG_HD4_5: Dong[] = [
     message: D("mức ưu tiên"),
   },
   {
+    ten: "503 mã người dùng đọc được của toast chung (S2 — một nguồn với `handleApiError`)",
+    loi: loi(503, { detail: D("nhật ký"), error_code: "AUDIT_TRAIL_UNAVAILABLE" }),
+    kind: "known",
+    message: D("nhật ký"),
+  },
+  {
     ten: "503 đóng băng tầng ứng dụng (khoá `code`, không error_code)",
     loi: loi(503, { detail: "Admission frozen", code: "ADMISSION_FROZEN", frozen_prefix: "/api/admission-config" }),
     kind: "frozen",
@@ -213,7 +275,13 @@ const BANG_HD4_5: Dong[] = [
     ten: "500 INTERNAL_ERROR",
     loi: loi(500, { detail: "Internal server error", error_code: "INTERNAL_ERROR" }),
     kind: "server",
-    message: SERVER_ERROR_MESSAGE,
+    message: writeUncertainMessage(SERVER_FAILED),
+  },
+  {
+    ten: "503 không mã nào đã biết",
+    loi: loi(503, "<html>unavailable</html>"),
+    kind: "server",
+    message: writeUncertainMessage(SERVER_FAILED),
   },
 ]
 
@@ -262,37 +330,123 @@ describe("thiết kế §5 — bảng lỗi chung, mỗi dòng HĐ4 §5 một ca
   })
 })
 
-describe("thiết kế §5 — mất kết nối / 502 / 504: route GHI ⇒ 'chưa rõ đã ghi', route ĐỌC ⇒ câu đọc", () => {
-  it.each([
-    ["mất kết nối", matKetNoi()],
-    ["502", loi(502, "<html>bad gateway</html>")],
-    ["504", loi(504, "<html>timeout</html>")],
-  ])("%s ở route ghi ⇒ uncertain", (_ten, e) => {
+/** Hỏng mà không có câu nào của máy chủ: [tên, lỗi, loại khi đọc, loại khi ghi, điều đã hỏng]. */
+const HONG: [string, unknown, ReviewErrorKind, ReviewErrorKind, string][] = [
+  ["mất kết nối", matKetNoi(), "network", "uncertain", NETWORK_DOWN],
+  ["502", loi(502, "<html>bad gateway</html>"), "network", "uncertain", NETWORK_DOWN],
+  ["504", loi(504, "<html>timeout</html>"), "network", "uncertain", NETWORK_DOWN],
+  ["500", loi(500, { error_code: "INTERNAL_ERROR" }), "server", "server", SERVER_FAILED],
+  ["503 không mã", loi(503, ""), "server", "server", SERVER_FAILED],
+  // Phản hồi 2xx sai hợp đồng: không nhận nhầm là mất kết nối.
+  ["không phải lỗi HTTP (Zod)", z.object({ a: z.string() }).safeParse({ a: 1 }).error, "bad_response", "bad_response", BAD_RESPONSE],
+]
+
+describe("thiết kế §5 — hỏng mà không rõ máy chủ làm tới đâu", () => {
+  it.each(HONG)("%s ở route GHI ⇒ chưa rõ đã ghi, xem lại số liệu trước khi bấm", (_ten, e, _doc, kind, what) => {
     const v = describeReviewSessionError(e, "write")
-    expect(v.kind).toBe("uncertain")
-    expect(v.message).toBe(WRITE_UNCERTAIN_MESSAGE)
+    expect([v.kind, v.outcomeUnknown, v.fact]).toEqual([kind, true, "Chưa rõ thao tác vừa rồi đã ghi hay chưa."])
+    expect(v.message).toBe(
+      `${what}. Chưa rõ thao tác vừa rồi đã ghi hay chưa. Trang tự tải lại số liệu, xem lại trước khi bấm lần nữa.`,
+    )
   })
 
-  it.each([
-    ["mất kết nối", matKetNoi()],
-    ["504", loi(504, "")],
-  ])("%s ở route đọc ⇒ network", (_ten, e) => {
+  it.each(HONG)("%s ở route ĐỌC ⇒ bảo bấm đúng nút đọc lại của chỗ ấy", (_ten, e, kind, _ghi, what) => {
+    const last = what === BAD_RESPONSE ? "; nếu vẫn lỗi, báo quản trị hệ thống" : ""
     const v = describeReviewSessionError(e, "read")
-    expect(v.kind).toBe("network")
-    expect(v.message).toBe(READ_NETWORK_MESSAGE)
+    expect([v.kind, v.outcomeUnknown, v.fact]).toEqual([kind, undefined, `${what}.`])
+    expect(v.message).toBe(`${what} — bấm "Tải lại" để thử lại${last}.`)
+    expect(describeReviewSessionError(e, "read", "Xem trước").message).toBe(`${what} — bấm "Xem trước" để thử lại${last}.`)
+    expect(describeReviewSessionError(e, "read", null).message).toBe(`${what} — thử lại sau ít phút${last}.`)
+  })
+})
+
+describe("phiên chưa gia hạn được mà ứng dụng vẫn giữ phiên", () => {
+  it.each<[string, unknown]>([
+    ["401", markSessionKeptAlive(loi(401, { detail: "Not authenticated" }))],
+    ["403 thiếu dấu chống giả mạo, làm mới phiên hỏng", markSessionKeptAlive(new RefreshFailure({ kind: "ambiguous", reason: "network" }))],
+  ])("%s ⇒ bảo chờ rồi thử lại, không bảo đăng nhập lại; lệnh ghi thì chắc chắn chưa ghi", (_ten, e) => {
+    for (const op of ["read", "write"] as const) {
+      const v = describeReviewSessionError(e, op)
+      expect([v.kind, v.message, v.fact, v.outcomeUnknown]).toEqual([
+        "unauthorized",
+        "Chưa gia hạn được phiên đăng nhập — chờ ít phút rồi thử lại.",
+        "Chưa gia hạn được phiên đăng nhập.",
+        undefined,
+      ])
+    }
   })
 
-  it("lỗi KHÔNG phải HTTP (phản hồi 2xx sai hợp đồng — Zod) ⇒ câu riêng, không nhận nhầm là mất kết nối", () => {
-    const zodErr = z.object({ a: z.string() }).safeParse({ a: 1 }).error
-    const v = describeReviewSessionError(zodErr, "write")
-    expect(v.kind).toBe("bad_response")
-    expect(v.message).toBe(BAD_RESPONSE_MESSAGE)
+  it("yêu cầu của phiên cũ mất kết nối (cũng mang cờ giữ phiên) ⇒ lệnh ghi vẫn là chưa rõ", () => {
+    const v = describeReviewSessionError(markSessionKeptAlive(matKetNoi()), "write")
+    expect([v.kind, v.outcomeUnknown]).toEqual(["uncertain", true])
+  })
+})
+
+describe("mất quyền xem ⇒ màn dọn bản đang soạn", () => {
+  it.each<[string, AxiosError, boolean]>([
+    ["403 hết quyền", loi(403, { error_code: "PERMISSION_DENIED" }), true],
+    ["404", loi(404, {}), true],
+    ["403 dấu chống giả mạo", loi(403, { error_code: "CSRF_TOKEN_INVALID" }), false],
+    ["401", loi(401, {}), false],
+    ["429", loi(429, {}), false],
+    ["mất kết nối", matKetNoi(), false],
+  ])("%s ⇒ %s", (_ten, e, mat) => {
+    expect(isAccessLost(describeReviewSessionError(e))).toBe(mat)
+  })
+})
+
+describe("câu từ chối khi không còn nút để bấm lại", () => {
+  /** câu của máy chủ, cố ý mang đủ kiểu lời dặn */
+  const DAN = "Câu máy chủ — tải lại, kiểm lại, chọn lại rồi bấm lại."
+  const LOI: [string, unknown][] = [
+    ...[...REVIEW_KNOWN_ERROR_CODES, "REVIEW_MA_MOI", "MA_LA"].map((ma): [string, unknown] => [ma, loi(409, { error_code: ma, detail: DAN })]),
+    ...[...REVIEW_KNOWN_REASON_CODES, "ma_la"].flatMap((ma): [string, unknown][] => [
+      [`400 ${ma}`, loi(400, { error_code: "VALIDATION_ERROR", reason_code: ma, detail: DAN })],
+      [`404 ${ma}`, loi(404, { error_code: "RESOURCE_NOT_FOUND", reason_code: ma, detail: DAN })],
+    ]),
+    ["503 câu cho người dùng", loi(503, { error_code: "AUDIT_TRAIL_UNAVAILABLE", detail: DAN })],
+    ["đóng băng", loi(503, { code: "ADMISSION_FROZEN", detail: DAN })],
+    ...[401, 403, 404, 422, 429].map((ma): [string, unknown] => [String(ma), loi(ma, { detail: DAN })]),
+    ["403 dấu chống giả mạo", loi(403, { error_code: "CSRF_TOKEN_INVALID", detail: DAN })],
+    ["404 em không có trong lượt kiểm", loi(404, { reason_code: "selection_row_not_found", detail: DAN })],
+    ...HONG.map(([ten, e]): [string, unknown] => [ten, e]),
+  ]
+
+  it.each(LOI)("%s ⇒ chỉ nêu điều đã xảy ra", (_ten, e) => {
+    const { view } = writeError(e)
+    for (const state of ["loading", "loaded", "failed"] satisfies ReloadState[]) {
+      const cau = detachedWriteErrorMessage(view, state)
+      expect(cau).not.toMatch(/máy chủ —|tải lại|kiểm lại|chọn lại|bấm|thử lại|đăng nhập lại|xem lại|chọn lần nữa/i)
+      if (view.outcomeUnknown) expect(cau).not.toContain(NOT_WRITTEN)
+    }
+    // Đã tải bản mới: phải nói thẳng đã ghi hay chưa.
+    const xong = detachedWriteErrorMessage(view, "loaded")
+    expect(xong.startsWith(view.outcomeUnknown ? "Chưa rõ thao tác vừa rồi đã ghi hay chưa." : NOT_WRITTEN)).toBe(true)
+  })
+
+  it("lý do do giao diện viết thì vẫn nói ra", () => {
+    const cau = (e: unknown) => detachedWriteErrorMessage(writeError(e).view, "loaded")
+    expect(cau(loi(403, {}))).toBe(`${NOT_WRITTEN} ${FORBIDDEN_MESSAGE}`)
+    expect(cau(loi(429, {}))).toBe(`${NOT_WRITTEN} Thao tác quá nhiều trong thời gian ngắn.`)
+    expect(cau(loi(401, {}))).toBe(`${NOT_WRITTEN} Phiên đăng nhập đã hết hạn.`)
+    expect(cau(loi(403, { error_code: "CSRF_TOKEN_INVALID" }))).toBe(`${NOT_WRITTEN} Chưa gia hạn được phiên đăng nhập.`)
+    expect(cau(loi(404, { reason_code: "selection_row_not_found" }))).toBe(
+      `${NOT_WRITTEN} Hồ sơ không có trong lượt kiểm hồ sơ mới nhất của lần xét này.`,
+    )
+    expect(cau(loi(409, { error_code: "RUN_INPUT_OUTDATED", detail: DAN }))).toBe(NOT_WRITTEN)
+  })
+
+  it("lần bấm kiểm hồ sơ: chưa rõ kết quả thì không được nói là không chạy được", () => {
+    const cau = (e: unknown) => runSubmitErrorMessage(describeReviewSessionError(e, "write"), null)
+    expect(cau(loi(500, {}))).toBe("Chưa rõ thao tác vừa rồi đã ghi hay chưa.")
+    expect(cau(loi(409, { error_code: "REVIEW_QUOTA_TABLE_MISSING", detail: DAN }))).toBe(RUN_NOT_STARTED)
   })
 })
 
 describe("nhãn — giá trị lạ hiện chữ máy chủ / bị bỏ qua (HĐ4 §1.8)", () => {
   it("trạng thái lần xét: biết ⇒ nhãn Phụ lục A; lạ ⇒ nguyên chữ máy chủ", () => {
     expect(sessionStatusLabel("draft")).toBe("Nháp")
+    expect(sessionStatusLabel("locked")).toBe("Đã khoá")
     expect(sessionStatusLabel("cancelled")).toBe("Đã huỷ")
     expect(sessionStatusLabel("trang_thai_moi")).toBe("trang_thai_moi")
   })
@@ -371,6 +525,7 @@ describe("configChangedNotice — mục 43", () => {
     ["cờ tắt", { status: "draft", available_actions: ["run_evaluate"] }, false, null],
     ["đã huỷ (cờ bật oan khi huỷ)", { status: "cancelled", available_actions: [] }, true, null],
     ["đã huỷ dù máy chủ vẫn trả run_evaluate", { status: "cancelled", available_actions: ["run_evaluate"] }, true, null],
+    ["đã khoá: cờ vẫn nói, chỉ nêu sự thật", { status: "locked", available_actions: ["run_evaluate"] }, true, "fact"],
     ["nháp + run_evaluate", { status: "draft", available_actions: ["edit_floors", "run_evaluate"] }, true, "act"],
     ["nháp, không run_evaluate", { status: "draft", available_actions: ["cancel"] }, true, "fact"],
     ["danh sách còn em", { status: "draft", available_actions: ["run_evaluate"], member_count: 1 }, true, "act"],
@@ -397,5 +552,19 @@ describe("configChangedNotice — mục 43", () => {
     )
     expect(CONFIG_CHANGED_FACT).toBe("Điểm sàn hoặc bảng chỉ tiêu đã đổi sau lượt kiểm gần nhất — kết quả đang xem có thể không còn đúng.")
     expect(RUN_CONFIG_CHANGED_FACT).toBe("Điểm sàn hoặc bảng chỉ tiêu đã đổi sau lượt kiểm này — kết quả đang xem có thể không còn đúng.")
+  })
+})
+
+describe("tình trạng bản mới sau một lần ghi bị từ chối", () => {
+  const doc = (over: Partial<ReadState> = {}): ReadState => ({ isFetching: false, isError: false, dataUpdatedAt: 2000, ...over })
+
+  it.each([
+    ["đang tải", doc({ isFetching: true }), "loading"],
+    ["tải hỏng", doc({ isError: true }), "failed"],
+    ["đọc xong sau lúc lỗi", doc(), "loaded"],
+    // vd mất mạng: lượt tải lại bị hoãn, không đang chạy, không lỗi, dữ liệu vẫn là bản trước lỗi
+    ["chỉ có bản đọc xong trước lúc lỗi", doc({ dataUpdatedAt: 999 }), "failed"],
+  ])("%s", (_ten, read, mong) => {
+    expect(reloadState(read, 1000)).toBe(mong)
   })
 })

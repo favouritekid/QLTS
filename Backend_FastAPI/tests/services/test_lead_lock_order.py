@@ -505,7 +505,8 @@ async def test_sua_lead_khong_ghi_sang_ho_so_thi_khong_cho_ho_so(
     db, hai_ho_so_nguoc, admin_user, ly_do
 ):
     """Không ghi gì sang hồ sơ thì không phải chờ người đang xét hồ sơ: không gửi họ tên, gửi lại
-    nguyên họ tên đang lưu, gửi từ bản cũ (bị từ chối ngay), hoặc hồ sơ đã rút."""
+    nguyên họ tên đang lưu, gửi từ bản cũ (bị từ chối ngay), hoặc hồ sơ đã rút. Riêng đổi HỌ TÊN thì
+    giữ mọi hồ sơ bất kể trạng thái để hỏi "có đang giữ chỗ không", nên ca hồ sơ đã rút đổi số điện thoại."""
     nho, _, ho_so = hai_ho_so_nguoc
     ten_cu, phien_ban = (await db.execute(
         select(models.Lead.full_name, models.Lead.version).where(models.Lead.id == nho)
@@ -520,6 +521,7 @@ async def test_sua_lead_khong_ghi_sang_ho_so_thi_khong_cho_ho_so(
     elif ly_do == "form_cu":
         truong["version"] = phien_ban + 1
     else:
+        truong = {"phone": "0987654321", "location": "Nơi ở mới"}
         (await db.get(models.AdmissionProfile, ho_so[1])).status = "withdrawn"
     await db.commit()
 
@@ -619,9 +621,10 @@ async def test_ho_so_ve_nhap_sau_khi_da_giu_lead_thi_khong_ghi_vao_no(
     db, hai_ho_so_nguoc, admin_user
 ):
     """Hồ sơ bị từ chối được trả về nháp lúc lượt sửa đã giữ lead, rồi có người xét ngay. Lượt sửa
-    chưa giữ hồ sơ ấy nên không được ghi vào: ghi là giữ lead mà đứng chờ hồ sơ."""
+    chưa giữ hồ sơ ấy nên không được ghi vào: ghi là giữ lead mà đứng chờ hồ sơ. Đổi số điện thoại, vì đổi
+    họ tên thì lượt sửa giữ mọi hồ sơ từ đầu, không ai trả về nháp chen vào được."""
     nho, _, ho_so = hai_ho_so_nguoc
-    ma_ve_nhap = await _them_ho_so_nam_truoc(db, nho, status="rejected", full_name="Tên Lúc Bị Từ Chối")
+    ma_ve_nhap = await _them_ho_so_nam_truoc(db, nho, status="rejected", phone="0911222333")
     await db.commit()
     kiem_that = lead_profile_sync.check_lead_identity_update_allowed
 
@@ -638,14 +641,14 @@ async def test_ho_so_ve_nhap_sau_khi_da_giu_lead_thi_khong_ghi_vao_no(
             "app.services.lead_profile_sync.check_lead_identity_update_allowed", tra_ve_nhap_roi_moi_kiem
         ):
             await asyncio.wait_for(
-                chay(_sua_lead_roi_luu(sua, nho, admin_user, full_name="Họ Tên Mới")), 20
+                chay(_sua_lead_roi_luu(sua, nho, admin_user, phone="0987654321")), 20
             )
 
-    ten = dict((await db.execute(
-        select(models.AdmissionProfile.id, models.AdmissionProfile.full_name)
+    so = dict((await db.execute(
+        select(models.AdmissionProfile.id, models.AdmissionProfile.phone)
         .where(models.AdmissionProfile.lead_id == nho)
     )).tuples().all())
-    assert ten == {ho_so[1]: "Họ Tên Mới", ma_ve_nhap: "Tên Lúc Bị Từ Chối"}
+    assert so == {ho_so[1]: "0987654321", ma_ve_nhap: "0911222333"}
 
 
 async def test_sua_lead_ghi_sang_ho_so_theo_gia_tri_doc_duoi_khoa(db, hai_ho_so_nguoc, admin_user):

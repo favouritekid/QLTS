@@ -24,6 +24,9 @@ Note: chiều Profile → Lead nay đi qua ``sync_lead_from_profile`` với Đ�
 guard (identity-lock + terminal-lock + normalize/validate phone + phone2≠phone +
 phone/email conflict + identity-registry + version + audit). "Sync (guard)".
 
+Khách có hồ sơ đang giữ chỗ ở một lần xét đã khoá thì HỌ TÊN ở lead không đổi được, hồ sơ ở
+trạng thái nào cũng vậy (``settle_held_full_name``); điện thoại, email vẫn theo bảng trên.
+
 Why Conditional Sync?
 ---------------------
 1. EDITABLE PHASE (draft/submitted):
@@ -54,6 +57,7 @@ Usage:
 - Profile → Lead: Called from admission_service.py after update_profile()
 """
 
+import unicodedata
 from typing import Collection, Dict, Optional, List, Tuple, Set
 import structlog
 from sqlalchemy import inspect, select
@@ -62,6 +66,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import models
 from ..utils.exceptions import BusinessRuleViolation, DuplicateResourceError, ValidationError
 from ..utils.phone_helpers import normalize_vietnam_phone, validate_vietnam_phone
+from .council_decision_status_service import held_seat_error
+from .quota_occupancy_service import sessions_holding
 
 log = structlog.get_logger(__name__)
 
@@ -202,28 +208,70 @@ async def check_lead_identity_update_allowed(
 
 
 # =============================================================================
+# FULL NAME OF A LEAD WHOSE PROFILE HOLDS A SEAT IN A LOCKED REVIEW SESSION
+# =============================================================================
+
+HELD_FULL_NAME_MESSAGE = (
+    "Khách có hồ sơ đang giữ chỗ ở lần xét %s nên chưa đổi được họ tên: Quyết định sẽ in họ tên này. Muốn đổi thì mở khoá lần xét "
+    "ấy trước. Các ô khác vẫn lưu được."
+)
+
+
+def normalize_full_name(value: Optional[str]) -> str:
+    """Dạng để SO hai họ tên, không phải dạng để lưu: NFC, bỏ dấu cách hai đầu, gộp dấu cách liền nhau; giữ nguyên hoa thường."""
+    return " ".join(unicodedata.normalize("NFC", value or "").split())
+
+
+async def settle_held_full_name(
+    db: AsyncSession, lead: models.Lead, update_data: dict, profile_ids: Collection[int]
+) -> None:
+    """Chốt họ tên của khách có hồ sơ đang giữ chỗ ở một lần xét đã khoá. ``profile_ids``: MỌI hồ sơ của khách, đang được giữ (tập
+    thứ hai của :func:`lock_lead_and_profiles`); hỏi khi chưa giữ thì bước khoá lần xét chen được vào giữa lúc hỏi và lúc ghi.
+
+    So theo GIÁ TRỊ, không theo ô có gửi: hộp sửa khách lần nào cũng gửi đủ họ tên. Chỉ khác dấu cách ⇒ bỏ ô ấy khỏi
+    ``update_data`` để các ô còn lại vẫn lưu và họ tên giữ nguyên từng ký tự; khác thật ⇒ 409 nêu mọi lần xét. Không hồ sơ nào
+    giữ chỗ ⇒ không đụng gì."""
+    if update_data.get("full_name", lead.full_name) == lead.full_name:
+        return
+    held = await sessions_holding(db, profile_ids)
+    if not held:
+        return
+    if normalize_full_name(update_data["full_name"]) == normalize_full_name(lead.full_name):
+        del update_data["full_name"]
+        return
+    log.info("lead_profile_sync.held_full_name_blocked", lead_id=lead.id, profile_ids=sorted(held))
+    raise held_seat_error([seat for seats in held.values() for seat in seats], HELD_FULL_NAME_MESSAGE)
+
+
+# =============================================================================
 # SYNC: LEAD → ADMISSION PROFILE (One-Way)
 # =============================================================================
 
-async def _profiles_to_sync(db: AsyncSession, lead: models.Lead, update_data: dict) -> Set[int]:
-    """Các hồ sơ mà lượt sửa này sẽ ghi sang. Gửi từ bản cũ thì nơi gọi từ chối, không ghi gì."""
+async def _profiles_to_sync_and_hold(
+    db: AsyncSession, lead: models.Lead, update_data: dict
+) -> Tuple[Set[int], Set[int]]:
+    """(các hồ sơ mà lượt sửa này sẽ ghi sang, các hồ sơ phải giữ). Gửi từ bản cũ thì nơi gọi từ chối, không ghi gì.
+
+    Đổi họ tên thì phải giữ MỌI hồ sơ của khách, bất kể trạng thái: xem ``settle_held_full_name``."""
     if update_data.get("version") not in (None, lead.version):
-        return set()
+        return set(), set()
     current = {field: getattr(lead, field) for field in SYNCABLE_FIELDS}
-    if not detect_changed_personal_fields(current, {**current, **update_data}):
-        return set()
-    result = await db.scalars(
-        select(models.AdmissionProfile.id).where(
-            models.AdmissionProfile.lead_id == lead.id,
-            models.AdmissionProfile.status.in_(EDITABLE_PROFILE_STATUSES),
+    changed = detect_changed_personal_fields(current, {**current, **update_data})
+    if not changed:
+        return set(), set()
+    result = await db.execute(
+        select(models.AdmissionProfile.id, models.AdmissionProfile.status).where(
+            models.AdmissionProfile.lead_id == lead.id
         )
     )
-    return set(result.all())
+    status_by_id = {profile_id: status for profile_id, status in result}
+    to_sync = {pid for pid, status in status_by_id.items() if status in EDITABLE_PROFILE_STATUSES}
+    return to_sync, set(status_by_id) if "full_name" in changed else to_sync
 
 
 async def lock_lead_and_profiles(
     db: AsyncSession, lead_id: int, update_data: dict
-) -> Tuple[Optional[models.Lead], Set[int]]:
+) -> Tuple[Optional[models.Lead], Set[int], Set[int]]:
     """
     Giữ lead cùng các hồ sơ mà lượt sửa này sẽ ghi sang; hồ sơ được giữ TRƯỚC lead.
 
@@ -234,14 +282,16 @@ async def lock_lead_and_profiles(
     Mỗi vòng giữ thêm ít nhất một hồ sơ, nên chỉ lặp tiếp khi trong lúc chờ lead lại có thêm hồ sơ
     phải ghi: hồ sơ vừa tạo, hoặc vừa về trạng thái còn ghi được.
 
+    Lượt sửa có đổi họ tên thì giữ mọi hồ sơ của khách, kể cả hồ sơ không ghi sang.
+
     Args:
         db: Database session (same transaction as caller)
         lead_id: Lead sắp sửa
         update_data: Các trường người dùng gửi
 
     Returns:
-        (lead đọc lại dưới khoá, id các hồ sơ phải ghi sang và đang được giữ). Không có lead
-        thì (None, tập rỗng)
+        (lead đọc lại dưới khoá, id các hồ sơ phải ghi sang, id mọi hồ sơ phải giữ); cả hai tập
+        đang được giữ. Không có lead thì (None, hai tập rỗng)
     """
     from app.repositories.lead_repository import LeadRepository
 
@@ -258,11 +308,11 @@ async def lock_lead_and_profiles(
                     .with_for_update(key_share=True)
                 )
             lead = await repo.get_by_id_for_update(lead_id)
-            to_sync = await _profiles_to_sync(db, lead, update_data) if lead else set()
-            if to_sync <= held_ids:
-                return lead, to_sync
+            to_sync, to_hold = await _profiles_to_sync_and_hold(db, lead, update_data) if lead else (set(), set())
+            if to_hold <= held_ids:
+                return lead, to_sync, to_hold
             await attempt.rollback()  # nhả mọi khoá lấy trong lượt này
-        held_ids |= to_sync
+        held_ids |= to_hold
 
 
 async def sync_profile_from_lead(

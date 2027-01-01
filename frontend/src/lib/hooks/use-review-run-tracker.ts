@@ -23,7 +23,7 @@ import { useQueryClient } from "@tanstack/react-query"
 
 import { getReviewRun, listReviewRuns, reviewRunLocationPath } from "@/lib/api/review-sessions"
 import { useAuthStore } from "@/lib/stores/auth.store"
-import { describeReviewSessionError } from "@/lib/review-sessions/messages"
+import { RUN_CHECK_AGAIN, describeReviewSessionError } from "@/lib/review-sessions/messages"
 import {
   IDLE_PHASE,
   RUN_POLL_PLAN,
@@ -39,7 +39,7 @@ import {
 } from "@/lib/review-sessions/run-tracking"
 import { LIST_PAGE_SIZE_DEFAULT } from "@/lib/zod/review-sessions"
 
-import { refreshAfterReviewWrite, useCreateReviewRun } from "./use-review-sessions"
+import { refreshAfterResultChange, useCreateReviewRun } from "./use-review-sessions"
 
 export interface ReviewRunTracker {
   phase: RunTrackPhase
@@ -79,12 +79,12 @@ export function useReviewRunTracker(sessionId: number, onDone: (runId: number) =
           }
         } catch (error) {
           if (controller.signal.aborted) return
-          setPhase(phaseAfterPollError(current, describeReviewSessionError(error, "read")))
+          setPhase(phaseAfterPollError(current, describeReviewSessionError(error, "read", RUN_CHECK_AGAIN)))
           return
         }
         if (controller.signal.aborted) return
         setPhase(next)
-        if (isSettledPhase(next)) refreshAfterReviewWrite(queryClient, sessionId)
+        if (isSettledPhase(next)) refreshAfterResultChange(queryClient, sessionId)
         if (next.kind === "done") onDoneRef.current(next.runId)
       })()
     }, current.delayMs)

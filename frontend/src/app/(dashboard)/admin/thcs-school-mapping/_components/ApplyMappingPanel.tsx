@@ -170,6 +170,8 @@ export function ApplyMappingPanel() {
               dòng). Bỏ qua vì khác năm {preview.academic_year}:{" "}
               {preview.skipped_year_profiles} hồ sơ ({preview.skipped_year_rows} dòng).
               Bỏ qua vì gắn Quyết định: {preview.skipped_decision_profiles} hồ sơ.
+              {preview.skipped_held_profiles !== undefined &&
+                ` Bỏ qua vì đang giữ chỗ ở lần xét đã khoá: ${preview.skipped_held_profiles} hồ sơ.`}
             </li>
             <li>
               Dòng ở hồ sơ chờ xét mà nhóm chưa ghép: {preview.unmapped_rows}.

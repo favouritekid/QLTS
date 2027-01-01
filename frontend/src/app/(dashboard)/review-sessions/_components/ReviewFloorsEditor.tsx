@@ -17,9 +17,9 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { usePutReviewFloors, useReviewFloorCandidates } from "@/lib/hooks/use-review-sessions"
+import { usePutReviewFloors, useReviewFloorCandidates, useReviewWritesPending } from "@/lib/hooks/use-review-sessions"
+import { onlyDraft } from "@/lib/review-sessions/draft-id"
 import {
-  EMPTY_FLOOR_DRAFT,
   buildFloorsPlan,
   floorDraftConflicts,
   floorDraftText,
@@ -27,9 +27,11 @@ import {
   floorScoreDisplay,
   groupFloorCandidates,
   idListFrom,
+  newFloorDraft,
   normalizeFloorInput,
   type FloorDraft,
 } from "@/lib/review-sessions/floor-draft"
+import { detachedWriteErrorMessage, writeError, type WriteError } from "@/lib/review-sessions/member-messages"
 import {
   DELETED_LABEL,
   FLOOR_EMPTY_VALUE,
@@ -73,19 +75,30 @@ interface Props {
   sessionId: number
   /** E3 đang tải lại ⇒ khoá nút ghi (khuôn F1) */
   busy: boolean
-  /** Bản soạn — do màn cha GIỮ (ngoài nhánh dữ liệu / lỗi của E3 và E10), khuôn F01-4. Thành phần này không giữ bản sao. */
+  /**
+   * Bản soạn — do màn cha GIỮ (ngoài nhánh dữ liệu / lỗi của E3 và E10), khuôn F01-4; `null` = rời chế độ soạn. Thành phần này không giữ
+   * bản sao.
+   */
   draft: FloorDraft
-  onDraftChange: Dispatch<SetStateAction<FloorDraft>>
-  /** rời chế độ soạn (màn cha) */
-  onClose: () => void
+  onDraftChange: Dispatch<SetStateAction<FloorDraft | null>>
 }
 
 /** Câu lỗi E4 (thiết kế §3.4 bảng lỗi): mã đã biết ⇒ câu máy chủ (STALE, NOT_DRAFT, `bad_member`, …); 422 ⇒ câu riêng; còn lại §5. */
-function saveErrorText(error: unknown): string {
-  const v = describeReviewSessionError(error, "write")
-  if (v.kind === "invalid") return FLOORS_INVALID_422
-  if (v.reasonCode === "review_floor_bad_member") return `${v.message}\n${FLOORS_BAD_MEMBER_HINT}`
-  return v.message
+function floorsError(error: unknown): WriteError {
+  const { view, at } = writeError(error)
+  if (view.kind === "invalid") return { view: { ...view, message: FLOORS_INVALID_422 }, at }
+  if (view.reasonCode === "review_floor_bad_member") {
+    return { view: { ...view, message: `${view.message}\n${FLOORS_BAD_MEMBER_HINT}` }, at }
+  }
+  return { view, at }
+}
+
+/** Những dòng máy chủ chỉ ra ⇒ tô đỏ. `sent`: đúng các dòng đã gửi, vì lỗi 422 chỉ nêu vị trí. */
+function flaggedBy({ view }: WriteError, sent: readonly ReviewFloorIn[]): number[] {
+  if (view.reasonCode === "review_floor_bad_member") return idListFrom(view.data?.offering_academic_info_ids)
+  if (view.reasonCode === "review_floor_duplicate") return idListFrom(view.data?.duplicate_offering_academic_info_ids)
+  if (view.kind === "invalid") return floorIdsFromValidation(view.data, sent.map((f) => f.offering_academic_info_id))
+  return []
 }
 
 const HEADERS = ["Ngành", "Loại hình", "Nhóm", "Chỉ tiêu", "Điểm sàn", "Trạng thái"] as const
@@ -159,34 +172,58 @@ function FloorRow(props: {
 /**
  * M3 — soạn điểm sàn (E10 đọc, E4 ghi). Thin client:
  *  - danh sách + nhóm + ô nhập theo CỜ máy chủ của E10 (`floor_applicable`, `floor_accepted`, `state`) — xem `floor-draft.ts`;
- *  - "Lưu" gửi TOÀN BỘ danh sách (thay toàn bộ) + `session_version` của CHÍNH ảnh chụp E10 đang soạn (phụ lục E10 §1.1); cho phép
+ *  - "Lưu" gửi TOÀN BỘ danh sách (thay toàn bộ) + `session_version` của ảnh chụp E10 lúc bắt đầu gõ (phụ lục E10 §1.1); cho phép
  *    soạn khi E10 trả `edit_floors` (cùng hàm với E3 / cổng ghi); danh sách rỗng ⇒ hỏi lại; quá 500 dòng ⇒ khoá "Lưu";
  *  - E10 tải lỗi (kể cả 429) ⇒ hiện LỖI, không vẽ bảng cũ (DC-1); bản soạn KHÔNG mất (nằm ở màn cha);
  *  - lỗi E4: 409 STALE ⇒ GIỮ bản soạn + bảng so + "Dùng bản mới" / "Lưu bản của tôi đè lên" (gửi `version` mới); 409 NOT_DRAFT ⇒ rời
  *    chế độ soạn + câu máy chủ; 400 `bad_member` / `duplicate` ⇒ câu máy chủ + tô đúng id; 422 ⇒ tô theo `loc`; đóng băng / mất kết
  *    nối ⇒ §5, giữ bản soạn. Làm mới E2 / E3 / E7 / E8 / E10 khi E4 kết thúc do hook lo (bất kể kết quả).
  */
-export function ReviewFloorsEditor({ sessionId, busy, draft, onDraftChange, onClose }: Props) {
+export function ReviewFloorsEditor({ sessionId, busy, draft, onDraftChange }: Props) {
   const q = useReviewFloorCandidates(sessionId)
-  const put = usePutReviewFloors(sessionId)
+  const put = usePutReviewFloors(sessionId, {
+    onSuccess: (draftId) => {
+      onDraftChange(onlyDraft<FloorDraft>(draftId, () => null))
+      toast.success(FLOORS_SAVED)
+    },
+    onError: (e, sent) => {
+      const failed = floorsError(e)
+      if (failed.view.errorCode === "REVIEW_SESSION_NOT_DRAFT") {
+        onDraftChange(onlyDraft<FloorDraft>(sent.draftId, () => null))
+        toast.error(failed.view.message)
+        return
+      }
+      const stale = failed.view.errorCode === "REVIEW_SESSION_STALE"
+      const flaggedIds = flaggedBy(failed, sent.body.floors)
+      onDraftChange(
+        onlyDraft<FloorDraft>(sent.draftId, (d) => ({
+          ...d,
+          writeError: failed,
+          staleConflict: d.staleConflict || stale,
+          flaggedIds,
+        })),
+      )
+    },
+  })
+  const pending = useReviewWritesPending(sessionId)
+  const sending = pending.includes(draft.draftId)
   const [confirmEmpty, setConfirmEmpty] = useState(false)
 
-  const discard = () => {
-    put.reset()
-    onDraftChange(EMPTY_FLOOR_DRAFT)
-    onClose()
-  }
+  const discard = () => onDraftChange(null)
 
   if (q.isError) {
     return (
       <div className="space-y-2">
         <ReviewErrorAlert testId="san-tai-loi" message={describeReviewSessionError(q.error, "read").message} />
+        {draft.writeError !== null ? (
+          <ReviewErrorAlert testId="san-loi" message={detachedWriteErrorMessage(draft.writeError.view, "failed")} />
+        ) : null}
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={() => void q.refetch()} disabled={q.isFetching} data-testid="san-tai-lai">
             <RefreshCw className="mr-1 h-4 w-4" />
             Tải lại
           </Button>
-          <Button variant="ghost" onClick={discard} data-testid="san-bo">
+          <Button variant="ghost" onClick={discard} disabled={sending} data-testid="san-bo">
             {FLOORS_DISCARD}
           </Button>
         </div>
@@ -209,45 +246,21 @@ export function ReviewFloorsEditor({ sessionId, busy, draft, onDraftChange, onCl
   const conflicts = draft.staleConflict ? floorDraftConflicts(c.items, draft.overrides) : []
   const tooMany = plan.floors.length > FLOORS_MAX_ITEMS
   const flagged = new Set(draft.flaggedIds)
-  const locked = busy || q.isFetching || put.isPending
+  const locked = busy || q.isFetching || pending.length > 0
   const canSave = canEdit && !locked && plan.invalidIds.length === 0 && !tooMany
 
   const setText = (id: number, text: string) =>
-    onDraftChange((d) => ({ ...d, overrides: { ...d.overrides, [id]: text } }))
+    onDraftChange((d) =>
+      d === null
+        ? d
+        : { ...d, baseVersion: d.baseVersion ?? c.session_version, overrides: { ...d.overrides, [id]: text } },
+    )
 
   const send = (floors: ReviewFloorIn[]) => {
-    const sentIds = floors.map((f) => f.offering_academic_info_id)
-    put.mutate(
-      { version: c.session_version, floors },
-      {
-        onSuccess: () => {
-          onDraftChange(EMPTY_FLOOR_DRAFT)
-          onClose()
-          toast.success(FLOORS_SAVED)
-        },
-        onError: (error) => {
-          const v = describeReviewSessionError(error, "write")
-          if (v.errorCode === "REVIEW_SESSION_STALE") {
-            onDraftChange((d) => ({ ...d, staleConflict: true, flaggedIds: [] }))
-            return
-          }
-          if (v.errorCode === "REVIEW_SESSION_NOT_DRAFT") {
-            onClose()
-            toast.error(v.message)
-            return
-          }
-          const ids =
-            v.reasonCode === "review_floor_bad_member"
-              ? idListFrom(v.data?.offering_academic_info_ids)
-              : v.reasonCode === "review_floor_duplicate"
-                ? idListFrom(v.data?.duplicate_offering_academic_info_ids)
-                : v.kind === "invalid"
-                  ? floorIdsFromValidation(v.data, sentIds)
-                  : []
-          onDraftChange((d) => ({ ...d, flaggedIds: ids }))
-        },
-      },
-    )
+    // Đã xem bảng so ⇒ ghi trên bản đang xem; chưa có xung đột ⇒ theo bản lúc bắt đầu gõ.
+    const version = draft.staleConflict ? c.session_version : (draft.baseVersion ?? c.session_version)
+    onDraftChange({ ...draft, writeError: null })
+    put.mutate({ draftId: draft.draftId, body: { version, floors } })
   }
 
   const save = () => {
@@ -257,11 +270,6 @@ export function ReviewFloorsEditor({ sessionId, busy, draft, onDraftChange, onCl
       return
     }
     send(plan.floors)
-  }
-
-  const takeSavedVersion = () => {
-    put.reset()
-    onDraftChange(EMPTY_FLOOR_DRAFT)
   }
 
   return (
@@ -299,7 +307,7 @@ export function ReviewFloorsEditor({ sessionId, busy, draft, onDraftChange, onCl
                     item={item}
                     text={floorDraftText(item, draft.overrides)}
                     flagged={flagged.has(item.offering_academic_info_id)}
-                    inputDisabled={!canEdit || put.isPending}
+                    inputDisabled={!canEdit || sending}
                     onText={setText}
                   />
                 ))}
@@ -315,7 +323,12 @@ export function ReviewFloorsEditor({ sessionId, busy, draft, onDraftChange, onCl
         </p>
       ) : null}
 
-      {put.error ? <ReviewErrorAlert testId="san-loi" message={saveErrorText(put.error)} /> : null}
+      {draft.writeError !== null ? (
+        <ReviewErrorAlert
+          testId="san-loi"
+          message={canEdit ? draft.writeError.view.message : detachedWriteErrorMessage(draft.writeError.view, "loaded")}
+        />
+      ) : null}
 
       {draft.staleConflict ? (
         <div className="space-y-2 rounded-md border border-warning-500 p-3" data-testid="san-xung-dot">
@@ -360,7 +373,12 @@ export function ReviewFloorsEditor({ sessionId, busy, draft, onDraftChange, onCl
             </p>
           )}
           <div className="flex flex-wrap gap-2">
-            <Button variant="outline" onClick={takeSavedVersion} disabled={q.isFetching || put.isPending} data-testid="san-dung-ban-moi">
+            <Button
+              variant="outline"
+              onClick={() => onDraftChange(newFloorDraft())}
+              disabled={q.isFetching || pending.length > 0}
+              data-testid="san-dung-ban-moi"
+            >
               {FLOORS_USE_NEW}
             </Button>
             <Button onClick={save} disabled={!canSave} data-testid="san-luu-de">
@@ -371,12 +389,12 @@ export function ReviewFloorsEditor({ sessionId, busy, draft, onDraftChange, onCl
       ) : null}
 
       <div className="flex flex-wrap justify-end gap-2">
-        <Button variant="ghost" onClick={discard} disabled={put.isPending} data-testid="san-bo">
+        <Button variant="ghost" onClick={discard} disabled={sending} data-testid="san-bo">
           {FLOORS_DISCARD}
         </Button>
         {draft.staleConflict ? null : (
           <Button onClick={save} disabled={!canSave} data-testid="san-luu">
-            {put.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+            {sending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
             {floorsSaveLabel(plan.floors.length)}
           </Button>
         )}

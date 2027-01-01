@@ -31,6 +31,11 @@ _MIGRATION = GOC / "alembic" / "versions" / "s1list20261223_review_session_list.
 TEP_MIGRATION = "alembic/versions/s1list20261223_review_session_list.py"
 TEP_DDL = "app/models/admission_review_member_ddl.py"
 BANG = "admission_review_session_member"
+#: Hai tệp của ``s2lock20261229`` mang bản MỚI của hàm danh sách (và bản cũ để trả lại lúc hạ cấp).
+TEP_S2 = {"app/models/admission_review_lock_ddl.py", "alembic/versions/s2lock20261229_review_session_lock.py"}
+#: Thứ ``s2lock20261229`` thêm vào chính bảng danh sách — gõ TAY, chữ của chúng khoá ở ``test_s2_khoa_ddl_lockin.py``. Mọc thêm thứ khác vẫn đỏ.
+COT_S2 = ["removed_as_mistake"]
+CHECK_S2 = {"ck_admission_review_session_member_mistake"}
 #: Ba CHECK thêm vào bảng có sẵn — gõ TAY.
 CHECK_LAN_XET = {
     "ck_admission_review_session_scope_kind",
@@ -61,9 +66,9 @@ def _mig():
 
 
 def _rang_buoc_model():
-    """{tên: đối tượng} của bảng danh sách + ba CHECK mới của bảng lần xét."""
+    """{tên: đối tượng} của bảng danh sách (trừ phần của S2) + ba CHECK mới của bảng lần xét."""
     t = m.AdmissionReviewSessionMember.__table__
-    ra = {c.name: c for c in t.constraints if c.name}
+    ra = {c.name: c for c in t.constraints if c.name and c.name not in CHECK_S2}
     ra.update({i.name: i for i in t.indexes})
     ra.update({c.name: c for c in review_model.AdmissionReviewSession.__table__.constraints if c.name in CHECK_LAN_XET})
     return ra
@@ -172,7 +177,7 @@ def test_sqlstate_trigger_khop_hang():
 
 @pytest.mark.parametrize(
     "ma, duoc_phep",
-    [("QLC30", {TEP_DDL, TEP_MIGRATION}), *((ma, {TEP_MIGRATION}) for ma in ("QLC31", "QLC32", "QLC33", "QLC34", "QLC35"))],
+    [("QLC30", {TEP_DDL, TEP_MIGRATION, *TEP_S2}), *((ma, {TEP_MIGRATION}) for ma in ("QLC31", "QLC32", "QLC33", "QLC34", "QLC35"))],
 )
 def test_sqlstate_moi_chi_dung_o_tep_s1(ma, duoc_phep):
     gap = set()
@@ -187,13 +192,13 @@ def test_sqlstate_moi_chi_dung_o_tep_s1(ma, duoc_phep):
 def test_cot_bang_danh_sach_model_bang_migration():
     cot = [c.name for c in m.AdmissionReviewSessionMember.__table__.columns]
     trong_mig = re.findall(r"^\t(\w+) [A-Z]", _mig().CREATE_TABLES[0], re.M)
-    assert [c for c in trong_mig if c not in ("PRIMARY", "CONSTRAINT")] == cot
+    assert [c for c in trong_mig if c not in ("PRIMARY", "CONSTRAINT")] + COT_S2 == cot
 
 
 def test_ba_cot_moi_cua_lan_xet_model_bang_migration():
     """Cột thêm bằng ``ALTER TABLE`` ⇒ đứng CUỐI bảng ở cả hai bản; ``scope_kind`` mặc định ``year`` ở CSDL (lần xét cũ thành toàn năm)."""
     them = re.findall(r"ADD COLUMN (\w+)", " ".join(_mig().ALTER_SESSION))
-    cot = list(review_model.AdmissionReviewSession.__table__.columns)
+    cot = list(review_model.AdmissionReviewSession.__table__.columns)[:-6]  # sáu cột cuối: ``s2lock20261229`` thêm sau
     assert them == ["scope_kind", "old_decision_number", "old_decision_date"] == [c.name for c in cot[-3:]]
     assert not cot[-3].nullable and str(cot[-3].server_default.arg) == "'year'"
     assert "ADD COLUMN scope_kind VARCHAR(10) DEFAULT 'year' NOT NULL" in _mig().ALTER_SESSION[0]
@@ -478,7 +483,8 @@ def test_casbin_tro_dung_route_that_va_route_di_qua_cong_xem():
 
 
 def test_casbin_khong_mo_route_ghi_va_route_luot_chay_cho_vai_khac_admin():
-    """Route ghi, route lượt chạy (E7–E9) và E10: không vai nào ngoài Admin có dòng allow — kiểm trên MỌI template."""
+    """Route ghi, route lượt chạy (E7–E9) và E10: không vai nào ngoài Admin có dòng allow — kiểm trên MỌI template. Phần Ban thư ký được ghi
+    đi bằng đúng hai danh sách riêng: lựa chọn từng em, và (từ S2) lập danh sách đề xuất."""
     from app.casbin_config import policy_templates as pt
 
     mo = {
@@ -488,8 +494,11 @@ def test_casbin_khong_mo_route_ghi_va_route_luot_chay_cho_vai_khac_admin():
         for r in pt.apply_template(tid, f"role:{tid}")
         if r["eft"] == "allow" and r["object"].startswith(P)
     }
-    assert mo == set(pt.S1_REVIEW_VIEWER_OBJECTS) | {
+    assert mo == set(pt.S1_REVIEW_VIEWER_OBJECTS) | set(pt.GD2C_S2_SECRETARY_OBJECTS) | {
         o for o in pt.GD2C_REVIEW_SECRETARY_OBJECTS if o[0].startswith(P)
     }
-    assert {o for o, a in mo if "/selections" not in o and a != "GET"} == {P + "/{session_id}/members/search"}  # POST chỉ đọc
+    assert {o for o, a in mo if "/selections" not in o and a != "GET"} == {
+        P + "/{session_id}/members/search",  # POST chỉ đọc
+        P + "/{session_id}/proposals",
+    }
     assert not any("/runs" in o or "/floor" in o or "/old-decision" in o for o, _ in mo)

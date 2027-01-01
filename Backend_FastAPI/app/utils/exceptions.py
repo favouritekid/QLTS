@@ -316,6 +316,22 @@ class ProfileLockedByDecisionError(ConflictError):
     detail = "Hồ sơ đã có tên trong Quyết định đã ký — thao tác bị chặn."
 
 
+class ProfileHeldByReviewSession(ProfileLockedByDecisionError):
+    """Hồ sơ đang GIỮ CHỖ ở một lần xét đã khoá: chỉ còn rút được, thao tác làm kết quả của lần xét không còn đúng thì bị
+    chặn (HTTP 409).
+
+    PHẢI là lớp CON của :class:`ProfileLockedByDecisionError`: router gói ``ConflictError`` thành ``HTTPException`` chỉ để
+    lớp ấy đi qua nguyên vẹn, lớp ngang hàng sẽ mất mã lỗi. ``sessions`` là các lần xét đang giữ chỗ (số, không dữ liệu cá
+    nhân), đi ra client; câu lỗi do nơi ném viết. KHÔNG nhận ``context``: duyệt / từ chối theo lô hiện ``str(lỗi)`` ở từng mục."""
+
+    error_code = "PROFILE_HELD_BY_REVIEW_SESSION"
+    detail = "Hồ sơ đang giữ chỗ ở một lần xét đã khoá — thao tác bị chặn."
+
+    def __init__(self, detail: Optional[str] = None, *, sessions: list[Dict[str, int]]):
+        super().__init__(detail, public_payload={"sessions": sessions})
+        self.sessions = sessions
+
+
 #: Owner 22-11 (``QUYET-DINH-OWNER-THCS-CAU-409``) DUYỆT NGUYÊN CÂU — lưu form hồ sơ bằng bản đã cũ (``update_profile``).
 #: Không đổi chữ nào (test khoá nguyên văn).
 PROFILE_VERSION_CONFLICT_SAVE_DETAIL = (
@@ -449,6 +465,33 @@ class BusinessRuleViolation(ValidationError):
 
     detail = "Business rule violation."
     error_code = "BUSINESS_RULE_VIOLATION"
+
+
+class GroupCeilingExceeded(BusinessRuleViolation):
+    """Nhóm ngành đã hết chỗ theo trần của bảng chỉ tiêu năm (HTTP 400): không đưa thêm em vào trạng thái chiếm chỗ, kể cả Admin xin vượt.
+
+    Ném ở chốt đổi trạng thái (``quota_occupancy_service.check_group_ceiling_for_transition``) nên mọi nút gặp cùng một câu, cùng một mã. Số
+    liệu của nhóm để ở ``public_payload`` (mã nhóm, tên, trần, đã dùng, đang giữ chỗ); không dữ liệu cá nhân của em nào khác. Không đặt
+    ``context``: ``str(exc)`` nối ``context`` vào câu, mà phê duyệt hàng loạt đưa thẳng ``str(exc)`` làm lý do của từng em."""
+
+    detail = "Nhóm ngành đã hết chỗ."
+    error_code = "GROUP_CEILING_EXCEEDED"
+
+    def __init__(self, *, group_id: int, group_name: str, used: int, held: int, ceiling: int):
+        super().__init__(
+            detail=(
+                f"Nhóm ngành “{group_name}” đã hết chỗ: trần {ceiling} em, đã dùng {used} em"
+                + (f" (trong đó {held} em đang giữ chỗ)" if held else "")
+                + ". Hồ sơ giữ nguyên trạng thái."
+            ),
+            public_payload={
+                "group_id": int(group_id),
+                "group_name": str(group_name),
+                "ceiling": int(ceiling),
+                "used": int(used),
+                "held": int(held),
+            },
+        )
 
 
 # ============================================================================

@@ -260,7 +260,7 @@ async def test_huy_lan_xet_sau_khi_xoa_san_thi_duoc(c):
 @pytest.mark.parametrize(
     "cau, rang_buoc",
     [
-        ("UPDATE admission_review_session SET status = 'locked' WHERE id = :s", "ck_admission_review_session_status"),
+        ("UPDATE admission_review_session SET status = 'signed' WHERE id = :s", "ck_admission_review_session_status"),
         ("UPDATE admission_review_session SET version = 0 WHERE id = :s", "ck_admission_review_session_version"),
         (
             "UPDATE admission_review_session SET status = 'cancelled', cancelled_by_user_id = created_by_user_id, "
@@ -511,13 +511,19 @@ async def test_thoi_luong_am_bi_chan(c):
 
 
 async def test_loai_luot_la_bi_chan(c):
+    """Đo riêng CHECK của loại lượt. Hai lớp khác cũng từ chối loại lạ và nổ TRƯỚC nó: trigger ``admission_review_run_lock_guard`` (tắt bằng
+    chế độ replica) và ``ck_admission_review_run_based_on`` (gỡ trong giao dịch của ca, ra khỏi ca thì lùi)."""
     sid = await _lan_xet(c)
-    assert await _loi(
+    await _x(c, "ALTER TABLE admission_review_run DROP CONSTRAINT ck_admission_review_run_based_on")
+    await _x(c, "SET LOCAL session_replication_role = replica")
+    loi = await _loi(
         c,
         "INSERT INTO admission_review_run (session_id, kind, status, rule_version, requested_by_user_id, inputs) "
-        "VALUES (:s, 'proposal', 'queued', 'gd2b-1', :u, CAST('{}' AS jsonb))",
+        "VALUES (:s, 'preview', 'queued', 'gd2b-1', :u, CAST('{}' AS jsonb))",
         s=sid, u=c.info["d"]["nguoi"],
-    ) == ("23514", "ck_admission_review_run_kind")
+    )
+    await _x(c, "SET LOCAL session_replication_role = origin")
+    assert loi == ("23514", "ck_admission_review_run_kind")
 
 
 async def test_trang_thai_luot_la_bi_chan(c):

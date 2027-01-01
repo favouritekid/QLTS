@@ -43,7 +43,7 @@ from tests.fixtures.hoi_dong_seed import chen
 pytestmark = pytest.mark.integration
 
 HEX64 = r"^[0-9a-f]{64}$"
-HANH_DONG_NHAP = ["edit_floors", "run_evaluate", "cancel"]
+HANH_DONG_NHAP = ["edit_floors", "run_evaluate", "cancel", "select"]
 #: Thân 404 của cổng Ban thư ký khi người gọi chưa được gán (``review_secretary_service.ReviewSecretaryNotGranted``). Gõ TAY.
 THAN_404_CHUA_GAN = {"detail": "Không tìm thấy", "error_code": "RESOURCE_NOT_FOUND"}
 
@@ -214,12 +214,14 @@ async def test_e2_sap_nam_giam_roi_so_giam_loc_va_phan_trang(client: AsyncClient
     assert [x["id"] for x in r.json()["items"]] == [a1["id"]] and r.json()["total_pages"] == 2
     r = await client.get(P, headers=h, params={"page": 9, "page_size": 2})
     assert r.status_code == 200 and r.json()["items"] == [] and r.json()["total"] == 3
+    r = await client.get(P, headers=h, params={"status": "locked"})
+    assert r.status_code == 200 and r.json()["items"] == [], "chưa lần xét nào khoá: danh sách rỗng, không phải 422"
 
 
 @pytest.mark.parametrize(
     "tham_so",
-    [{"status": "locked"}, {"page": 0}, {"page_size": 101}, {"academic_year": 1999}],
-    ids=["trang_thai_C", "trang_0", "co_trang_101", "nam_ngoai_khoang"],
+    [{"status": "signed"}, {"page": 0}, {"page_size": 101}, {"academic_year": 1999}],
+    ids=["trang_thai_la", "trang_0", "co_trang_101", "nam_ngoai_khoang"],
 )
 async def test_e2_tham_so_sai_422(client: AsyncClient, admin_token_headers, nen, tham_so):
     _loi(await client.get(P, headers=admin_token_headers, params=tham_so), 422, "VALIDATION_ERROR")
@@ -585,8 +587,16 @@ def test_kiem_ke_dong_bang_co_du_4_route_ghi_khong_co_route_doc():
         ("POST", "/api/admission-config/review-sessions/{session_id}/members/{member_id}/remove"),
         ("PUT", "/api/admission-config/review-sessions/{session_id}/old-decision"),
     }
+    # S2 (bỏ câu trả lời, Admin điều chỉnh, số trên Quyết định cũ, dấu "đưa nhầm") — đo 503 ở ``tests/api/test_s2_ket_qua_api.py``.
+    ghi_s2 = {
+        ("POST", "/api/admission-config/review-sessions/{session_id}/selections/{profile_id}/clear"),
+        ("PUT", "/api/admission-config/review-sessions/{session_id}/adjustments/{profile_id}"),
+        ("POST", "/api/admission-config/review-sessions/{session_id}/adjustments/{profile_id}/clear"),
+        ("PUT", "/api/admission-config/review-sessions/{session_id}/caps"),
+        ("POST", "/api/admission-config/review-sessions/{session_id}/members/{member_id}/removal-mark"),
+    }
     co = {(m, p) for m, p in ADMISSION_WRITE_ROUTES if p.startswith("/api/admission-config/review-sessions")}
-    assert co == ghi | ghi_c2 | ghi_s1
+    assert co == ghi | ghi_c2 | ghi_s1 | ghi_s2
 
 
 # ══════════════════════════════════════════ PATCH dời năm học vụ có sàn (BT32, N8, N8d) ══════════════════════════════════════════

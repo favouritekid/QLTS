@@ -36,7 +36,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
-import { profileVersionConflictDetail } from "@/lib/api/error-codes"
+import { profileHeldByReviewSessionDetail, profileVersionConflictDetail } from "@/lib/api/error-codes"
 import { useChangeApplicableCircular } from "@/lib/hooks/use-applicable-circular"
 import type { AdmissionProfileResponse, ApplicableCircular } from "@/lib/zod/admissions"
 
@@ -237,9 +237,14 @@ export function ApplicableCircularDialog({
       const msg =
         status === 409
           ? // Owner 22-11 (câu 409): có câu của máy chủ (PROFILE_VERSION_CONFLICT) thì hiện nguyên câu.
+            // Em đang giữ chỗ ở một lần xét đã khoá ⇒ cũng nguyên câu của máy chủ (tải lại không gỡ được).
             (profileVersionConflictDetail(
               (err as { response?: { status?: number; data?: unknown } })?.response,
-            ) ?? "Hồ sơ vừa được người khác cập nhật. Vui lòng đóng hộp thoại, tải lại và thử lại.")
+            ) ??
+            profileHeldByReviewSessionDetail(
+              (err as { response?: { status?: number; data?: unknown } })?.response,
+            ) ??
+            "Hồ sơ vừa được người khác cập nhật. Vui lòng đóng hộp thoại, tải lại và thử lại.")
           : status === 403
             ? detail || "Bạn không có quyền đổi thông tư trên hồ sơ này."
             : status === 400 || status === 422

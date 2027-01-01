@@ -18,6 +18,7 @@ from tests.integration.test_gd2a_migration import (
     GO_EMAIL_FOLD,
     GO_KPIHIST,
     GO_S1,
+    GO_S2_LOCK,
     GOC,
     _create_all,
     _phien_ban,
@@ -72,7 +73,7 @@ async def csdl_truoc_map():
         await _create_all(ten)
         k = await asyncpg.connect(_url(ten, "postgresql"))
         try:
-            for s in (*GO_KPIHIST, *GO_S1, *GO_EMAIL_FOLD, *GO_CRG_REVOKE):
+            for s in (*GO_S2_LOCK, *GO_KPIHIST, *GO_S1, *GO_EMAIL_FOLD, *GO_CRG_REVOKE):
                 await k.execute(s)
             await k.execute(f"DROP TABLE {BANG}")
             await k.execute(
@@ -350,7 +351,7 @@ async def csdl_truoc_crg():
         await _create_all(ten)
         k = await asyncpg.connect(_url(ten, "postgresql"))
         try:
-            for s in (*GO_KPIHIST, *GO_S1, *GO_EMAIL_FOLD, *GO_CRG_REVOKE):
+            for s in (*GO_S2_LOCK, *GO_KPIHIST, *GO_S1, *GO_EMAIL_FOLD, *GO_CRG_REVOKE):
                 await k.execute(s)
             await k.execute(
                 "CREATE TABLE alembic_version (version_num varchar(32) NOT NULL, "
@@ -481,7 +482,7 @@ async def csdl_truoc_emailfold():
         await _create_all(ten)
         k = await asyncpg.connect(_url(ten, "postgresql"))
         try:
-            for s in (*GO_KPIHIST, *GO_S1, *GO_EMAIL_FOLD):
+            for s in (*GO_S2_LOCK, *GO_KPIHIST, *GO_S1, *GO_EMAIL_FOLD):
                 await k.execute(s)
             await k.execute(
                 "CREATE TABLE alembic_version (version_num varchar(32) NOT NULL, "

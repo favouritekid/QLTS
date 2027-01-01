@@ -151,6 +151,30 @@ describe("ApplicableCircularDialog", () => {
     )
   })
 
+  it("409 em đang giữ chỗ ở lần xét đã khoá ⇒ nguyên câu của máy chủ; 409 khác ⇒ bảo tải lại như trước", async () => {
+    const cau = "Hồ sơ đang giữ chỗ ở lần xét số 3 năm 2026 nên chưa làm được thao tác này. Muốn làm thì mở khoá lần xét ấy trước."
+    const user = userEvent.setup()
+    wrap(
+      <ApplicableCircularDialog
+        open
+        onOpenChange={vi.fn()}
+        profileId={7}
+        profileVersion={3}
+        stored="TT05_2021"
+        effective="TT05_2021"
+        requiresAck={false}
+      />,
+    )
+    await dienForm(user)
+    mutateImpl.mockRejectedValueOnce({ response: { status: 409, data: { error_code: "PROFILE_HELD_BY_REVIEW_SESSION", detail: cau } } })
+    await user.click(screen.getByTestId("circular-submit"))
+    expect(await screen.findByText(cau)).toBeInTheDocument()
+    mutateImpl.mockRejectedValueOnce({ response: { status: 409, data: { error_code: "CONFLICT", detail: "Expected version 3" } } })
+    await user.click(screen.getByTestId("circular-submit"))
+    expect(await screen.findByText(/vừa được người khác cập nhật/)).toBeInTheDocument()
+    expect(screen.queryByText(cau)).toBeNull()
+  })
+
   it("khi BE nói cần xác nhận: chưa tick thì không gửi được", async () => {
     const user = userEvent.setup()
     wrap(

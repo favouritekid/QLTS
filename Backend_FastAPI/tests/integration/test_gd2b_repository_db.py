@@ -70,7 +70,7 @@ def _dong(c, profile_id, tab, **them):
     d = {k: None for k in repo.ROW_INSERT_COLUMNS}
     d.update(
         profile_id=profile_id, profile_status="submitted", tab=tab, reason_codes=[], flags=[], decision_hints=[],
-        per_choice=[{"choice_id": profile_id}] if tab != "ineligible" else [], prior_year_findings=[],
+        per_choice=[{"choice_id": profile_id}] if tab != "ineligible" else [], prior_year_findings=[], seat_ties={},
         row_hash="%064x" % profile_id,
     )
     if co_nv:
@@ -191,7 +191,7 @@ def test_cot_chen_dong_bang_cot_cua_luat_l2():
     mau = R.ReviewRow(
         profile_id=1, profile_status="submitted", tab=R.TAB_INELIGIBLE, reason_codes=("x",), flags=(), decision_hints=(),
         document_gaps=None, considered=None, scores=None, floor_score=None, rank_in_major=None, within_seats=None,
-        ethnic_priority_state=None, per_choice=(), prior_year_findings=(), row_hash="0" * 64,
+        ethnic_priority_state=None, per_choice=(), prior_year_findings=(), row_hash="0" * 64, seat_ties={},
     )
     assert set(mau.column_values()) == set(repo.ROW_INSERT_COLUMNS)
 

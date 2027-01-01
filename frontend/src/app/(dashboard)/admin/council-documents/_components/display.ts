@@ -115,6 +115,18 @@ export function decisionStatusLabel(t: string): string {
   return DECISION_STATUS_LABELS[t] ?? t
 }
 
+/** Vì sao một dòng của bộ không ghi nhận được (`dong_bi_chan` của 409 — mã của máy chủ, không kèm câu). Mã lạ ⇒ in nguyên. */
+const BLOCKED_ROW_REASON_LABELS: Record<string, string> = {
+  da_co_quyet_dinh: "đã có tên trong một Quyết định đang hiệu lực",
+  cho_admin_quyet: "thuộc Quyết định đã bị huỷ hiệu lực, chờ Admin cho phép xét lại",
+  dau_trung_tuyen_appsheet: "có dấu trúng tuyển từ hệ AppSheet",
+  reserved_in_other_session: "đang giữ chỗ ở một lần xét đã khoá",
+  chua_bo_dong_cu: "đang có dòng ở Quyết định gốc mà dòng ấy chưa nằm trong danh sách bỏ",
+}
+export function blockedRowReasonLabel(code: string): string {
+  return BLOCKED_ROW_REASON_LABELS[code] ?? code
+}
+
 /** Lý do một dòng dán mã không khớp (`POST /sets/doi-ma`) — máy chủ chỉ nêu SỐ DÒNG, không giá trị. */
 const PASTE_CODE_REASON_LABELS: Record<string, string> = {
   rong: "dòng trống",

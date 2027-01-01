@@ -13,16 +13,16 @@ import pytest
 import pytest_asyncio
 
 import app.database as csdl
-from app.database import AsyncSessionLocal
 from tests.api.gd2b_lan_xet_tro_giup import P, ho_so_xet, nen_lan_xet, sql
 from tests.api.s1_tro_giup import bo_ok, chay_ok, chi_tiet, dong_luot, lan_xet_san, loi, luu_san, them_ok
+from tests.fixtures.ket_qua_tung_em import ket_qua_em
 
 pytestmark = pytest.mark.integration
 
 
 @pytest_asyncio.fixture
 async def nen(setup_test_database):
-    """Ba em A, X, B cùng đạt ngành ô tô; loại hình của ngành ấy đang ngừng ⇒ dòng mang cờ "đang ngừng" (để đo phép kiểm cờ)."""
+    """Ba em A, X, B cùng đạt ngành ô tô, thừa chỗ; loại hình của ngành ấy đang ngừng ⇒ mỗi em có đúng MỘT câu hỏi (ngành đang ngừng)."""
     async with csdl.engine.begin() as conn:
         d = await nen_lan_xet(conn)
         d["hs"] = {k: await ho_so_xet(conn, d, 42_001 + i) for i, k in enumerate("AXB")}
@@ -45,16 +45,16 @@ async def _so_lua_chon(sid: int) -> int:
     return (await sql("SELECT count(*) FROM admission_review_selection WHERE session_id = :s", s=sid)).scalar_one()
 
 
-async def _ly_do_cu(client, h, sid, pid) -> tuple:
-    """``stale_reasons`` của lựa chọn hiệu lực ở (danh sách, lịch sử) và mã vấn đề ở phép kiểm cờ — ba đường đọc."""
-    from app.services.admission_review_selection_service import inactive_flag_blockers
+#: "Vẫn giữ" còn dùng được thì em đã xong; đã cũ thì câu ngành đang ngừng lại vướng.
+XONG, VUONG_VI_CU = ("admitted", []), (None, [("answer_stale", "inactive")])
 
+
+async def _ly_do_cu(client, h, sid, pid) -> tuple:
+    """``stale_reasons`` của lựa chọn hiệu lực ở (danh sách, lịch sử) và kết quả của em — ba đường đọc."""
     ds = (await client.get(f"{P}/{sid}/selections", headers=h)).json()["items"]
     ls = (await client.get(f"{P}/{sid}/selections/{pid}", headers=h)).json()
     hieu_luc = next(x for x in ls["items"] if x["id"] == ls["effective_selection_id"])
-    async with AsyncSessionLocal() as s:
-        chan = {b.profile_id: b.problem for b in await inactive_flag_blockers(s, sid)}
-    return next(x for x in ds if x["profile_id"] == pid)["stale_reasons"], hieu_luc["stale_reasons"], chan.get(pid)
+    return next(x for x in ds if x["profile_id"] == pid)["stale_reasons"], hieu_luc["stale_reasons"], await ket_qua_em(sid, pid)
 
 
 @pytest_asyncio.fixture
@@ -112,11 +112,11 @@ async def test_6b_kiem_lai_roi_ma_gui_luot_cu_thi_409_du_ma_bam_trung(client, ad
 async def test_6c_lua_chon_cu_hien_cu_o_ca_ba_duong_doc(client, admin_token_headers, da_kiem, kiem_lai):
     h, k = admin_token_headers, da_kiem
     assert (await _ghi(client, h, k["sid"], k["hs"]["X"], bam=k["bam"], luot=k["rid"])).status_code == 200
-    assert await _ly_do_cu(client, h, k["sid"], k["hs"]["X"]) == ([], [], None)  # tiền đề: trước khi đổi thì còn hiệu lực
+    assert await _ly_do_cu(client, h, k["sid"], k["hs"]["X"]) == ([], [], XONG)  # tiền đề: trước khi đổi thì còn hiệu lực
     await _doi_a_lay_b(client, h, k)
     if kiem_lai:
         await chay_ok(client, h, k["sid"], 5)
-    assert await _ly_do_cu(client, h, k["sid"], k["hs"]["X"]) == (["input_outdated"], ["input_outdated"], "stale")
+    assert await _ly_do_cu(client, h, k["sid"], k["hs"]["X"]) == (["input_outdated"], ["input_outdated"], VUONG_VI_CU)
 
 
 async def test_6d_ghi_lai_tren_luot_moi_thi_het_cu(client, admin_token_headers, da_kiem):
@@ -127,7 +127,7 @@ async def test_6d_ghi_lai_tren_luot_moi_thi_het_cu(client, admin_token_headers, 
     r = await _ghi(client, h, k["sid"], k["hs"]["X"], bam=k["bam"], luot=moi, thay=cu)
     assert r.status_code == 200, r.text
     assert (r.json()["based_on_run_id"], r.json()["is_stale"], r.json()["stale_reasons"]) == (moi, False, [])
-    assert await _ly_do_cu(client, h, k["sid"], k["hs"]["X"]) == ([], [], None)
+    assert await _ly_do_cu(client, h, k["sid"], k["hs"]["X"]) == ([], [], XONG)
 
 
 async def test_doi_diem_san_thi_lua_chon_cung_cu(client, admin_token_headers, da_kiem):
@@ -135,7 +135,7 @@ async def test_doi_diem_san_thi_lua_chon_cung_cu(client, admin_token_headers, da
     h, k = admin_token_headers, da_kiem
     assert (await _ghi(client, h, k["sid"], k["hs"]["X"], bam=k["bam"], luot=k["rid"])).status_code == 200
     await luu_san(client, h, k["d"], k["sid"], 3, oto="13.00")
-    assert await _ly_do_cu(client, h, k["sid"], k["hs"]["X"]) == (["input_outdated"], ["input_outdated"], "stale")
+    assert await _ly_do_cu(client, h, k["sid"], k["hs"]["X"]) == (["input_outdated"], ["input_outdated"], VUONG_VI_CU)
 
 
 async def _giam_chi_tieu(k) -> None:
@@ -156,42 +156,21 @@ async def test_giam_chi_tieu_thi_lua_chon_da_ghi_cung_cu_o_ca_ba_duong_doc(clien
     h, k = admin_token_headers, da_kiem
     assert (await _ghi(client, h, k["sid"], k["hs"]["X"], bam=k["bam"], luot=k["rid"])).status_code == 200
     await _giam_chi_tieu(k)
-    assert await _ly_do_cu(client, h, k["sid"], k["hs"]["X"]) == (["input_outdated"], ["input_outdated"], "stale")
+    assert await _ly_do_cu(client, h, k["sid"], k["hs"]["X"]) == (["input_outdated"], ["input_outdated"], VUONG_VI_CU)
 
 
-async def test_giam_chi_tieu_thi_phep_kiem_co_doi_kiem_lai(client, admin_token_headers, da_kiem):
-    from app.services.admission_review_errors import ReviewConflict
-    from app.services.admission_review_selection_service import assert_inactive_flags_resolved
-
+async def test_them_em_chua_kiem_lai_thi_khong_em_nao_con_la_da_xong(client, admin_token_headers, da_kiem):
+    """Em mới vào danh sách chưa có dòng kết quả nào ⇒ không gì trả lời thay em ấy được. Các em cũ cũng thôi "đã xong": số liệu vào của
+    lượt mà câu trả lời dựa vào đã khác."""
     h, k = admin_token_headers, da_kiem
     dong = await dong_luot(client, h, k["sid"], k["rid"])
     for ten in "AX":
         pid = k["hs"][ten]
         assert (await _ghi(client, h, k["sid"], pid, bam=dong[pid]["row_hash"], luot=k["rid"])).status_code == 200
-    await _giam_chi_tieu(k)
-    async with AsyncSessionLocal() as s:
-        with pytest.raises(ReviewConflict) as e:
-            await assert_inactive_flags_resolved(s, k["sid"])
-    assert e.value.reason_code == "run_input_outdated"
-
-
-async def test_them_em_chua_kiem_lai_thi_khong_coi_la_da_xu_ly_het_co(client, admin_token_headers, da_kiem):
-    """Em mới vào danh sách chưa có dòng kết quả nào để mang cờ ⇒ phép kiểm cờ phải đòi kiểm lại, không trả lời thay em ấy."""
-    from app.services.admission_review_errors import ReviewConflict
-    from app.services.admission_review_selection_service import assert_inactive_flags_resolved
-
-    h, k = admin_token_headers, da_kiem
-    dong = await dong_luot(client, h, k["sid"], k["rid"])
-    for ten in "AX":
-        pid = k["hs"][ten]
-        assert (await _ghi(client, h, k["sid"], pid, bam=dong[pid]["row_hash"], luot=k["rid"])).status_code == 200
-    async with AsyncSessionLocal() as s:
-        await assert_inactive_flags_resolved(s, k["sid"])  # tiền đề: hai em đang có đều đã xử lý cờ
+    assert [await ket_qua_em(k["sid"], k["hs"][ten]) for ten in "AX"] == [XONG, XONG]  # tiền đề
     await them_ok(client, h, k["sid"], [k["hs"]["B"]], 3)
-    async with AsyncSessionLocal() as s:
-        with pytest.raises(ReviewConflict) as e:
-            await assert_inactive_flags_resolved(s, k["sid"])
-    assert e.value.reason_code == "run_input_outdated"
+    assert k["hs"]["B"] not in await dong_luot(client, h, k["sid"], k["rid"])
+    assert [await ket_qua_em(k["sid"], k["hs"][ten]) for ten in "AX"] == [VUONG_VI_CU, VUONG_VI_CU]
 
 
 # ═══════════════════════════════════════════ mục 13 ═══════════════════════════════════════════
@@ -202,7 +181,7 @@ async def test_sua_quyet_dinh_cu_thi_lua_chon_van_con_hieu_luc(client, admin_tok
         "number": "20/QĐ-GIA", "signed_on": "2026-09-05", "expected_number": None, "expected_signed_on": None})
     assert r.status_code == 200, r.text
     assert (await chi_tiet(client, h, k["sid"]))["version"] == 3
-    assert await _ly_do_cu(client, h, k["sid"], k["hs"]["X"]) == ([], [], None)
+    assert await _ly_do_cu(client, h, k["sid"], k["hs"]["X"]) == ([], [], XONG)
 
 
 # ═══════════════════════════════════════════ lần xét toàn năm ═══════════════════════════════════════════
@@ -227,7 +206,7 @@ async def test_toan_nam_doi_diem_san_khong_them_ly_do_moi(client, admin_token_he
     h, k = admin_token_headers, toan_nam
     assert (await _ghi(client, h, k["sid"], k["x"], bam=k["bam"])).status_code == 200
     await luu_san(client, h, k["d"], k["sid"], 2, oto="13.00")
-    assert await _ly_do_cu(client, h, k["sid"], k["x"]) == ([], [], None)
+    assert await _ly_do_cu(client, h, k["sid"], k["x"]) == ([], [], XONG)
 
 
 async def test_toan_nam_gui_ma_luot_cu_thi_409(client, admin_token_headers, toan_nam):

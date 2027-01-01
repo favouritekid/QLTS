@@ -249,6 +249,34 @@ describe("UtEvidenceCards GĐ2-F1 — từ chối có cam kết", () => {
   })
 })
 
+describe("UtEvidenceCards — bỏ chọn diện khi em đang giữ chỗ ở lần xét đã khoá", () => {
+  const CAU = "Hồ sơ đang giữ chỗ ở lần xét số 3 năm 2026 nên chưa làm được thao tác này. Muốn làm thì mở khoá lần xét ấy trước."
+
+  it.each([
+    ["chưa có tệp (bỏ thẳng)", { status: "missing", document_id: null, document_file_path: null }],
+    ["đã có tệp (qua hộp xác nhận)", {}],
+  ])("%s ⇒ hiện nguyên câu của máy chủ, không phải chữ của axios", async (_ten, muc) => {
+    const { toast } = await import("sonner")
+    const loi = vi.spyOn(toast, "error")
+    server.use(
+      http.get(`${API}/api/v2/admissions/priority-objects/catalog`, () => HttpResponse.json([])),
+      http.delete(`${API}/api/v2/admissions/42/priority-evidence/04`, () =>
+        HttpResponse.json(
+          { error_code: "PROFILE_HELD_BY_REVIEW_SESSION", detail: CAU, sessions: [{ session_id: 71, seq_no: 3, academic_year: 2026 }] },
+          { status: 409 },
+        ),
+      ),
+    )
+    const u = userEvent.setup()
+    renderWithClient(<UtEvidenceCards profile={hoSo(muc)} canVerify isEditable onNavigateToDocuments={() => {}} />)
+    await u.click(screen.getByTestId("ut-evidence-untick-04"))
+    if (!("status" in muc)) await u.click(await screen.findByTestId("ut-untick-confirm"))
+    await waitFor(() => expect(loi).toHaveBeenCalledTimes(1))
+    expect(String(loi.mock.calls[0][0])).toContain(CAU)
+    expect(String(loi.mock.calls[0][0])).not.toMatch(/status code/)
+  })
+})
+
 describe("UtEvidenceCards GĐ2-F1 — 'Đã nhận bản giấy' ở tab Ưu tiên (owner 19-11 câu 2)", () => {
   const URL_GIAY = `${API}/api/v2/admissions/42/priority-evidence/04/paper-submitted`
   const chuaCoDong = { status: "missing", document_id: null, document_file_path: null }

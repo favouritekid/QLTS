@@ -30,6 +30,8 @@ const dong = (over: Record<string, unknown> = {}) => rowSchema.parse({ ...E9_BAN
 describe("F4 — nhãn mã của dòng kết quả (mã lạ ⇒ câu chung có mã)", () => {
   it.each<[string, string]>([
     ["tie_at_last_seat", "Bằng điểm ở chỗ cuối"],
+    ["over_session_cap", "Vượt số tối đa của lần xét"],
+    ["tie_at_session_cap", "Bằng điểm ở chỗ cuối của số tối đa"],
     ["BELOW_MIN_SCORE", "Điểm tổng dưới ngưỡng tối thiểu"],
     ["ELIGIBILITY_FAIL:THPT", "Không đạt điều kiện trình độ văn hoá (THPT)"],
     ["thieu_ma_ho_so", "Lý do khác (mã: thieu_ma_ho_so)"],

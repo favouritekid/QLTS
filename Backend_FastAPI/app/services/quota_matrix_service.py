@@ -32,8 +32,9 @@ from app.schemas.quota_matrix import (
     QuotaMatrixRow,
 )
 # F230 chặng 2b: cột "approved" (số chỗ đã dùng) đếm qua MỘT helper
-# ``quota_occupancy_service`` (Phần A hồ sơ chiếm chỗ không có dòng Quyết định hiệu lực +
-# Phần B dòng Quyết định hiệu lực theo đường xét CHỤP); các cột phễu khác giữ nguyên ở đây.
+# ``quota_occupancy_service`` (Phần A hồ sơ chiếm chỗ không có dòng Quyết định hiệu lực, không
+# đang giữ chỗ + Phần B dòng Quyết định hiệu lực theo đường xét CHỤP + Phần C em đang giữ chỗ
+# theo đường xét cuối CHỤP); các cột phễu khác giữ nguyên ở đây.
 from app.services import quota_occupancy_service as _qos
 
 

@@ -4,11 +4,13 @@
 - Bản ``create_all()`` (``app/models/admission_review_selection.py`` + ``admission_review_selection_ddl.py``) và bản thật ở
   migration ``gd2cs20261122`` không được trôi khỏi nhau (khuôn ``test_gd2c_c1_ddl_lockin.py``): từng câu hàm / trigger, tên + chữ
   CHECK, cột của UNIQUE / khoá ngoại / chỉ mục; lược đồ THẬT so ở ``tests/integration/test_gd2c_c2_migration.py``.
-- Sáu loại lựa chọn (ĐT3 §3 năm loại + thiết kế GĐ2-C §2.2 / owner C5 loại thứ sáu) MỘT nguồn cho CHECK, schema API, dịch vụ.
-- Owner C6: lý do bắt buộc đúng hai loại; owner C5: cờ "đang ngừng" chỉ hai loại xử lý được.
+- Sáu loại lựa chọn (ĐT3 §3 năm loại + thiết kế GĐ2-C §2.2 / owner C5 loại thứ sáu) MỘT nguồn cho CHECK, schema API, dịch vụ. CHECK từ S2
+  rộng hơn (loại của Admin, loại bỏ câu trả lời): phần thêm khoá ở ``test_s2_khoa_ddl_lockin.py``.
+- Owner C6: lý do bắt buộc đúng hai loại trong sáu loại ấy.
 - Chuỗi Alembic một đầu; SQLSTATE mới chỉ ở đúng tệp; cờ hạ cấp mang nghĩa CHO PHÉP; Casbin template == migration; Casbin trỏ
   đúng route thật và route ấy đi qua ``deps.require_review_secretary``; sổ K4; kiểm kê đóng băng.
-- Luật thuần: bảng chân trị "loại áp được cho dòng", "dòng cờ đang ngừng đã xử lý chưa"; thứ tự khoá của đường ghi (đọc mã).
+- Luật thuần: bảng chân trị "loại áp được cho dòng"; thứ tự khoá của đường ghi (đọc mã). Câu hỏi "ngành đang ngừng" nay là một câu như các
+  câu khác: ``test_s2_ket_qua_tung_em.py``.
 - Câu đọc của repository lựa chọn BIÊN DỊCH được trên phương ngữ PostgreSQL (phiên giả, không CSDL) — CI 45192218468 23-11: hai
   câu GET nổ ``Can't determine which FROM clause to join from`` lúc biên dịch; hình dạng JOIN + tương quan "hiệu lực" giữ nghĩa.
 
@@ -40,6 +42,15 @@ SAU_LOAI = (
     "exclude_this_session",
     "keep_despite_inactive",
 )
+#: Hai tệp của ``s2lock20261229`` mang bản MỚI của hàm lựa chọn (và bản cũ để trả lại lúc hạ cấp).
+TEP_S2 = {"app/models/admission_review_lock_ddl.py", "alembic/versions/s2lock20261229_review_session_lock.py"}
+#: CHECK mà S2 thêm vào bảng — gõ TAY: mọc thêm CHECK lạ khác thì các ca dưới vẫn đỏ.
+CHECK_CUA_S2 = {"ck_admission_review_selection_clear_supersedes"}
+#: Hai CHECK mà S2 THAY CHỮ, giữ tên: migration này vẫn mang chữ dưới đây, và hạ cấp của S2 trả lại đúng nó.
+CHECK_S2_THAY_CHU = {
+    "ck_admission_review_selection_kind": "kind IN (%s)" % ",".join("'%s'" % k for k in SAU_LOAI),
+    "ck_admission_review_selection_note_required": "kind NOT IN ('exclude_this_session','defer_supplement') OR note IS NOT NULL",
+}
 
 
 def _chuan_hoa(sql: str) -> str:
@@ -55,7 +66,7 @@ def _mig():
 
 def _rang_buoc_model():
     t = m.AdmissionReviewSelection.__table__
-    ra = {c.name: c for c in t.constraints if c.name}
+    ra = {c.name: c for c in t.constraints if c.name and c.name not in CHECK_CUA_S2}
     ra.update({i.name: i for i in t.indexes})
     return ra
 
@@ -123,7 +134,7 @@ def test_sqlstate_trigger_khop_hang():
 @pytest.mark.parametrize(
     "ma, duoc_phep",
     [
-        ("QLC22", {"app/models/admission_review_selection_ddl.py", "alembic/versions/gd2cs20261122_review_selection.py"}),
+        ("QLC22", {"app/models/admission_review_selection_ddl.py", "alembic/versions/gd2cs20261122_review_selection.py", *TEP_S2}),
         ("QLC23", {"alembic/versions/gd2cs20261122_review_selection.py"}),
         ("QLC24", {"alembic/versions/gd2cs20261122_review_selection.py"}),
     ],
@@ -154,7 +165,7 @@ def test_ten_rang_buoc_va_chi_muc_model_bang_migration():
 
 def test_chu_check_model_bang_migration():
     nguon = _MIGRATION.read_text(encoding="utf-8")
-    checks = {ten: c for ten, c in _rang_buoc_model().items() if isinstance(c, CheckConstraint)}
+    checks = {ten: str(c.sqltext) for ten, c in _rang_buoc_model().items() if isinstance(c, CheckConstraint)}
     assert set(checks) == {
         "ck_admission_review_selection_kind",
         "ck_admission_review_selection_row_hash",
@@ -162,8 +173,8 @@ def test_chu_check_model_bang_migration():
         "ck_admission_review_selection_note_required",
         "ck_admission_review_selection_supersedes_order",
     }
-    for ten, c in checks.items():
-        assert _chuan_hoa(_check_trong_migration(nguon, ten)) == _chuan_hoa(str(c.sqltext)), ten
+    for ten, chu in {**checks, **CHECK_S2_THAY_CHU}.items():
+        assert _chuan_hoa(_check_trong_migration(nguon, ten)) == _chuan_hoa(chu), ten
 
 
 def test_unique_khoa_ngoai_chi_muc_model_bang_migration():
@@ -214,7 +225,7 @@ def test_ho_so_khong_co_khoa_ngoai_va_nguoi_dung_restrict():
     assert cot_user == [("decided_by_user_id", "RESTRICT")]
 
 
-# ── sáu loại + lý do + cờ đang ngừng: MỘT nguồn ───────────────────────────────────────────────────────────────────────
+# ── sáu loại + lý do: MỘT nguồn ───────────────────────────────────────────────────────────────────────
 def test_sau_loai_lua_chon_mot_nguon_cho_check_va_schema():
     from typing import get_args
 
@@ -222,25 +233,12 @@ def test_sau_loai_lua_chon_mot_nguon_cho_check_va_schema():
 
     assert m.SELECTION_KINDS == SAU_LOAI
     assert get_args(SelectionKind) == SAU_LOAI
-    assert m.CHECK_SELECTION_KIND == "kind IN (%s)" % ",".join("'%s'" % k for k in SAU_LOAI)
+    assert set(SAU_LOAI) < set(re.findall(r"kind = '(\w+)'", m.CHECK_SELECTION_KIND))  # đủ tập: ``test_s2_khoa_ddl_lockin.py``
 
 
 def test_owner_c6_bat_buoc_ly_do_dung_hai_loai():
-    assert set(m.SELECTION_KINDS_REASON_REQUIRED) == {"exclude_this_session", "defer_supplement"}
-    assert m.CHECK_SELECTION_NOTE_REQUIRED == (
-        "kind NOT IN ('exclude_this_session','defer_supplement') OR note IS NOT NULL"
-    )
-
-
-def test_owner_c5_co_dang_ngung_chi_hai_loai_xu_ly():
-    assert set(m.SELECTION_KINDS_RESOLVING_INACTIVE) == {"keep_despite_inactive", "exclude_this_session"}
-
-
-def test_co_dang_ngung_lay_tu_luat_gd2b():
-    from app.services import admission_review_rules as rules
-    from app.services import admission_review_selection_service as svc
-
-    assert svc.INACTIVE_FLAGS == (rules.FLAG_OFFERING_INACTIVE, rules.FLAG_MAJOR_INACTIVE)
+    """Trong sáu loại của Ban thư ký. Loại Admin điều chỉnh (S2) cũng bắt buộc, và cả bốn khớp CHECK: ``test_s2_khoa_ddl_lockin.py``."""
+    assert set(m.SELECTION_KINDS_REASON_REQUIRED) & set(SAU_LOAI) == {"exclude_this_session", "defer_supplement"}
 
 
 # ── chuỗi Alembic + hạ cấp ────────────────────────────────────────────────────────────────────────────────────────────
@@ -326,7 +324,7 @@ def test_casbin_tro_dung_route_that_va_route_di_qua_cong_thu_ky():
         assert deps.require_quota_table_admin not in goi, (a, o)
 
 
-def test_route_lua_chon_dung_bo_ba_route_cua_module_rieng():
+def test_route_lua_chon_dung_sau_route_cua_module_rieng():
     from fastapi.routing import APIRoute
 
     from app.main import fastapi_app
@@ -340,6 +338,9 @@ def test_route_lua_chon_dung_bo_ba_route_cua_module_rieng():
     assert duong == [
         ("GET", "/api/admission-config/review-sessions/{session_id}/selections"),
         ("GET", "/api/admission-config/review-sessions/{session_id}/selections/{profile_id}"),
+        ("POST", "/api/admission-config/review-sessions/{session_id}/adjustments/{profile_id}/clear"),
+        ("POST", "/api/admission-config/review-sessions/{session_id}/selections/{profile_id}/clear"),
+        ("PUT", "/api/admission-config/review-sessions/{session_id}/adjustments/{profile_id}"),
         ("PUT", "/api/admission-config/review-sessions/{session_id}/selections/{profile_id}"),
     ]
 
@@ -360,166 +361,18 @@ def test_dong_bang_co_route_ghi_va_module():
 
 
 # ── luật thuần ────────────────────────────────────────────────────────────────────────────────────────────────────────
-KHONG_AP = "selection_kind_not_applicable"
-VUOT, NV_KE, CHO_BS, KHONG_DT = "admit_over_major_quota", "consider_next_choice", "defer_supplement", "admit_without_ethnic_bonus"
-BON_GOI_Y = (VUOT, NV_KE, CHO_BS, KHONG_DT)
-
-
-@pytest.mark.parametrize(
-    "loai, nv, co, goi_y, mong_doi",
-    [
-        # Bốn loại theo GỢI Ý của GĐ2-B: áp được KHI VÀ CHỈ KHI dòng mang đúng gợi ý ấy (rà hợp nhất 23-11 H5.2, CLAUDE.md §7).
-        (VUOT, 11, (), (VUOT,), None),
-        (VUOT, 11, (), (), KHONG_AP),  # dòng ``auto`` (trong số chỗ) — máy xét không gợi ý trúng vượt
-        (VUOT, 11, (), (NV_KE,), KHONG_AP),
-        (NV_KE, 11, (), (VUOT, NV_KE), None),
-        (NV_KE, 11, (), (VUOT,), KHONG_AP),  # không còn NV sau xét được (vd chỉ còn học vụ chỉ tiêu 0)
-        (CHO_BS, 11, (), (KHONG_DT, CHO_BS), None),
-        (CHO_BS, 11, (), (), KHONG_AP),
-        (CHO_BS, None, ("ethnic_priority_undetermined",), (), KHONG_AP),  # ``not_passed`` + cờ dân tộc: máy xét không gợi ý
-        (KHONG_DT, 11, (), (KHONG_DT, CHO_BS), None),
-        (KHONG_DT, 11, (), (), KHONG_AP),
-        # Ràng buộc định nghĩa: loại nói về NV được xếp mà dòng không có NV được xếp (dòng lạ) ⇒ không áp, kể cả khi có gợi ý.
-        (VUOT, None, (), (VUOT,), KHONG_AP),
-        (KHONG_DT, None, (), (KHONG_DT,), KHONG_AP),
-        # "Vẫn giữ" (owner C5): có NV được xếp + cờ đang ngừng (một trong hai cờ là đủ); gợi ý không liên quan.
-        ("keep_despite_inactive", 11, ("offering_inactive",), (), None),
-        ("keep_despite_inactive", 11, ("major_inactive", "quota_closed"), (), None),
-        ("keep_despite_inactive", 11, ("quota_closed",), (), KHONG_AP),
-        ("keep_despite_inactive", 11, (), BON_GOI_Y, KHONG_AP),
-        ("keep_despite_inactive", None, ("offering_inactive",), (), KHONG_AP),
-        # "Loại khỏi lần này": mọi dòng.
-        ("exclude_this_session", 11, (), (), None),
-        ("exclude_this_session", None, (), (), None),
-        # Mã lạ — kể cả khi chính mã ấy nằm trong gợi ý — không mở được loại lạ.
-        ("loai_la", 11, (), (), KHONG_AP),
-        ("loai_la", 11, (), ("loai_la",), KHONG_AP),
-    ],
-)
-def test_loai_ap_duoc_cho_dong(loai, nv, co, goi_y, mong_doi):
-    from app.services.admission_review_selection_service import kind_applicability_error
-
-    assert kind_applicability_error(loai, considered_choice_id=nv, flags=co, decision_hints=goi_y) == mong_doi
-
-
-@pytest.mark.parametrize(
-    "nv, co, goi_y, mong_doi",
-    [
-        (11, (), (), ["exclude_this_session"]),
-        (11, (), (VUOT, NV_KE), [VUOT, NV_KE, "exclude_this_session"]),
-        (11, ("major_inactive",), (KHONG_DT, CHO_BS), [CHO_BS, KHONG_DT, "exclude_this_session", "keep_despite_inactive"]),
-        (11, ("major_inactive",), BON_GOI_Y, list(SAU_LOAI)),
-        (None, (), (), ["exclude_this_session"]),
-    ],
-)
-def test_danh_sach_loai_chon_duoc_cung_vi_tu_voi_cong_ghi(nv, co, goi_y, mong_doi):
-    """Danh sách cho giao diện (L4 đưa vào bản xem dòng) = ĐÚNG các loại cổng ghi nhận — MỘT vị từ."""
-    from app.services.admission_review_selection_service import applicable_selection_kinds
-
-    assert applicable_selection_kinds(considered_choice_id=nv, flags=co, decision_hints=goi_y) == mong_doi
+#: "Loại nào ghi được cho em lúc này" ở ``test_s2_ket_qua_tung_em.py`` (vét cạn mọi tổ hợp mã của máy xét, so với cách hỏi cũ).
+BON_GOI_Y = ("admit_over_major_quota", "consider_next_choice", "defer_supplement", "admit_without_ethnic_bonus")
 
 
 def test_bon_loai_lua_chon_trung_bon_ma_goi_y_cua_gd2b():
     """CLAUDE.md §7: mã loại "theo gợi ý" = ĐÚNG mọi hằng ``HINT_*`` của luật GĐ2-B (GĐ2-B thêm / đổi gợi ý ⇒ đỏ — phải quyết loại
     lựa chọn tương ứng, không lặng lẽ lệch); hai loại còn lại là của riêng C2 (owner C5)."""
     from app.services import admission_review_rules as R
-    from app.services import admission_review_selection_service as svc
 
     goi_y = {v for k, v in vars(R).items() if k.startswith("HINT_")}
-    assert svc.KINDS_FROM_DECISION_HINTS == goi_y == set(BON_GOI_Y)
+    assert goi_y == set(BON_GOI_Y)
     assert set(m.SELECTION_KINDS) - goi_y == {m.SELECTION_EXCLUDE_THIS_SESSION, m.SELECTION_KEEP_DESPITE_INACTIVE}
-
-
-def _dong_that_cua_may_xet_gd2b():
-    """Dòng THẬT do máy xét GĐ2-B dựng (``admission_review_rules.evaluate_run`` trên dữ kiện SẠCH của ``test_gd2b_luat_thuan``) —
-    phủ đủ bốn gợi ý, ``needs_decision`` có / không gợi ý, cờ "đang ngừng", cả bốn tab."""
-    from decimal import Decimal as D
-
-    from app.services import admission_review_rules as R
-    from tests.unit import test_gd2b_luat_thuan as B
-
-    hv_1_cho = {B.HV1: B._hv(B.HV1, annual_quota=1), B.HV2: B._hv(B.HV2), B.HV3: B._hv(B.HV3)}
-    a = B._ho_so(1001, nvs=[B._nv(511, 1, B.HV1, subject_total=D("18"))])
-    b_hai_nv = B._ho_so(1002, nvs=[B._nv(521, 1, B.HV1, subject_total=D("17")), B._nv(522, 2, B.HV2)])
-    b_mot_nv = B._ho_so(1002, nvs=[B._nv(521, 1, B.HV1, subject_total=D("17"))])
-    nhom_het = (R.GroupFacts(B.NHOM, "N1", "Nhóm 1", ceiling=1),)
-    cu_tru_tu_choi = {B.HOC_BA: B._giay(), B.KHAI_SINH: B._giay(2), B.CU_TRU: B._giay(3, status="rejected")}
-    ngung = {B.HV1: B._hv(B.HV1, offering_inactive=True, major_inactive=True), B.HV2: B._hv(B.HV2), B.HV3: B._hv(B.HV3)}
-    luot = (
-        B._chay(a, b_hai_nv, run=B._run(hv=hv_1_cho)),  # BT20: ``auto`` + vượt chỉ tiêu (trúng vượt + NV kế)
-        B._chay(a, b_mot_nv, run=B._run(hv=hv_1_cho, groups=nhom_het)),  # nhóm hết chỗ, không NV sau: cần quyết, KHÔNG gợi ý
-        B._chay(B._dtts(docs=cu_tru_tu_choi)),  # BT14: ưu tiên dân tộc chưa xác định, đạt sàn (không cộng dân tộc + chờ bổ sung)
-        B._chay(B._dtts(docs=cu_tru_tu_choi, nvs=[B._nv(501, 1, B.HV1, subject_total=D("13.00"))])),  # ``not_passed`` + cờ dân tộc
-        B._chay(B._ho_so(), run=B._run(hv=ngung)),  # BT41: ``auto`` + cờ đang ngừng
-        B._run_hon_hop(),  # ``auto`` / ``needs_decision`` / ``not_passed`` / ``ineligible`` (nhiều mã)
-    )
-    return [r for l in luot for r in l.rows]
-
-
-def _loai_cho_dong(svc, r):
-    return svc.applicable_selection_kinds(
-        considered_choice_id=r.considered.choice_id if r.considered is not None else None,
-        flags=r.flags,
-        decision_hints=r.decision_hints,
-    )
-
-
-def test_loai_theo_goi_y_khop_dung_decision_hints_tren_dong_that_cua_may_xet_gd2b():
-    """CLAUDE.md §7 — test KHOÁ HAI BÊN BẰNG NHAU (rà hợp nhất 23-11 H5.2): trên dòng THẬT của máy xét GĐ2-B, tập loại "theo gợi ý"
-    mà C2 cho chọn == ĐÚNG ``decision_hints`` của dòng. Ca tự kiểm độ phủ của bộ dữ kiện (đủ bốn gợi ý, có dòng cần quyết KHÔNG gợi ý,
-    đủ bốn tab) — dữ kiện trôi thì đỏ ở đây, không xanh rỗng."""
-    from app.services import admission_review_rules as R
-    from app.services import admission_review_selection_service as svc
-
-    dong = _dong_that_cua_may_xet_gd2b()
-    assert set().union(*(r.decision_hints for r in dong)) == set(BON_GOI_Y)
-    assert {r.tab for r in dong} == {R.TAB_AUTO, R.TAB_NEEDS_DECISION, R.TAB_NOT_PASSED, R.TAB_INELIGIBLE}
-    assert any(r.tab == R.TAB_NEEDS_DECISION and not r.decision_hints for r in dong)
-    for r in dong:
-        theo_goi_y = {k for k in _loai_cho_dong(svc, r) if k in svc.KINDS_FROM_DECISION_HINTS}
-        assert theo_goi_y == set(r.decision_hints), (r.profile_id, r.tab, r.decision_hints)
-
-
-def test_van_giu_ap_duoc_dung_khi_dong_that_mang_co_dang_ngung():
-    from app.services import admission_review_selection_service as svc
-
-    dong = _dong_that_cua_may_xet_gd2b()
-    assert any(set(r.flags) & set(svc.INACTIVE_FLAGS) for r in dong)
-    for r in dong:
-        co_ngung = bool(set(r.flags) & set(svc.INACTIVE_FLAGS))
-        assert (m.SELECTION_KEEP_DESPITE_INACTIVE in _loai_cho_dong(svc, r)) == co_ngung, (r.profile_id, r.flags)
-
-
-@pytest.mark.parametrize(
-    "loai, bam_chon, luat_cu, mong_doi",
-    [
-        (None, None, False, "missing"),
-        (None, None, True, "missing"),
-        ("admit_over_major_quota", "a" * 64, False, "not_resolving"),
-        ("admit_over_major_quota", "a" * 64, True, "not_resolving"),
-        ("consider_next_choice", "a" * 64, False, "not_resolving"),
-        ("defer_supplement", "a" * 64, False, "not_resolving"),
-        ("admit_without_ethnic_bonus", "a" * 64, False, "not_resolving"),
-        ("keep_despite_inactive", "b" * 64, False, "stale"),
-        ("exclude_this_session", "b" * 64, False, "stale"),
-        # R32 / W3: mã băm khớp nhưng kết quả theo luật cũ ⇒ vẫn "stale".
-        ("keep_despite_inactive", "a" * 64, True, "stale"),
-        ("exclude_this_session", "a" * 64, True, "stale"),
-        ("keep_despite_inactive", "a" * 64, False, None),
-        ("exclude_this_session", "a" * 64, False, None),
-    ],
-)
-def test_dong_co_dang_ngung_da_xu_ly_chua(loai, bam_chon, luat_cu, mong_doi):
-    from app.services.admission_review_selection_service import classify_inactive_row
-
-    # S1: ``input_outdated`` bắt buộc truyền; lần xét toàn năm luôn ``False`` ⇒ bảng chân trị cũ giữ nguyên. Ca ``True`` ở
-    # ``test_s1_luat_thuan.py``.
-    assert (
-        classify_inactive_row(
-            row_hash="a" * 64, selection_kind=loai, selection_row_hash=bam_chon, rule_outdated=luat_cu, input_outdated=False
-        )
-        == mong_doi
-    )
 
 
 @pytest.mark.parametrize("vao, ra", [(None, None), ("", None), ("   ", None), ("  Thiếu học bạ  ", "Thiếu học bạ")])
@@ -533,23 +386,30 @@ def test_chuan_hoa_ly_do(vao, ra):
 def test_duong_ghi_khoa_lan_xet_roi_ho_so_roi_moi_doc_va_chen_khong_dong_tien():
     """Thiết kế §3.1: ghi lựa chọn = lần xét ``FOR UPDATE`` → hồ sơ ``FOR UPDATE`` → đọc → chèn; không chạm dòng tiền. Lý do bắt buộc
     kiểm TRƯỚC mọi khoá (lỗi đầu vào). Khoá năm (S1) chỉ ở lần xét theo danh sách, đứng trước dòng lần xét — ca hai phiên ở
-    ``test_s1_hai_phien_api.py``."""
+    ``test_s1_hai_phien_api.py``. Bốn đường ghi (chọn, bỏ chọn, điều chỉnh, bỏ điều chỉnh) dùng MỘT chỗ khoá và kiểm, MỘT chỗ chèn."""
     from app.services import admission_review_selection_service as svc
 
-    src = inspect.getsource(svc.record_selection)
+    src = inspect.getsource(svc._open_target)
     thu_tu = [
-        src.index("SELECTION_KINDS_REASON_REQUIRED"),
         src.index("_lock_session_for_selection("),
         src.index("repo.lock_profile("),
         src.index("repo.latest_done_evaluate_run_id("),
+        src.index("repo.selection_history("),
         src.index("repo.get_row("),
-        src.index("based_on_row_hash != row.row_hash"),
+        src.index("seen.row_hash != row.row_hash"),
         src.index("repo.effective_selection("),
-        src.index("repo.insert_selection("),
     ]
     assert thu_tu == sorted(thu_tu)
+    ghi = {ten: inspect.getsource(getattr(svc, ten)) for ten in (
+        "record_selection", "clear_selection", "record_adjustment", "clear_adjustment")}
+    for ten, than in ghi.items():
+        chen = min(than.index(c) for c in ("_append(", "_clear(") if c in than.replace(ten + "(", " " * (len(ten) + 1)))
+        assert than.index("_open_target(") < chen, ten
+    assert ghi["record_selection"].index("SELECTION_KINDS_REASON_REQUIRED") < ghi["record_selection"].index("_open_target(")
+    ca_tep = inspect.getsource(svc)
+    assert ca_tep.count("repo.insert_selection(") == inspect.getsource(svc._append).count("repo.insert_selection(") == 1
     for cam in ("lock_review_year", "review_year_lock", "fee_", "payment", "lock_users_in_id_order"):
-        assert cam not in src, cam
+        assert not [t for t, than in {**ghi, "_open_target": src, "_append": inspect.getsource(svc._append)}.items() if cam in than], cam
 
 
 @pytest.mark.parametrize("pham_vi, mong", [("year", ["lan_xet"]), ("list", ["nam", "lan_xet"])])
@@ -605,15 +465,37 @@ async def test_lan_xet_xuat_hien_sau_cau_doc_pham_vi_thi_404_khong_khoa_gi(monke
     assert e.value.status_code == 404 and goi == []
 
 
-def test_route_ghi_commit_sau_dich_vu():
+#: Bốn route ghi của module → hàm dịch vụ mà nó gọi. Gõ TAY.
+ROUTE_GHI_GOI = {
+    "put_review_selection": "record_selection",
+    "clear_review_selection": "clear_selection",
+    "put_review_adjustment": "record_adjustment",
+    "clear_review_adjustment": "clear_adjustment",
+}
+
+
+def test_so_route_ghi_du_moi_route_co_commit_cua_module():
     from app.routers import admission_review_selection as r
 
-    src = inspect.getsource(r.put_review_selection)
-    assert src.index("selection_service.record_selection(") < src.index("await db.commit()")
+    co_commit = {
+        ten
+        for ten, ham in vars(r).items()
+        if inspect.iscoroutinefunction(ham) and ham.__module__ == r.__name__ and "db.commit()" in inspect.getsource(ham)
+    }
+    assert co_commit == set(ROUTE_GHI_GOI)
 
 
-def test_route_ghi_kiem_phan_hoi_truoc_commit_bang_helper_cua_l4():
-    """Rà hợp nhất 23-11 I1 — CLAUDE.md §6: L4 vá 4 route ghi (E1 / E4 / E5 / E6); PUT lựa chọn là route ghi thứ NĂM cùng tiền tố.
+@pytest.mark.parametrize("ten", sorted(ROUTE_GHI_GOI))
+def test_route_ghi_commit_sau_dich_vu(ten):
+    from app.routers import admission_review_selection as r
+
+    src = inspect.getsource(getattr(r, ten))
+    assert src.index("selection_service.%s(" % ROUTE_GHI_GOI[ten]) < src.index("await db.commit()")
+
+
+@pytest.mark.parametrize("ten", sorted(ROUTE_GHI_GOI))
+def test_route_ghi_kiem_phan_hoi_truoc_commit_bang_helper_cua_l4(ten):
+    """Rà hợp nhất 23-11 I1 — CLAUDE.md §6: L4 vá 4 route ghi (E1 / E4 / E5 / E6); các route ghi ở đây cùng tiền tố.
     ``response_checked_before_commit`` (MỘT helper — đúng hàm của ``app.routers.admission_review``) với ĐÚNG ``response_model`` của
     route, gọi một lần, TRƯỚC ``db.commit()``. Hành vi (CSDL không đổi khi thân lệch): ``test_i1_phan_hoi_lech_schema_500_khong_ghi_gi``
     ở ``tests/api/test_gd2c_c2_lua_chon_api.py``."""
@@ -626,27 +508,30 @@ def test_route_ghi_kiem_phan_hoi_truoc_commit_bang_helper_cua_l4():
     from app.routers import admission_review_selection as r
 
     assert r.response_checked_before_commit is l4.response_checked_before_commit
-    goi = [n for n in ast.walk(ast.parse(inspect.getsource(r.put_review_selection))) if isinstance(n, ast.Call)]
+    goi = [n for n in ast.walk(ast.parse(inspect.getsource(getattr(r, ten)))) if isinstance(n, ast.Call)]
     kiem = [n for n in goi if isinstance(n.func, ast.Name) and n.func.id == "response_checked_before_commit"]
     commit = [n for n in goi if isinstance(n.func, ast.Attribute) and n.func.attr == "commit"]
     assert len(kiem) == 1 and len(commit) == 1, (len(kiem), len(commit))
     assert (kiem[0].lineno, kiem[0].col_offset) < (commit[0].lineno, commit[0].col_offset)
-    route = next(x for x in fastapi_app.routes if isinstance(x, APIRoute) and x.endpoint is r.put_review_selection)
+    route = next(x for x in fastapi_app.routes if isinstance(x, APIRoute) and x.endpoint is getattr(r, ten))
     assert isinstance(kiem[0].args[0], ast.Name) and kiem[0].args[0].id == route.response_model.__name__
 
 
 # ── câu đọc của repository biên dịch được (phiên giả, không CSDL) ──────────────────────────────────────────────────────
 # CI 45192218468 (23-11): ba ca GET lựa chọn ở ``tests/api/test_gd2c_c2_lua_chon_api.py`` đỏ ``InvalidRequestError: Can't
-# determine which FROM clause to join from`` tại ``list_effective_selections`` / ``selection_history`` — ORM không chọn được vế trái
+# determine which FROM clause to join from`` tại ``session_selections`` / ``selection_history`` — ORM không chọn được vế trái
 # của ``outerjoin`` (hai ứng viên: bảng lựa chọn và ``user``; ON chứa câu con "lượt mới nhất"). Lỗi nổ lúc BIÊN DỊCH câu, chưa chạm
 # CSDL ⇒ một phiên giả chỉ biên dịch là đủ thấy, ở lát unit. Biến thể kiểm ngược: bỏ ``.select_from(Sel)`` ở
-# ``_selections_with_people_and_current_row`` ⇒ ``test_cau_doc_cua_repository_lua_chon_bien_dich_duoc[list_effective_selections]``
+# ``_selections_with_people_and_current_row`` ⇒ ``test_cau_doc_cua_repository_lua_chon_bien_dich_duoc[session_selections]``
 # và ``[selection_history]`` đỏ với ĐÚNG ``InvalidRequestError`` ấy.
 class _KetQuaRong:
-    """Đủ ba cách đọc kết quả mà repository lựa chọn dùng; luôn rỗng."""
+    """Đủ các cách đọc kết quả mà repository lựa chọn dùng; luôn rỗng."""
 
     def all(self):
         return []
+
+    def scalar_one(self):
+        return False
 
     def one_or_none(self):
         return None
@@ -675,10 +560,10 @@ _HAM_DOC = {
     "run_inputs": ((1, 2),),  # S1 — đầu vào của các lượt mà lựa chọn dựa vào
     "get_row": (3, 7),
     "effective_selection": (1, 7),
-    "list_effective_selections": (1,),
+    "session_selections": (1,),
     "selection_history": (1, 7),
+    "has_answers": (1, [7, 8]),
     "user_summary": (5,),
-    "rows_with_flags_and_effective_selection": (1, ("offering_inactive",)),
 }
 #: Hàm GHI qua ORM (``add`` + ``flush``) — không đi qua ``execute``.
 _HAM_GHI_ORM = {"insert_selection"}
@@ -718,7 +603,7 @@ async def test_cau_doc_nhan_luat_cua_luot_chi_doc_mot_cot_theo_id():
     assert "FOR UPDATE" not in sql and "FOR SHARE" not in sql, sql
 
 
-@pytest.mark.parametrize("ten", ["list_effective_selections", "selection_history"])
+@pytest.mark.parametrize("ten", ["session_selections", "selection_history"])
 async def test_cau_doc_lua_chon_noi_tu_bang_lua_chon_dong_hien_tai_noi_ngoai_nguoi_ghi_noi_trong(ten):
     """Đặt vế trái tường minh KHÔNG đổi nghĩa: FROM bắt đầu ở bảng lựa chọn; dòng hiện tại nối NGOÀI theo (lượt ``evaluate`` xong
     mới nhất, hồ sơ) — hồ sơ rời lượt mới nhất vẫn còn lựa chọn, ``row_hash`` NULL ⇒ ``is_stale``; người ghi nối TRONG."""
@@ -731,10 +616,23 @@ async def test_cau_doc_lua_chon_noi_tu_bang_lua_chon_dong_hien_tai_noi_ngoai_ngu
     ), sql
 
 
-async def test_danh_sach_hieu_luc_tuong_quan_voi_dong_lua_chon_ngoai():
+@pytest.mark.parametrize("ten", ["session_selections", "selection_history"])
+async def test_cau_doc_chuoi_khong_loc_bot_dong_nao(ten):
+    """Đọc thiếu một dòng thì câu trả lời đã cũ có thể thành còn mới (``admission_review_answers``): chỉ lọc theo lần xét và hồ sơ."""
+    loc = (await _sql_cua(ten)).rsplit(" WHERE ", 1)[1].split(" ORDER BY ")[0]
+    assert "supersedes_id" not in loc and "kind" not in loc and "NOT" not in loc, loc
+
+
+async def test_danh_sach_lua_chon_sap_theo_ho_so_roi_theo_thu_tu_ghi():
+    sql = await _sql_cua("session_selections")
+    assert sql.endswith("ORDER BY admission_review_selection.profile_id, admission_review_selection.id"), sql
+
+
+async def test_dong_cuoi_chuoi_tuong_quan_voi_dong_lua_chon_ngoai():
     """Vị từ "chưa bị thay" (``_is_effective``) TƯƠNG QUAN với dòng lựa chọn của câu ngoài: câu con chỉ có bí danh ``later``. Không
-    tương quan (``FROM … AS …_1, admission_review_selection``) thì chỉ cần MỘT lần đổi ý ở bất kỳ hồ sơ nào là danh sách rỗng."""
-    sql = await _sql_cua("list_effective_selections")
+    tương quan (``FROM … AS …_1, admission_review_selection``) thì chỉ cần MỘT lần đổi ý ở bất kỳ hồ sơ nào là mọi em thành chưa có dòng
+    nào, và cổng ghi nhận ``supersedes_id`` để trống."""
+    sql = await _sql_cua("effective_selection")
     assert (
         "FROM admission_review_selection AS admission_review_selection_1 "
         "WHERE admission_review_selection_1.supersedes_id = admission_review_selection.id" in sql
@@ -745,18 +643,18 @@ async def test_danh_sach_hieu_luc_tuong_quan_voi_dong_lua_chon_ngoai():
 # ═══════════════════ R32 / W3 — lựa chọn cũ theo LUẬT (vị từ chung + cột của hai câu đọc) ═══════════════════
 @pytest.mark.parametrize(
     "luot_moi_nhat, luot_dua_vao, cu",
-    [("gd2b-3", "gd2b-3", False), ("gd2b-2", "gd2b-3", True), ("gd2b-3", "gd2b-2", True), (None, "gd2b-3", True),
-     ("gd2b-3", None, True)],
+    [("gd2b-4", "gd2b-4", False), ("gd2b-3", "gd2b-4", True), ("gd2b-4", "gd2b-3", True), (None, "gd2b-4", True),
+     ("gd2b-4", None, True)],
 )
 def test_w3_lua_chon_cu_theo_luat_khi_mot_trong_hai_luot_khac_luat_hien_hanh(luot_moi_nhat, luot_dua_vao, cu):
+    from app.services.admission_review_answers import selection_rule_outdated
     from app.services.admission_review_rules import RULE_VERSION
-    from app.services.admission_review_selection_service import selection_rule_outdated
 
-    assert RULE_VERSION == "gd2b-3", "bảng chân trị viết cho luật hiện hành gd2b-3 — đổi luật thì viết lại bảng"
+    assert RULE_VERSION == "gd2b-4", "bảng chân trị viết cho luật hiện hành gd2b-4 — đổi luật thì viết lại bảng"
     assert selection_rule_outdated(luot_moi_nhat, luot_dua_vao, "year") is cu  # S1: phạm vi bắt buộc truyền
 
 
-#: R32 / W3 — hai câu con vô hướng nhãn luật trong SELECT của ba câu đọc lựa chọn (đã biên dịch, khoảng trắng chuẩn hoá).
+#: R32 / W3 — hai câu con vô hướng nhãn luật trong SELECT của hai câu đọc lựa chọn (đã biên dịch, khoảng trắng chuẩn hoá).
 #: Tên bí danh (``admission_review_run_1``…) và nhãn cột hàm (``max(…) AS max_1``) do SQLAlchemy tự đặt — không ghim con số
 #: (``(?:_\d+)?``, ``(?: AS \w+)?``). Ghim CẤU TRÚC:
 #: * lượt mới nhất: câu ngoài trên bảng lượt (có bí danh hay không — không phải bất biến); câu con ``max(id)`` bên trong CÓ ``FROM
@@ -775,7 +673,7 @@ _MAU_LUAT_LUOT_DUA_VAO = re.compile(
 )
 
 
-@pytest.mark.parametrize("ten", ["list_effective_selections", "selection_history", "rows_with_flags_and_effective_selection"])
+@pytest.mark.parametrize("ten", ["session_selections", "selection_history"])
 async def test_w3_cau_doc_lua_chon_mang_nhan_luat_cua_luot_moi_nhat_va_luot_dua_vao(ten):
     """Hai cột nhãn luật: lượt mới nhất (câu con ``max(id)`` GIỮ ``FROM`` riêng — không bị tương quan vào câu bao) và lượt dựa vào
     (TƯƠNG QUAN với ``based_on_run_id`` của dòng lựa chọn câu ngoài). Mỗi mẫu khớp ĐÚNG một lần."""
@@ -786,7 +684,7 @@ async def test_w3_cau_doc_lua_chon_mang_nhan_luat_cua_luot_moi_nhat_va_luot_dua_
 
 
 
-# ═══════════════════ R40 / Y4 — lý do "đã cũ" (MỘT vị từ cho bản đọc và C4) + khoá hợp đồng phản hồi lựa chọn ═══════════════════
+# ═══════════════════ R40 / Y4 — lý do "đã cũ" + khoá hợp đồng phản hồi lựa chọn ═══════════════════
 @pytest.mark.parametrize(
     "bam_hien_tai, bam_chon, luat_cu, ly_do",
     [
@@ -799,7 +697,7 @@ async def test_w3_cau_doc_lua_chon_mang_nhan_luat_cua_luot_moi_nhat_va_luot_dua_
     ],
 )
 def test_y4_ly_do_lua_chon_cu(bam_hien_tai, bam_chon, luat_cu, ly_do):
-    from app.services.admission_review_selection_service import selection_stale_reasons
+    from app.services.admission_review_answers import selection_stale_reasons
 
     assert selection_stale_reasons(bam_hien_tai, bam_chon, rule_outdated=luat_cu, input_reason=None) == ly_do
     # S1: đầu vào cũ là lý do THÊM, đứng cuối — không che hai lý do kia.
@@ -809,30 +707,42 @@ def test_y4_ly_do_lua_chon_cu(bam_hien_tai, bam_chon, luat_cu, ly_do):
 
 
 def test_y4_ma_ly_do_cua_schema_bang_hang_cua_dich_vu():
-    """``StaleReason`` (schema phản hồi) == bốn hằng mà dịch vụ trả — thêm / đổi một mã một bên ⇒ ĐỎ (giao diện ánh xạ đúng các mã
+    """``StaleReason`` (schema phản hồi) == năm hằng mà hàm đọc chuỗi trả — thêm / đổi một mã một bên ⇒ ĐỎ (giao diện ánh xạ đúng các mã
     này, ``frontend/src/lib/zod/review-selections.ts`` ``STALE_REASONS``). ``input_outdated``: S1 §3.5; ``session_cancelled``: S1 bổ
-    sung 7."""
+    sung 7; ``replaced_by_old_rule``: S2."""
     import typing
 
     from app.schemas.admission_review_selection import StaleReason
-    from app.services import admission_review_selection_service as svc
+    from app.services import admission_review_answers as A
 
+    assert set(typing.get_args(StaleReason)) == {v for k, v in vars(A).items() if k.startswith("STALE_REASON_")}
     assert typing.get_args(StaleReason) == (
-        svc.STALE_REASON_ROW_CHANGED,
-        svc.STALE_REASON_RULE_OUTDATED,
-        svc.STALE_REASON_INPUT_OUTDATED,
-        svc.STALE_REASON_SESSION_CANCELLED,
-    ) == ("row_changed", "rule_outdated", "input_outdated", "session_cancelled")
+        "row_changed", "rule_outdated", "input_outdated", "session_cancelled", "replaced_by_old_rule",
+    )
+
+
+def test_loai_doc_duoc_va_cau_hoi_cua_schema_bang_hang_cua_mo_hinh():
+    """Dòng mang loại mà schema không biết thì cả danh sách trả 500. ``SelectionKind`` (loại GỬI được) vẫn đúng sáu loại cũ."""
+    import typing
+
+    from app.schemas.admission_review_selection import SelectionKindRead, SelectionQuestion
+
+    assert typing.get_args(SelectionKindRead) == m.SELECTION_KINDS_ALL and len(m.SELECTION_KINDS_ALL) == 13
+    assert typing.get_args(SelectionQuestion) == m.SELECTION_QUESTIONS == ("seat", "ethnic", "inactive", "exclude", "admin")
 
 
 def test_y4_khoa_tap_truong_phan_hoi_lua_chon():
     """Hợp đồng phản hồi ``SelectionView`` (ghi + danh sách + lịch sử) — TẬP trường khoá cứng; giao diện (Zod ``selectionSchema``)
     soi gương đúng tập này. Thêm / bỏ trường ⇒ ĐỎ ⇒ sửa CẢ Zod cùng lượt."""
-    from app.schemas.admission_review_selection import SelectionView
+    from app.schemas.admission_review_selection import SelectionHistoryOut, SelectionListOut, SelectionView
 
     assert set(SelectionView.model_fields) == {
-        "id", "session_id", "profile_id", "kind", "choice_id", "based_on_run_id", "based_on_row_hash", "decided_by_user_id",
+        "id", "session_id", "profile_id", "question", "kind", "choice_id", "based_on_run_id", "based_on_row_hash", "decided_by_user_id",
         "decided_by_username", "decided_by_full_name", "decided_at", "note", "supersedes_id", "is_stale", "stale_reasons",
+    }
+    assert set(SelectionListOut.model_fields) == {"session_id", "latest_run_id", "items"}
+    assert set(SelectionHistoryOut.model_fields) == {
+        "session_id", "profile_id", "effective_selection_id", "current_answers", "items",
     }
 
 
@@ -842,17 +752,15 @@ def test_y4_ban_xem_dich_vu_khop_schema_va_is_stale_theo_ly_do():
     from types import SimpleNamespace
 
     from app.schemas.admission_review_selection import SelectionView
-    from app.services.admission_review_selection_service import _view
+    from app.services.admission_review_answers import ReadSelection
+    from app.services.admission_review_selection_service import _line, _view
 
     sel = SimpleNamespace(
         id=1, session_id=2, profile_id=3, kind="keep_despite_inactive", choice_id=None, based_on_run_id=4,
         based_on_row_hash="a" * 64, decided_by_user_id=5, decided_at=datetime(2026, 11, 28, tzinfo=timezone.utc), note=None,
         supersedes_id=None,
     )
-    chi_luat = _view(sel, "a" * 64, "u", "U", rule_outdated=True, input_reason=None)
-    assert set(chi_luat) == set(SelectionView.model_fields)
-    assert (chi_luat["is_stale"], chi_luat["stale_reasons"]) == (True, ["rule_outdated"])
-    khong_cu = _view(sel, "a" * 64, "u", "U", rule_outdated=False, input_reason=None)
-    assert (khong_cu["is_stale"], khong_cu["stale_reasons"]) == (False, [])
-    chi_dau_vao = _view(sel, "a" * 64, "u", "U", rule_outdated=False, input_reason="input_outdated")  # S1
-    assert (chi_dau_vao["is_stale"], chi_dau_vao["stale_reasons"]) == (True, ["input_outdated"])
+    cu, moi = (_view(sel, ReadSelection(_line(sel, "gd2b-4"), "inactive", ly_do), "u", "U") for ly_do in (("rule_outdated",), ()))
+    assert set(cu) == set(SelectionView.model_fields)
+    assert (cu["question"], cu["is_stale"], cu["stale_reasons"]) == ("inactive", True, ["rule_outdated"])
+    assert (moi["is_stale"], moi["stale_reasons"]) == (False, [])
