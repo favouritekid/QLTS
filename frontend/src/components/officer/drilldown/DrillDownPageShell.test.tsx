@@ -9,12 +9,14 @@ import ConsultationsPage from "@/app/(dashboard)/dashboard/drilldown/consultatio
 import TransitionsPage from "@/app/(dashboard)/dashboard/drilldown/transitions/page";
 import type { DrillDownMetadata } from "@/lib/api/drilldown";
 import { server } from "@/test/mocks/server";
+import { chanRequestRo } from "@/test/review-sessions-msw";
 import { createTestQueryClient } from "@/test/utils/test-utils";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), back: vi.fn() }),
   useSearchParams: () => new URLSearchParams("metric_key=win_rate"),
 }));
+chanRequestRo();
 
 const GIAI_THICH = "Chỉ gồm em bạn còn quyền xem, nên có thể ít hơn con số vừa bấm.";
 
