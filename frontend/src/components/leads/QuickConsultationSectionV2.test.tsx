@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
-import { cleanup, fireEvent, render as renderTrong, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as renderTrong, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 
@@ -219,6 +219,195 @@ describe("QuickConsultationSectionV2", () => {
 
     expect(screen.getByText(cau)).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Ghi chú chưa lưu" })).toHaveTextContent("dặn gọi lại");
+  });
+
+  describe("lead đang có hẹn", () => {
+    const NOTICE = /Đang có hẹn .*Nói chuyện được rồi thì hẹn này hết/;
+    const KEEP = { name: "Giữ giờ hẹn này" };
+    const bookedAt = (next_activity_at: string | null) =>
+      mockUseLead.mockReturnValue({
+        data: { id: 1, consultation_status_id: "sts03", consultation_status: CURRENT_STATUS, next_activity_at },
+      });
+    const inFuture = (ms: number) => new Date(Date.now() + ms).toISOString();
+    const DAY = 86_400_000;
+    const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+    /** Chọn kết quả, lưu, trả phần giờ hẹn của lệnh gửi đi. */
+    const saveAndReadSchedule = async () => {
+      press("Chuyển sang trạng thái: Có nhu cầu tìm hiểu");
+      fireEvent.click(await screen.findByRole("button", { name: /Lưu ngay/i }));
+      await waitFor(() => expect(mockMutateAsync).toHaveBeenCalledTimes(1));
+      const { scheduled_at, keep_appointment } = mockMutateAsync.mock.calls[0][0].data;
+      return { scheduled_at, keep_appointment };
+    };
+    /** Mở form, bấm giữ hẹn `at`, rồi dữ liệu mới về báo giờ hẹn hiện tại là `now`. */
+    const keepThenReload = (at: string, now: string | null | undefined) => {
+      bookedAt(at);
+      const client = new QueryClient();
+      const view = () => (
+        <QueryClientProvider client={client}>
+          <ConsultationSaveRunner />
+          <QuickConsultationSectionV2 leadId={1} />
+        </QueryClientProvider>
+      );
+      const { rerender } = renderTrong(view());
+      press("Giữ giờ hẹn này");
+      if (now === undefined) mockUseLead.mockReturnValue({ data: undefined });
+      else bookedAt(now);
+      rerender(view());
+    };
+
+    it("bấm giữ giờ thì gửi nguyên văn giờ đang thấy và nói rõ là GIỮ, để máy chủ so được", async () => {
+      // Máy chủ gửi cả micro giây: đi qua `Date` là mất.
+      const at = inFuture(3 * DAY).replace("Z", "456Z");
+      bookedAt(at);
+      render(<QuickConsultationSectionV2 leadId={1} />);
+      expect(screen.getByText(NOTICE)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", KEEP));
+      expect(screen.queryByText(NOTICE)).toBeNull();
+      expect(screen.getByText(/^Giữ hẹn \d\d:\d\d, (thứ|chủ) .+ \d\d\/\d\d$/i)).toBeInTheDocument();
+      expect(screen.queryByRole("status")).toBeNull();
+
+      expect(await saveAndReadSchedule()).toEqual({ scheduled_at: at, keep_appointment: true });
+    });
+
+    it("mở phần đặt lịch rồi mới bấm giữ: khung bên dưới nói giờ được giữ; chỉ giờ tự chọn mới có nút chỉnh lại", () => {
+      bookedAt(inFuture(3 * DAY));
+      render(<QuickConsultationSectionV2 leadId={1} />);
+      press("Đặt lịch hẹn");
+      expect(screen.queryByText(/^Giữ hẹn/)).toBeNull();
+
+      press("Giữ giờ hẹn này");
+      expect(screen.getByText(/^Giữ hẹn \d\d:\d\d, /)).toBeInTheDocument();
+      expect(screen.queryByLabelText("Chỉnh sửa ngày giờ hẹn")).toBeNull();
+
+      fireEvent.click(screen.getByRole("radio", { name: "Tùy chọn" }));
+      expect(screen.getByLabelText("Chỉnh sửa ngày giờ hẹn")).toBeInTheDocument();
+    });
+
+    it("đang lưu thì không bấm giữ hẹn được nữa", async () => {
+      mockMutateAsync.mockReturnValue(new Promise(() => undefined));
+      bookedAt(inFuture(DAY));
+      render(<QuickConsultationSectionV2 leadId={1} />);
+      expect(screen.getByRole("button", KEEP)).toBeEnabled();
+
+      await saveAndReadSchedule();
+
+      expect(screen.getByRole("button", KEEP)).toBeDisabled();
+    });
+
+    it("đặt giờ mới thì không mang dấu giữ hẹn", async () => {
+      bookedAt(inFuture(DAY));
+      render(<QuickConsultationSectionV2 leadId={1} />);
+      press("Giữ giờ hẹn này");
+      fireEvent.click(screen.getByRole("button", { name: /Đặt lịch hẹn/ }));
+      fireEvent.click(screen.getByRole("radio", { name: "Ngày mai" }));
+      expect(screen.queryByText(NOTICE)).toBeNull();
+
+      const sent = await saveAndReadSchedule();
+
+      expect(sent.scheduled_at).toEqual(expect.any(String));
+      expect(sent.keep_appointment).toBeUndefined();
+    });
+
+    it("đang giữ mà hẹn không còn: nói rõ, không tự bỏ; bấm không giữ thì lượt không kèm hẹn", async () => {
+      keepThenReload(inFuture(DAY), null);
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Hẹn bạn chọn giữ không còn nữa. Chọn lại trước khi lưu: Không giữ hẹn."
+      );
+      expect(screen.queryByRole("button", { name: "Giữ giờ mới" })).toBeNull();
+
+      press("Không giữ hẹn");
+      expect(screen.queryByRole("status")).toBeNull();
+
+      expect(await saveAndReadSchedule()).toEqual({ scheduled_at: null });
+    });
+
+    it("thôi không giữ thì lại được mời giữ hẹn đang có", () => {
+      keepThenReload(inFuture(DAY), inFuture(2 * DAY));
+      // Còn chữ thì nháp không bị dọn, giờ đã chọn giữ vẫn nằm trong nháp.
+      fireEvent.change(screen.getByPlaceholderText(/Nội dung tư vấn/i), { target: { value: "đã gọi" } });
+
+      press("Không giữ hẹn");
+
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(screen.getByText(NOTICE)).toBeInTheDocument();
+    });
+
+    it("đang giữ mà hẹn vừa được dời: nói giờ mới, bấm thì giữ đúng giờ mới", async () => {
+      const moved = inFuture(2 * DAY);
+      keepThenReload(inFuture(DAY), moved);
+      expect(screen.getByRole("status")).toHaveTextContent(
+        /không còn nữa, lead đang có hẹn \d\d:\d\d \d\d\/\d\d\. .*: Giữ giờ mới hoặc Không giữ hẹn\./
+      );
+
+      press("Giữ giờ mới");
+      expect(screen.queryByRole("status")).toBeNull();
+
+      expect(await saveAndReadSchedule()).toEqual({ scheduled_at: moved, keep_appointment: true });
+    });
+
+    it.each([
+      ["hiện ra y hệt giờ đang giữ thì không báo", 0, false],
+      ["sang phút kế tiếp thì báo, dù cách nhau chưa tới một giây", 60_000, true],
+    ])("đang giữ mà hẹn được đặt lại %s", (_case, offset, isReported) => {
+      const minute = Math.ceil((Date.now() + DAY) / 60_000) * 60_000;
+      keepThenReload(new Date(minute + 59_750).toISOString(), new Date(minute + offset).toISOString());
+
+      expect(screen.queryByText(/không còn nữa/) !== null).toBe(isReported);
+    });
+
+    it("giờ đang giữ đã qua mà chưa ai đổi: nói lưu thì hẹn tính là trễ, không bắt chọn lại", () => {
+      vi.useFakeTimers();
+      try {
+        const at = inFuture(60_000);
+        keepThenReload(at, at);
+        expect(screen.queryByRole("status")).toBeNull();
+
+        act(() => void vi.advanceTimersByTime(90_000));
+
+        expect(screen.getByRole("status")).toHaveTextContent(
+          "Giờ hẹn bạn chọn giữ đã qua. Lưu thì hẹn vẫn còn và tính là trễ; muốn bỏ, bấm Không giữ hẹn."
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("đang giữ mà hẹn bị dời về giờ đã qua: không mời giữ giờ ấy", () => {
+      keepThenReload(inFuture(DAY), inFuture(-60_000));
+      expect(screen.getByRole("status")).toHaveTextContent("lead đang có hẹn");
+      expect(screen.queryByRole("button", { name: "Giữ giờ mới" })).toBeNull();
+    });
+
+    it("lead chưa tải lại xong thì không báo nhầm là hẹn không còn", () => {
+      keepThenReload(inFuture(DAY), undefined);
+      expect(screen.queryByRole("status")).toBeNull();
+    });
+
+    it("không có hẹn, hoặc hẹn đã qua, thì không nhắc", () => {
+      for (const at of [null, inFuture(-60_000)]) {
+        bookedAt(at);
+        render(<QuickConsultationSectionV2 leadId={1} />);
+        expect(screen.queryByText(NOTICE)).toBeNull();
+        cleanup();
+      }
+    });
+
+    it("trang mở lâu: tới giờ hẹn thì dòng nhắc tự mất", () => {
+      vi.useFakeTimers();
+      try {
+        bookedAt(inFuture(60_000));
+        render(<QuickConsultationSectionV2 leadId={1} />);
+        expect(screen.getByText(NOTICE)).toBeInTheDocument();
+
+        act(() => void vi.advanceTimersByTime(90_000));
+
+        expect(screen.queryByText(NOTICE)).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it("lượt tải lại danh sách hỏng mà đã có danh sách: giữ form đang ghi", () => {

@@ -283,6 +283,8 @@ export interface Consultation {
   can_edit?: boolean;
   can_delete?: boolean;
   can_reschedule?: boolean;
+  /** Giờ hẹn của lượt này còn được nhắc hay không, do BE xét. Hẹn đã hết hiệu lực vẫn còn `scheduled_at`. */
+  is_active_appointment?: boolean;
   edit_blocker?: string | null;
   delete_blocker?: string | null;
 
@@ -323,6 +325,8 @@ export interface BulkUpdateStageResult {
 export interface ConsultationCreate {
   consultation_date?: string; // ISO datetime
   scheduled_at?: string | null; // ISO datetime - for follow-up scheduling
+  /** `scheduled_at` là giờ hẹn đang có, người ghi chọn giữ: hẹn vừa bị dời / huỷ thì máy chủ không ghi (409). */
+  keep_appointment?: boolean;
   method?: ConsultationMethod;
   notes?: string;
   duration_minutes?: number;
@@ -341,6 +345,8 @@ export interface ConsultationUpdate {
   duration_minutes?: number;
   status_id?: string; // consultation status ID
   scheduled_at?: string | null; // ISO datetime - for follow-up scheduling
+  /** Giờ hẹn màn hình đang thấy, gửi kèm mỗi khi đổi `scheduled_at`: người khác vừa đổi thì máy chủ không ghi (409). */
+  expected_scheduled_at?: string | null;
   loss_reason_code?: string | null;
   loss_reason_note?: string;
 }

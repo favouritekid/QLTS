@@ -6,19 +6,45 @@ These tests verify preference management and group-based filtering
 against the real database schema.
 """
 import pytest
-from datetime import time
+from datetime import datetime, time, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
+from app.services import notification_preference_service
 from app.services.notification_preference_service import (
     get_group_preference,
     filter_users_by_group,
+    is_quiet_hours,
 )
 
 
 @pytest.mark.integration
 class TestNotificationPreferenceService:
     """Integration tests for notification preference service."""
+
+    # =========================================================================
+    # QUIET HOURS
+    # =========================================================================
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("server_utc, quiet", [
+        (datetime(2026, 3, 11, 15, 30, tzinfo=timezone.utc), True),  # 22:30 giờ Việt Nam
+        (datetime(2026, 3, 11, 1, 0, tzinfo=timezone.utc), False),  # 08:00 giờ Việt Nam
+    ])
+    async def test_quiet_hours_follow_vietnam_time_not_server_time(
+        self, monkeypatch, server_utc, quiet
+    ):
+        class ServerClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return server_utc.astimezone(tz) if tz else server_utc.replace(tzinfo=None)
+
+        monkeypatch.setattr(notification_preference_service, "datetime", ServerClock)
+        preference = models.NotificationPreference(
+            quiet_hours_enabled=True, quiet_hours_start=time(22, 0), quiet_hours_end=time(7, 0)
+        )
+
+        assert await is_quiet_hours(preference) is quiet
 
     # =========================================================================
     # GET GROUP PREFERENCE LOGIC

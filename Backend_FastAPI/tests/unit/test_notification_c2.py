@@ -256,6 +256,7 @@ class TestReplayDelivery:
         d.dead_lettered_at = overrides.get("dead_lettered_at", None)
         d.error_reason = overrides.get("error_reason", "timeout")
         d.last_attempt_at = overrides.get("last_attempt_at", None)
+        d.dedupe_key = None
         return d
 
     async def test_replay_failed_resets_state(self):
@@ -274,7 +275,7 @@ class TestReplayDelivery:
         assert success is True
         assert delivery.status == "queued"
         assert delivery.attempt_count == 0
-        assert delivery.next_retry_at is None
+        assert delivery.next_retry_at <= datetime.now(timezone.utc)  # không vào được hàng đợi thì lượt quét gửi
         assert delivery.dead_lettered_at is None
         assert delivery.error_reason is None
         assert delivery.last_attempt_at is None
@@ -322,22 +323,26 @@ class TestReplayDelivery:
         success, msg = await replay_delivery(db, 1)
 
         assert success is False
-        assert "Cannot replay" in msg
+        assert msg == "Tin này đã được gửi hoặc đang chờ gửi. Tải lại danh sách để xem trạng thái mới."
 
-    async def test_replay_consent_revoked_returns_failure(self):
+    @pytest.mark.parametrize("reason, sentence", [
+        ("consent_revoked", "Khách chưa đồng ý nhận tin qua kênh này."),
+        ("preference_disabled", "Người nhận đang tắt loại thông báo này ở kênh này, hoặc đang trong giờ yên lặng."),
+    ])
+    async def test_replay_blocked_recipient_returns_failure(self, reason, sentence):
         delivery = self._make_delivery(status="failed", recipient_kind="external")
         db = AsyncMock()
         db.get = AsyncMock(return_value=delivery)
 
         with patch(
             "app.services.notification_delivery_service.check_delivery_eligibility",
-            new_callable=AsyncMock, return_value="consent_revoked",
+            new_callable=AsyncMock, return_value=reason,
         ):
             from app.services.notification_delivery_service import replay_delivery
             success, msg = await replay_delivery(db, 1)
 
         assert success is False
-        assert "consent_revoked" in msg
+        assert msg == sentence
 
     async def test_replay_not_found_returns_failure(self):
         db = AsyncMock()
@@ -347,7 +352,7 @@ class TestReplayDelivery:
         success, msg = await replay_delivery(db, 999)
 
         assert success is False
-        assert "not found" in msg.lower()
+        assert msg == "Tin này không còn nữa. Tải lại danh sách để xem trạng thái mới."
 
 
 # ---------------------------------------------------------------------------

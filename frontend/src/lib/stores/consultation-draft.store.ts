@@ -22,7 +22,8 @@ export const CONSULTATION_COUNTDOWN_MS = 5000;
 /** Mã lý do "Khác" — phải kèm chữ giải thích, và không tự đếm. */
 export const OTHER_LOSS_REASON_CODE = "OTHER";
 
-export type ScheduleOption = "none" | "30m" | "1h" | "tomorrow" | "custom";
+/** `keep`: giữ giờ hẹn đang có của lead. */
+export type ScheduleOption = "none" | "30m" | "1h" | "tomorrow" | "custom" | "keep";
 
 /** đang ghi · đang đếm (có `saveAt`) · đang lưu · lưu hỏng */
 export type ConsultationDraftPhase = "editing" | "counting" | "saving" | "failed";
@@ -54,6 +55,8 @@ export interface DraftFields {
   /** Giữ LỰA CHỌN, không giữ giờ: "30 phút nữa" tính từ lúc gửi. */
   scheduleOption: ScheduleOption;
   customDateTime: Date | undefined;
+  /** Giờ hẹn đang có mà người dùng thấy lúc chọn `keep`, nguyên văn máy chủ gửi để máy chủ so được đúng cái hẹn ấy. */
+  keptAppointment: string | null;
   lossReasonNote: string;
 }
 
@@ -100,6 +103,7 @@ export const EMPTY_DRAFT_FIELDS: Readonly<DraftFields> = {
   method: DEFAULT_CONSULTATION_METHOD,
   scheduleOption: "none",
   customDateTime: undefined,
+  keptAppointment: null,
   lossReasonNote: "",
 };
 

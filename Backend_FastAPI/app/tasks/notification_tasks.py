@@ -205,7 +205,13 @@ def check_consultation_reminders_task(self):
         from ..core.events import SystemEvents
         from ..models.lead import Consultation, Lead
         from ..models.program_offering import ProgramOffering
-        from ..repositories.lead_repository import LeadRepository, pending_followup_status_subquery
+        from ..repositories.lead_repository import (
+            APPOINTMENT_REMINDER_LEAD,
+            LeadRepository,
+            open_appointment_condition,
+        )
+        from ..repositories.notification_delivery_repository import NotificationDeliveryRepository
+        from ..repositories.notification_repository import NotificationRepository
         from ..services import notification_dispatcher
         from ..services.notification_payloads import EventPayload
 
@@ -215,7 +221,9 @@ def check_consultation_reminders_task(self):
         async with task_db_session() as session:
             app_tz = pytz.timezone(settings.TIMEZONE)
             now = datetime.now(timezone.utc).astimezone(app_tz)
-            reminder_window = now + timedelta(minutes=15)
+            # Giờ hẹn tính tới PHÚT: hẹn cũ còn lưu lẻ giây vào và ra khung nhắc cùng lúc với hẹn hiện cùng giờ.
+            # Dời hai mốc của khung thay vì cắt giây ở cột, để câu truy vấn mỗi phút vẫn dùng được chỉ mục.
+            next_minute = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
 
             query = (
                 select(Consultation, Lead)
@@ -232,19 +240,17 @@ def check_consultation_reminders_task(self):
                         Lead.deleted_at.is_(None),
                         Consultation.deleted_at.is_(None),
                         Consultation.scheduled_at.isnot(None),
-                        # Grace 30 phút (KHÔNG phải `> now`): bắt mốc VỪA trôi qua do
+                        # Grace 30 phút (KHÔNG phải từ `now`): bắt mốc VỪA trôi qua do
                         # beat trễ / jitter / hẹn đặt ở quá khứ gần — KHÔNG nới tới
                         # hàng giờ. Template là "lịch hẹn sắp tới" + minutes_until bị
                         # clamp về 0, nới rộng → gửi nhắc SAI cho hẹn đã qua lâu.
-                        Consultation.scheduled_at > now - timedelta(minutes=30),
-                        Consultation.scheduled_at <= reminder_window,
+                        Consultation.scheduled_at >= next_minute - timedelta(minutes=30),
+                        Consultation.scheduled_at < next_minute + APPOINTMENT_REMINDER_LEAD,
                         Consultation.reminder_sent == False,
-                        # Chỉ hẹn còn FOLLOW-UP — CÙNG predicate với next_activity_at
-                        # (non-final, không thuộc CANCELLED_FOLLOWUP_STATUS_IDS; xem
-                        # pending_followup_status_subquery). NULL status cũng bị loại.
-                        Consultation.consultation_status_id.in_(
-                            pending_followup_status_subquery()
-                        ),
+                        # CÙNG luật với next_activity_at và nút Dời / Huỷ: đã nói chuyện được với
+                        # khách hoặc đã có hẹn mới thì hẹn cũ không còn được nhắc, cả cho cán bộ
+                        # lẫn cho khách.
+                        open_appointment_condition(now),
                     )
                 )
             )
@@ -282,15 +288,26 @@ def check_consultation_reminders_task(self):
                     if lead.offering is not None and lead.offering.program is not None:
                         major_name = lead.offering.program.name
 
+                    payload = EventPayload.for_consultation_reminder(
+                        consultation,
+                        lead,
+                        minutes_until=minutes_until,
+                        major_name=major_name,
+                    )
+                    # Ghi lượt mới mà giữ hẹn thì lượt mới mang giờ cũ và chưa có dấu "đã nhắc". Bộ gửi
+                    # xét TỪNG người theo khoá chống trùng: ai đã nhận tin cho giờ ấy thì thôi, ai chưa
+                    # (lead vừa chuyển cán bộ, tin trước hỏng hẳn) vẫn được nhắc. Khoá nay theo giờ hẹn,
+                    # còn tin gửi từ bản trước khoá theo MÃ LƯỢT, nên giờ này đã có tin thì dùng tiếp đúng
+                    # khoá của tin ấy. Các lần nhắc cho một giờ hẹn cách nhau chưa tới một giờ: hai giờ là
+                    # đủ để tìm.
+                    dedupe_key = await NotificationRepository(session).get_reminder_dedupe_key(
+                        lead.id, payload["scheduled_time_vn"], since=now - timedelta(hours=2)
+                    )
                     _, notif_cb = await notification_dispatcher.dispatch(
                         db=session,
                         event=SystemEvents.CONSULTATION_REMINDER,
-                        payload=EventPayload.for_consultation_reminder(
-                            consultation,
-                            lead,
-                            minutes_until=minutes_until,
-                            major_name=major_name,
-                        ),
+                        payload=payload,
+                        dedupe_key=dedupe_key,
                         rooms=notification_dispatcher.rooms_for_lead(lead),
                     )
                     if notif_cb:
@@ -310,6 +327,10 @@ def check_consultation_reminders_task(self):
             for lead_id in affected_lead_ids:
                 await update_lead_next_activity(session, lead_id)
 
+            # Việc CUỐI trước khi lưu: từ đây không gọi ra ngoài nữa, vì khoá lấy ở bước này giữ tới lúc lưu xong.
+            await NotificationDeliveryRepository(session).withdraw_needless_replacements(
+                SystemEvents.CONSULTATION_REMINDER
+            )
             await session.commit()
 
             # Post-commit: emit lead_updated 1 lần/lead (dedupe) + notif callbacks.

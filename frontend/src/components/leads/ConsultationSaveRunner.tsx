@@ -47,24 +47,31 @@ import type { ConsultationCreate } from "@/types/lead.types";
 // Dựng lệnh lưu
 // ---------------------------------------------------------------------------
 
+type ScheduleFields = Pick<ConsultationCreate, "scheduled_at" | "keep_appointment">;
+
 /** "30 phút nữa" / "1 giờ nữa" tính từ lúc GỬI, nên chỉ quy ra giờ ở đây. */
-function resolveScheduledAt(draft: ConsultationDraft, now: Date): string | null {
+function resolveSchedule(draft: ConsultationDraft, now: Date): ScheduleFields {
   switch (draft.scheduleOption) {
     case "30m":
-      return addMinutes(now, 30).toISOString();
+      return { scheduled_at: addMinutes(now, 30).toISOString() };
     case "1h":
-      return addHours(now, 1).toISOString();
+      return { scheduled_at: addHours(now, 1).toISOString() };
     case "tomorrow":
-      return set(addDays(now, 1), {
-        hours: 9,
-        minutes: 0,
-        seconds: 0,
-        milliseconds: 0,
-      }).toISOString();
+      return {
+        scheduled_at: set(addDays(now, 1), {
+          hours: 9,
+          minutes: 0,
+          seconds: 0,
+          milliseconds: 0,
+        }).toISOString(),
+      };
     case "custom":
-      return draft.customDateTime ? draft.customDateTime.toISOString() : null;
+      return { scheduled_at: draft.customDateTime?.toISOString() ?? null };
+    case "keep":
+      // Gửi đúng giờ người dùng đã thấy, kể cả khi màn hình đã biết hẹn vừa đổi: máy chủ từ chối chứ không ai tự chọn thay họ.
+      return { scheduled_at: draft.keptAppointment, keep_appointment: true };
     default:
-      return null;
+      return { scheduled_at: null };
   }
 }
 
@@ -77,7 +84,7 @@ function buildPayload(
     status_id: outcome.id,
     method: draft.method,
     notes: draft.notes.trim() || `Ghi nhận: ${outcome.name}`,
-    scheduled_at: resolveScheduledAt(draft, now),
+    ...resolveSchedule(draft, now),
     ...(draft.lossReasonCode && {
       loss_reason_code: draft.lossReasonCode,
       // Đổi từ "Khác" sang lý do cụ thể thì ô chữ ẩn đi nhưng kho còn giữ chữ cũ.

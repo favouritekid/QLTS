@@ -1362,7 +1362,7 @@ jobs:
           # `test_deploy_dong_cua_ghi.py` vào Tier 5 (đường A, 12-10-2026): cùng
           # họ với ba tệp `test_deploy_*` — chạy THẬT `scripts/deploy.sh` với
           # stub `docker`/`git`, không đụng CSDL. Nó khoá Step 4c (đóng cửa ghi
-          # trước pg_dump, bước (d) trước phát lại, trap theo pha). Ghim WHOLE-FILE.
+          # trước pg_dump, bước (d) trước phát lại, trap theo pha). Ghim WHOLE-FILE. Nay ở lát riêng `Tier 5s` cuối khối matrix.
           # `test_deploy_van_tay_luoc_do_sql.py` (vòng 2) cũng ở đây: nó chạy THẬT các câu SQL
           # của Step 4c (vân tay lược đồ, phiên lạ, bộ đếm) trên CSDL test — stub `docker`
           # không bao giờ đưa SQL tới PostgreSQL. Ghim WHOLE-FILE.
@@ -1507,7 +1507,6 @@ jobs:
               tests/unit/test_gitignore_export_pii.py
               tests/unit/test_deploy_ghim_sha.py
               tests/unit/test_deploy_atomic_writers.py
-              tests/unit/test_deploy_dong_cua_ghi.py
               tests/integration/test_deploy_van_tay_luoc_do_sql.py
               tests/unit/test_smoke_stack_co_lap.py
               tests/unit/test_smoke_bootstrap_personas.py
@@ -1788,12 +1787,25 @@ jobs:
           # Casbin route Ban thư ký), route PUT / GET (cổng Thư ký), T9 SELECTION_STALE, cờ "đang ngừng" (hàm cho C4), K4, đóng
           # băng, hai phiên (thứ tự khoá). Lát RIÊNG như 5k / 5l; ngoài mọi tier thì required check vẫn xanh mà không chạy
           # (CLAUDE.md §11). Ghim WHOLE-FILE. Tệp cũ bị chạm nằm sẵn ở tier của chúng (5j, 5k, 5l, 4b, 5i).
+          # Hỗ trợ cán bộ thao tác với lead, đợt hai. Ở 5m vì lát này nhẹ nhất; đợt một ở 5n, nay gần một tiếng. WHOLE-FILE.
+          # - "Gửi lại" một tin hỏng: `test_notification_c2.py`, tệp cũ, trước chỉ nightly chạy.
+          # - Hẹn còn hiệu lực (CSDL thật), cùng hai tệp cũ canh cổng sửa lượt tư vấn mà trước chỉ nightly chạy.
+          # - Giờ yên lặng: `test_notification_preference.py`, tệp cũ, trước chỉ nightly chạy.
+          # - Cảnh báo một kênh gửi tin hỏng.
+          # - Từ chối phải có lý do, ba đường ghi qua HTTP.
           - tier: Tier 5m — GĐ2-C lựa chọn của Ban thư ký (C2)
             tests: >-
               tests/unit/test_gd2c_c2_ddl_lockin.py
               tests/integration/test_gd2c_c2_rang_buoc_db.py
               tests/integration/test_gd2c_c2_migration.py
               tests/api/test_gd2c_c2_lua_chon_api.py
+              tests/unit/test_notification_c2.py
+              tests/services/test_open_appointment.py
+              tests/integration/test_consultation_update_review2.py
+              tests/unit/test_consultation_blocker_messages.py
+              tests/services/test_notification_preference.py
+              tests/services/test_channel_delivery_alerts.py
+              tests/services/test_loss_reason_required.py
           # S1 — lần xét THEO DANH SÁCH (12-2026): danh sách em + bảng tra lý do + bảng kiểm M1–M7 + migration s1list20261223 (bảng
           # danh sách, ba cột lần xét, trigger, sáu dòng Casbin xem của Ban thư ký). Lát RIÊNG như 5k / 5l / 5m; ngoài mọi tier thì
           # required check vẫn xanh mà không chạy (CLAUDE.md §11). Ghim WHOLE-FILE. Tên 5p (5n, 5o đã dùng). Tệp cũ bị chạm nằm sẵn ở
@@ -2020,6 +2032,11 @@ jobs:
               tests/integration/test_kpi_history_backfill_load.py
               tests/integration/test_kpi_history_backfill_mutations.py
               tests/unit/test_celery_task_registry.py
+          # `deploy.sh` chạy THẬT với `docker` / `git` giả, mỗi ca vài giây: tệp này mất 27 phút trong 64 phút của lát Tier 5,
+          # sát trần 75 phút (trần KHÔNG nâng: nâng là che bệnh). Lát RIÊNG thì cả hai dưới 40 phút. Ghim WHOLE-FILE, ở ĐÚNG MỘT lát.
+          - tier: Tier 5s — Cửa ghi của deploy.sh
+            tests: >-
+              tests/unit/test_deploy_dong_cua_ghi.py
 
     env:
       APP_ENV: test

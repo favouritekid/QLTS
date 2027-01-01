@@ -241,10 +241,12 @@ def test_default_anchor_explicit_week_passthrough():
     assert _A(2026, date(2026, 3, 2)) == date(2026, 3, 2)
 
 
-def test_default_anchor_current_past_future():
-    from app.utils.datetime_helpers import today_vn
-
-    y = today_vn().year
-    assert _A(y, None) is None  # current → today (None)
-    assert _A(y - 1, None) == date(y - 1, 12, 28)  # past → end of year
-    assert _A(y + 1, None) == date(y + 1, 1, 4)  # future → start of year
+def test_default_anchor_current_past_future(monkeypatch):
+    # "Hôm nay" cố định giữa năm: đọc đồng hồ thật thì ca đỏ ở ranh giới năm ISO (cuối tháng 12,
+    # đầu tháng 1), nơi dịch vụ cố ý kẹp mốc vào trong năm.
+    monkeypatch.setattr(
+        "app.services.admission_report_service.today_vn", lambda: date(2026, 6, 17)
+    )
+    assert _A(2026, None) is None  # current → today (None)
+    assert _A(2025, None) == date(2025, 12, 28)  # past → end of year
+    assert _A(2027, None) == date(2027, 1, 4)  # future → start of year

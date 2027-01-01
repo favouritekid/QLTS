@@ -33,6 +33,13 @@ def _reject_system_method(cls, v: Optional[str]) -> Optional[str]:
     return v
 
 
+def _to_whole_minute(cls, v: Optional[datetime]) -> Optional[datetime]:
+    """Giờ hẹn tính tới PHÚT: màn hình và tin nhắc chỉ hiện tới phút, nên phần giây gửi lên bị bỏ ngay ở
+    cửa vào. Hẹn lưu từ trước còn lẻ giây thì hai giờ cùng phút vẫn là một hẹn
+    (``lead_service._is_same_appointment_time``)."""
+    return v if v is None else v.replace(second=0, microsecond=0)
+
+
 class ConsultationBase(BaseModel):
     # B6a: max_length=50 khớp cột DB Consultation.method = String(50) (trước đây
     # > 50 ký tự lọt Pydantic → chết ở DB/500). KHÔNG thêm min_length: schema này
@@ -47,8 +54,12 @@ class ConsultationBase(BaseModel):
 class ConsultationCreate(ConsultationBase):
     status_id: str
     consultation_date: Optional[datetime] = None  # Optional, defaults to NOW
-    scheduled_at: Optional[datetime] = None  # Quick Disposition: follow-up time
-    # Loss Reason - required for final negative status (validated in service)
+    # Quick Disposition: follow-up time
+    scheduled_at: Optional[datetime] = Field(None, description="Giờ hẹn, tính tới phút")
+    # ``scheduled_at`` là giờ hẹn ĐANG CÓ của lead, người ghi chọn giữ. Lead không còn đúng giờ hẹn
+    # ấy (người khác vừa dời hoặc huỷ) thì không ghi lượt này.
+    keep_appointment: bool = False
+    # Loss Reason - required for every negative status (pipeline_service.ensure_loss_reason)
     loss_reason_code: Optional[str] = Field(
         None,
         max_length=50,
@@ -78,6 +89,7 @@ class ConsultationCreate(ConsultationBase):
         return v
 
     _method_not_reserved = field_validator("method")(_reject_system_method)
+    _scheduled_at_whole_minute = field_validator("scheduled_at")(_to_whole_minute)
 
 
 class ConsultationUpdate(BaseModel):
@@ -90,8 +102,13 @@ class ConsultationUpdate(BaseModel):
     notes: Optional[str] = Field(None, strip_whitespace=True)
     duration_minutes: Optional[int] = None
     status_id: Optional[str] = None
-    scheduled_at: Optional[datetime] = None
-    # Loss Reason - required for final negative status (validated in service)
+    scheduled_at: Optional[datetime] = Field(
+        None, description="Giờ hẹn, tính tới phút: cùng phút với giờ đang hẹn thì không phải là dời"
+    )
+    # Giờ hẹn của lượt này mà màn hình đang thấy, gửi kèm mỗi khi đổi ``scheduled_at`` (trống = đang
+    # thấy là không có hẹn). Chỉ để so, không lưu: lệch với giờ hiện tại thì không ghi gì.
+    expected_scheduled_at: Optional[datetime] = None
+    # Loss Reason - required when the status or the reason changes to a negative one
     loss_reason_code: Optional[str] = Field(
         None,
         max_length=50,
@@ -104,6 +121,7 @@ class ConsultationUpdate(BaseModel):
     )
 
     _method_not_reserved = field_validator("method")(_reject_system_method)
+    _scheduled_at_whole_minute = field_validator("scheduled_at")(_to_whole_minute)
 
 
 class Consultation(ConsultationBase):
@@ -124,6 +142,9 @@ class Consultation(ConsultationBase):
     can_edit: bool = False
     can_delete: bool = False
     can_reschedule: bool = False
+    # Hẹn CÒN HIỆU LỰC của lead (nhiều nhất một). Màn hình tô nổi theo cờ này, KHÔNG theo
+    # "giờ còn ở tương lai": hẹn đã gọi xong vẫn có giờ ở tương lai.
+    is_active_appointment: bool = False
     edit_blocker: Optional[str] = None
     delete_blocker: Optional[str] = None
 
@@ -495,7 +516,7 @@ class LeadStatusUpdate(BaseModel):
     )
     loss_reason_code: Optional[str] = Field(
         None,
-        description="Required when transitioning to a final negative status"
+        description="Required when transitioning to a negative status"
     )
 
     model_config = ConfigDict(from_attributes=True)

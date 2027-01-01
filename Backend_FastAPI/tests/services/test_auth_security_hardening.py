@@ -4535,16 +4535,49 @@ class TestAtomicFailureCountersD2:
         assert calls, "script đếm hạn mức tạo mã chưa tới Redis"
         assert lui.call_count == 1
 
+    @pytest.mark.parametrize("dang_luu", ["2", "0"], ids=["dang_dem", "vua_tra_ve_0"])
     async def test_d2_8c_fixed_window_is_not_extended(
-        self, clear_redis_keys, test_redis_client, redis_breaker_reset
+        self, clear_redis_keys, test_redis_client, redis_breaker_reset, dang_luu
     ):
-        """D2-8c (R109: cửa sổ CỐ ĐỊNH, không trượt) — khoá đang có hạn 30 s ⇒ đếm thêm KHÔNG kéo hạn về cửa sổ."""
+        """D2-8c (R109: cửa sổ CỐ ĐỊNH, không trượt) — khoá đang có hạn 30 s ⇒ đếm thêm KHÔNG kéo hạn về cửa sổ, kể cả khi
+        bộ đếm vừa được trả về 0 nên lần đếm này lại ra 1."""
         khoa = f"zalo_bot:webhook_rl:d2fixed{uuid.uuid4().hex[:8]}"
-        await test_redis_client.set(khoa, "2", ex=30)
+        await test_redis_client.set(khoa, dang_luu, ex=30)
 
         await db_module.redis_fixed_window_incr_or_raise(khoa, 600, "d2.test")
 
         assert 0 < await test_redis_client.ttl(khoa) <= 30
+
+    @pytest.mark.parametrize(
+        "dang_luu, con_lai",
+        [("3", "2"), ("1", "0"), ("0", "0"), ("-1", "-1"), ("khong-phai-so", "khong-phai-so"), (None, None)],
+        ids=["ba", "mot", "da_ve_0", "am", "hong", "het_han"],
+    )
+    async def test_d2_fixed_window_refund_takes_back_one_count(
+        self, clear_redis_keys, test_redis_client, redis_breaker_reset, dang_luu, con_lai
+    ):
+        """Trả lại một lần đếm: bớt đúng một, hạn của cửa sổ giữ nguyên. Bộ đếm đã hết hạn, đã về 0 hay đang hỏng thì để
+        yên: trừ một khoá vắng là tạo ra khoá ``-1`` không hạn, từ đó mọi lần đếm sau đều hỏng."""
+        khoa = "d2_tra_lai:cua_so"
+        if dang_luu is not None:
+            await test_redis_client.set(khoa, dang_luu, ex=500)
+
+        await db_module.redis_fixed_window_refund_or_raise(khoa, "d2.test")
+
+        assert await test_redis_client.get(khoa) == con_lai
+        han = await test_redis_client.ttl(khoa)
+        assert (han == -2) if dang_luu is None else (480 < han <= 500)
+
+    async def test_d2_notification_rate_refund_unavailable_does_not_stop_the_sender(
+        self, clear_redis_keys, test_redis_client, redis_breaker_reset
+    ):
+        """Redis mất lúc trả suất thì thôi: các bước sau khi lưu chạy nối nhau, ném lỗi ở đây là các lời nhắc sau không
+        được xếp hàng."""
+        calls = []
+        with _redis_eval_failing_on("notif:rate:", RedisConnectionError, calls):
+            await notification_dispatcher._refund_notification_rate(880205)
+
+        assert calls == ["notif:rate:880205"], "script trả suất chưa tới Redis"
 
     # --- helper: kiểu chặt + giá trị hỏng (khuôn G15 của D1) ---------------------------------------------
 
