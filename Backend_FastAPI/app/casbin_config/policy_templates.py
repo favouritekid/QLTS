@@ -757,10 +757,10 @@ MANAGER_TEMPLATE: PolicyTemplate = {
         {"subject": "{role}", "object": "/api/v2/admissions/*/publish-result",    "action": "POST"},  # T6
         {"subject": "{role}", "object": "/api/v2/admissions/*/waitlist-promote",  "action": "POST"},  # T10
         {"subject": "{role}", "object": "/api/v2/admissions/*/waitlist-reject",   "action": "POST"},  # T11
-        # Cây tổ chức + số liệu tổng hợp TOÀN TRƯỜNG (trang admin "Organization
-        # Tree", FE nav gate admin+manager). Endpoint trả aggregation mọi đơn vị
-        # (service `get_organization_tree_with_aggregation` KHÔNG scope theo user,
-        # cache Redis global) ⇒ CHỈ vai oversight. Manager ALLOW ở đây; admin qua
+        # Cây tổ chức + số liệu tổng hợp (trang admin "Organization Tree", FE nav
+        # gate admin+manager) ⇒ CHỈ vai oversight. Service
+        # `get_organization_tree_with_aggregation` lọc theo đơn vị mà manager quản
+        # lý, kể cả khi đọc từ cache Redis dùng chung. Manager ALLOW ở đây; admin qua
         # wildcard `/*`. OFFICER KHÔNG được xem (không có link nav; chỉ giữ base
         # `/api/organization-units` GET để đổ dropdown). ⚠️ Migration nền
         # `p2q3r4s5t6u7` (2024-11-19) TỪNG seed row `role:officer` cho endpoint này

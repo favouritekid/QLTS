@@ -379,3 +379,15 @@ describe("DecisionActionsPanel — required-data submit gate (family/academic)",
     expect(screen.getByText(/Còn thiếu:/)).toBeInTheDocument()
   })
 })
+
+describe("DecisionActionsPanel — câu trong hộp Nộp lại hồ sơ", () => {
+  const ending = "Sau khi nộp lại, hồ sơ sẽ được chuyển sang trạng thái chờ duyệt."
+
+  it.each([
+    ["revision_requested", "Hồ sơ đang được yêu cầu bổ sung."],
+    ["rejected", "Hồ sơ đã bị từ chối trước đó."],
+  ] as const)("trạng thái %s nói đúng lý do phải nộp lại", (status, opening) => {
+    renderPanel(buildProfile({ status }), { primaryAction: "resubmit", canResubmit: true })
+    expect(screen.getByTestId("dialog-content").querySelector("p")?.textContent).toBe(`${opening} ${ending}`)
+  })
+})

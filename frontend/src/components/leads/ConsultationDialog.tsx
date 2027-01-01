@@ -564,6 +564,8 @@ export function ConsultationDialog({
                       }}
                       placeholder="Chọn trạng thái"
                       allowedStatusIds={filteredAllowedStatusIds}
+                      // Danh sách lượt chuyển không chứa trạng thái đang có: thiếu nó thì ô trống như mất dữ liệu.
+                      keepStatusId={isEdit ? consultation?.consultation_status_id : undefined}
                       disabled={statusesLoading}
                       variant="select"
                       showOutcomeType

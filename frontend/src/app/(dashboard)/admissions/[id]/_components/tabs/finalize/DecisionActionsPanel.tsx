@@ -187,8 +187,10 @@ export function DecisionActionsPanel({
         <AlertDialogHeader>
           <AlertDialogTitle>Nộp lại hồ sơ?</AlertDialogTitle>
           <AlertDialogDescription>
-            Hồ sơ đã bị từ chối trước đó. Sau khi nộp lại, hồ sơ sẽ được chuyển sang trạng
-            thái chờ duyệt.
+            {profile.status === "revision_requested"
+              ? "Hồ sơ đang được yêu cầu bổ sung."
+              : "Hồ sơ đã bị từ chối trước đó."}{" "}
+            Sau khi nộp lại, hồ sơ sẽ được chuyển sang trạng thái chờ duyệt.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

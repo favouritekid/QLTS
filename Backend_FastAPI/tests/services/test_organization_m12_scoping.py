@@ -20,9 +20,11 @@ The reason is written into the service docstring —
 KEEPS its filter (``app/services/organization_service.py:1985-2005``); do not
 generalise the exception to it.
 """
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
@@ -469,3 +471,189 @@ async def test_get_all_academic_infos_manager_filtered(mock_db_session, manager_
     )
     # Only info_managed should remain (offering_id=100 is in allowed set)
     assert len(result) == 1
+
+
+# =============================================================================
+# TESTS: get_organization_tree_with_aggregation — nhánh đọc đệm vẫn lọc theo đơn vị
+# =============================================================================
+
+
+def _cached_agg_tree():
+    """Cây đầy đủ nằm trong đệm: 1 → (10 → 11, 20); 2."""
+    tree = [
+        _make_agg_node(1, children=[
+            _make_agg_node(10, children=[_make_agg_node(11)]),
+            _make_agg_node(20),
+        ]),
+        _make_agg_node(2),
+    ]
+    return json.dumps([node.model_dump() for node in tree])
+
+
+async def _read_cached_agg_tree(db, mocker, user, managed=()):
+    mocker.patch(
+        "app.services.organization_service.safe_redis_get",
+        new_callable=AsyncMock,
+        return_value=_cached_agg_tree(),
+    )
+    mocker.patch(
+        "app.services.organization_service._get_managed_unit_ids",
+        new_callable=AsyncMock,
+        return_value=list(managed),
+    )
+    repo = mocker.patch("app.services.organization_service.OrganizationRepository", autospec=True)
+    result = await organization_service.get_organization_tree_with_aggregation(
+        db, academic_year=2030, current_user=user
+    )
+    repo.assert_not_called()  # đúng là đi nhánh đọc đệm
+    return result
+
+
+@pytest.mark.asyncio
+async def test_cached_agg_tree_manager_sees_managed_units_only(mock_db_session, manager_user, mocker):
+    """Trưởng đơn vị đọc từ đệm chỉ thấy đơn vị mình quản lý và đơn vị con."""
+    result = await _read_cached_agg_tree(mock_db_session, mocker, manager_user, managed=[10])
+    assert [node.id for node in result] == [10]
+    assert [child.id for child in result[0].children] == [11]
+
+
+@pytest.mark.asyncio
+async def test_cached_agg_tree_officer_sees_own_unit_only(mock_db_session, officer_user, mocker):
+    """Cán bộ đọc từ đệm chỉ thấy đơn vị của mình."""
+    result = await _read_cached_agg_tree(mock_db_session, mocker, officer_user)
+    assert [node.id for node in result] == [20]
+
+
+@pytest.mark.asyncio
+async def test_cached_agg_tree_officer_without_unit_sees_nothing(mock_db_session, mocker):
+    """Cán bộ không có đơn vị đọc từ đệm nhận danh sách rỗng."""
+    officer = models.User(id=5, username="nounit", role=UserRole.OFFICER, unit_id=None)
+    assert await _read_cached_agg_tree(mock_db_session, mocker, officer) == []
+
+
+@pytest.mark.asyncio
+async def test_cached_agg_tree_admin_sees_everything(mock_db_session, admin_user, mocker):
+    """Admin đọc từ đệm thấy đủ cây."""
+    result = await _read_cached_agg_tree(mock_db_session, mocker, admin_user)
+    assert [node.id for node in result] == [1, 2]
+    assert [child.id for child in result[0].children] == [10, 20]
+
+
+# =============================================================================
+# TESTS: đổi cơ cấu đơn vị thì mọi bản đệm của cây có thống kê hết được đọc
+# =============================================================================
+
+
+class _MemoryRedis:
+    """Redis thu nhỏ: khoá khớp đúng từng chữ, xoá khoá nào chỉ mất khoá ấy."""
+
+    def __init__(self):
+        self.data = {}
+
+    async def get(self, key):
+        return self.data.get(key)
+
+    async def set(self, key, value, ex=None, nx=False):
+        if nx and key in self.data:
+            return None
+        self.data[key] = value
+        return True
+
+    async def delete(self, key):
+        return int(self.data.pop(key, None) is not None)
+
+    def cached_trees(self):
+        prefix = f"{organization_service.ORG_TREE_AGG_CACHE_KEY}:"
+        return [key for key in self.data if key.startswith(prefix)]
+
+
+@pytest.fixture
+def memory_redis(mocker):
+    store = _MemoryRedis()
+    for command in ("get", "set", "delete"):
+        mocker.patch(f"app.services.organization_service.safe_redis_{command}", new=getattr(store, command))
+    mocker.patch("app.services.organization_service.emit_to_all", new_callable=AsyncMock)
+    return store
+
+
+@pytest.fixture
+async def moving_unit(db):
+    """Khoa A có bộ môn X, khoa B trống; trả về id của A, B, X."""
+    unit_a = models.OrganizationUnit(name="Khoa A", type="Khoa")
+    unit_b = models.OrganizationUnit(name="Khoa B", type="Khoa")
+    db.add_all([unit_a, unit_b])
+    await db.flush()
+    unit_x = models.OrganizationUnit(name="Bộ môn X", type="Bộ môn", parent_id=unit_a.id)
+    db.add(unit_x)
+    await db.flush()
+    ids = unit_a.id, unit_b.id, unit_x.id
+    db.expunge_all()
+    return ids
+
+
+async def _children_seen_by_manager_of(db, mocker, manager, unit_id, include_inactive=False):
+    mocker.patch(
+        "app.services.organization_service._get_managed_unit_ids",
+        new_callable=AsyncMock,
+        return_value=[unit_id],
+    )
+    db.expunge_all()  # mỗi lần đọc là một request riêng, không dùng lại đối tượng đã nạp
+    nodes = await organization_service.get_organization_tree_with_aggregation(
+        db, academic_year=2030, include_inactive=include_inactive, current_user=manager
+    )
+    assert [node.id for node in nodes] == [unit_id]
+    return [child.id for child in nodes[0].children]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("include_inactive", [False, True])
+async def test_moved_unit_disappears_from_old_managers_cached_tree(
+    db, moving_unit, manager_user, admin_user, mocker, memory_redis, include_inactive
+):
+    """Chuyển X từ khoa A sang khoa B: trưởng khoa A đọc lại hết thấy X, trưởng khoa B thấy X."""
+    unit_a, unit_b, unit_x = moving_unit
+    assert await _children_seen_by_manager_of(db, mocker, manager_user, unit_a, include_inactive) == [unit_x]
+    assert len(memory_redis.cached_trees()) == 1  # cây đã nằm trong đệm trước khi chuyển
+
+    _, post_commit = await organization_service.update_organization_unit(
+        db, unit_x, schemas.OrganizationUnitUpdate(parent_id=unit_b), current_user=admin_user
+    )
+    await post_commit()
+
+    assert await _children_seen_by_manager_of(db, mocker, manager_user, unit_a, include_inactive) == []
+    assert await _children_seen_by_manager_of(db, mocker, manager_user, unit_b, include_inactive) == [unit_x]
+
+
+@pytest.mark.asyncio
+async def test_tree_read_before_the_move_is_never_served_after_it(db, moving_unit, manager_user, mocker, memory_redis):
+    """Đơn vị được chuyển lúc một lượt đọc đã lấy xong cơ cấu cũ: cây cũ vào đệm muộn, lượt sau không được dùng nó."""
+    unit_a, unit_b, unit_x = moving_unit
+    repository = organization_service.OrganizationRepository
+    read_tree = repository.get_tree_for_aggregation
+
+    async def read_tree_while_unit_moves(self, include_inactive):
+        units = await read_tree(self, include_inactive)
+        await db.execute(
+            update(models.OrganizationUnit)
+            .where(models.OrganizationUnit.id == unit_x)
+            .values(parent_id=unit_b)
+            .execution_options(synchronize_session=False)
+        )
+        await organization_service.invalidate_org_cache()
+        return units
+
+    mocker.patch.object(repository, "get_tree_for_aggregation", new=read_tree_while_unit_moves)
+    assert await _children_seen_by_manager_of(db, mocker, manager_user, unit_a) == [unit_x]
+    assert len(memory_redis.cached_trees()) == 1  # cây cũ đã nằm trong đệm
+
+    mocker.patch.object(repository, "get_tree_for_aggregation", new=read_tree)
+    assert await _children_seen_by_manager_of(db, mocker, manager_user, unit_a) == []
+
+
+@pytest.mark.asyncio
+async def test_tree_still_served_when_redis_is_down(db, moving_unit, manager_user, mocker, memory_redis):
+    """Redis hỏng: đọc trả về rỗng, ghi ném lỗi; cây vẫn dựng từ CSDL."""
+    unit_a, _, unit_x = moving_unit
+    mocker.patch("app.services.organization_service.safe_redis_get", new=AsyncMock(return_value=None))
+    mocker.patch("app.services.organization_service.safe_redis_set", new=AsyncMock(side_effect=ConnectionError("down")))
+    assert await _children_seen_by_manager_of(db, mocker, manager_user, unit_a) == [unit_x]
