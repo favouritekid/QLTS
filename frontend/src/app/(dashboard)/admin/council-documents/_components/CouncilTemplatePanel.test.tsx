@@ -3,9 +3,10 @@
  *
  * Máy chủ giả ÁP LUẬT THẬT (`council-luat-may-chu.ts` → `luatTaiMau`): loại ∈ 3 loại; `hieu_luc_tu` là NGÀY KÝ mà mẫu bắt đầu áp cho văn bản
  * ký từ đó (KHÔNG phải ngày tải); ghi chú ≤ 500 ký tự; cùng (loại, ngày hiệu lực) ⇒ 409 DUPLICATE_RESOURCE (không ghi đè), cùng loại
- * KHÁC ngày ⇒ được. Giá trị phân biệt: mẫu quyết định đã có hiệu lực từ 2026-09-08; mẫu mới hiệu lực 2027-01-01 (≠ hôm nay).
+ * KHÁC ngày ⇒ được. Giá trị phân biệt: mẫu quyết định đã có hiệu lực từ 2026-09-08; mẫu mới hiệu lực 2027-01-01 (≠ hôm nay:
+ * đồng hồ giả dừng ở 2026-11-13, không đọc ngày chạy thật).
  */
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { http, HttpResponse } from "msw"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
@@ -83,6 +84,12 @@ beforeEach(() => {
   ]
   thanGui = []
   vi.spyOn(console, "error").mockImplementation(() => undefined)
+  vi.useFakeTimers({ toFake: ["Date"] }) // chỉ giả đồng hồ; hẹn giờ thật vẫn chạy (MSW / waitFor)
+  vi.setSystemTime(new Date("2026-11-13T01:00:00Z"))
+})
+
+afterEach(() => {
+  vi.useRealTimers()
 })
 
 const docx = () => new File(["PK\u0003\u0004 gia"], "mau.docx", { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" })
