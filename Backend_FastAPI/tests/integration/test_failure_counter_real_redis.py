@@ -272,6 +272,8 @@ async def test_tin_bi_rut_khong_lam_mat_thong_bao_sau_gio_het_han_tren_redis_tha
     try:
         assert await notification_dispatcher._notification_rate_limited(nguoi) is False
         await notification_dispatcher._refund_notification_rate(nguoi)
+        # Khẳng định thẳng việc trả suất: phần sau của ca vẫn có thể xanh khi suất còn nguyên.
+        assert await app_tren_redis_that.get(khoa) == "0"
         await troi_qua(phut=50)
         assert await notification_dispatcher._notification_rate_limited(nguoi) is False
         await troi_qua(phut=11)
