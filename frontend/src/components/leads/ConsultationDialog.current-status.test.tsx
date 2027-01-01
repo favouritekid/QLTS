@@ -45,7 +45,7 @@ vi.mock("@/hooks/useWorkflowContext", () => ({
 vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({ user: { role: "officer" } }) }));
 vi.mock("@/components/common/form", () => ({ DateTimePicker: () => null }));
 
-const renderEdit = (statusId: string) =>
+const renderEdit = (statusId: string, saved: Partial<Consultation> = {}) =>
   render(
     <ConsultationDialog
       open
@@ -59,6 +59,7 @@ const renderEdit = (statusId: string) =>
           notes: "Đã gọi",
           consultation_status_id: statusId,
           scheduled_at: null,
+          ...saved,
         } as unknown as Consultation
       }
     />,
@@ -95,12 +96,13 @@ describe("Hộp sửa lượt tư vấn — ô Trạng thái", () => {
   it.each([
     [
       "đổi sang trạng thái khác thì kèm status_id mới và bỏ lý do cũ",
+      { loss_reason_code: "ly_do_cu", loss_reason_note: "Học phí cao" },
       ["sts_ke_tiep"],
       { status_id: "sts_ke_tiep", loss_reason_code: null, loss_reason_note: "" },
     ],
-    ["đổi rồi chọn lại trạng thái đang có thì không kèm status_id", ["sts_ke_tiep", "sts_dang_co"], {}],
-  ])("%s", async (_case, picks, extra) => {
-    renderEdit("sts_dang_co");
+    ["đổi rồi chọn lại trạng thái đang có thì không kèm status_id", {}, ["sts_ke_tiep", "sts_dang_co"], {}],
+  ])("%s", async (_case, saved, picks, extra) => {
+    renderEdit("sts_dang_co", saved);
     for (const id of picks) {
       fireEvent.change(statusSelect(), { target: { value: id } });
       await waitFor(() => expect(statusSelect()).toHaveValue(id));
